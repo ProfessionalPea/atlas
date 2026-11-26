@@ -106,6 +106,37 @@ export async function setCachedCatalogue(key, data, etag) {
   }
 }
 
+export async function clearCachedCataloguesByPrefix(prefix) {
+  if (!prefix) return;
+  for (const k of [...memoryCatalogueCache.keys()]) {
+    if (String(k).startsWith(prefix)) {
+      memoryCatalogueCache.delete(k);
+    }
+  }
+  try {
+    const db = await getDB();
+    if (!db) return;
+    await new Promise((resolve) => {
+      const tx = db.transaction(STORE_NAME, "readwrite");
+      const store = tx.objectStore(STORE_NAME);
+      const keysReq = store.getAllKeys();
+      keysReq.onsuccess = () => {
+        const keys = Array.isArray(keysReq.result) ? keysReq.result : [];
+        for (const k of keys) {
+          if (String(k).startsWith(prefix)) {
+            store.delete(k);
+          }
+        }
+      };
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+      tx.onabort = () => resolve(false);
+    });
+  } catch (err) {
+    console.warn(`[AtlasCache] Failed to clear prefix ${prefix} from IndexedDB:`, err);
+  }
+}
+
 // Multi-tab synchronization
 let channel = null;
 function getChannel() {
@@ -113,7 +144,7 @@ function getChannel() {
   if (!channel) {
     try {
       channel = new BroadcastChannel("atlas_catalogue_sync");
-    } catch (_) {
+    } catch {
       return null;
     }
   }
@@ -126,7 +157,9 @@ export function broadcastCatalogueUpdate(platform, etag) {
     if (ch) {
       ch.postMessage({ type: "CATALOGUE_UPDATED", platform, etag, timestamp: Date.now() });
     }
-  } catch (_) {}
+  } catch {
+    // Ignore BroadcastChannel errors
+  }
 }
 
 export function onCatalogueUpdate(callback) {

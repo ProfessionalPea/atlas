@@ -10,6 +10,7 @@
     "test:scan": "node --test ScanAccounting.test.js",
     "test:summary": "node --test MarketSummary.test.js",
     "test:country-batch": "node --test CountryBatchFilter.test.js",
+    "test:amazon-scan": "node --test AmazonScanTargets.test.js",
     "solve-captcha": "node solve_google_captcha.js"
   },
   "dependencies": {

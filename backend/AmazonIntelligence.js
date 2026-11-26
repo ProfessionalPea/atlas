@@ -34,6 +34,48 @@ function normalizePublisherKey(name) {
   return String(name || '').trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
+function buildAmazonPublisherSearchUrl(publisherName, host = 'www.amazon.com') {
+  const cleanName = String(publisherName || '').trim();
+  if (!cleanName) return null;
+  const cleanHost = String(host || 'www.amazon.com').trim().toLowerCase() || 'www.amazon.com';
+  const encodedPub = encodeURIComponent(cleanName).replace(/%20/g, '%2B');
+  return `https://${cleanHost}/s?i=mobile-apps&rh=p_4%3A${encodedPub}&search-type=ss`;
+}
+
+function resolveAmazonPublisherTarget(pub) {
+  if (!pub) return null;
+  const fromSource = pub.source_url ? validateAmazonUrl(pub.source_url) : { valid: false };
+  if (fromSource.valid) {
+    return {
+      ...fromSource,
+      publisherId: pub.id ?? null,
+      duplicate: false
+    };
+  }
+  const fallbackUrl = buildAmazonPublisherSearchUrl(pub.publisher_name, pub.host || 'www.amazon.com');
+  if (!fallbackUrl) return null;
+  const fromFallback = validateAmazonUrl(fallbackUrl);
+  if (!fromFallback.valid) return null;
+  return {
+    ...fromFallback,
+    publisherId: pub.id ?? null,
+    duplicate: false
+  };
+}
+
+function deduplicateAmazonTargets(targets = []) {
+  const seen = new Set();
+  const out = [];
+  for (const t of targets) {
+    if (!t || !t.valid || !t.normalizedUrl) continue;
+    const key = `${t.host || 'www.amazon.com'}|${String(t.publisher || '').toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(t);
+  }
+  return out;
+}
+
 async function savePublisherScanResult(pool, r) {
   if (!r || !r.publisher) return null;
   const stats = r.stats || computeStats(r.games || []);
@@ -706,14 +748,57 @@ function registerAmazonRoutes({ app, pool }) {
       return res.status(409).json({ error: 'An Amazon scan is already running.' });
     }
 
-    const links = parseInputLinks(req.body?.links || req.body?.urls || '');
-    const batch = validateBatch(links);
-    const validTargets = batch.filter((b) => b.valid && !b.duplicate);
+    const mode = req.body?.mode || 'batch'; // 'batch' | 'update_all' | 'unscanned_only'
+    let batch = [];
+    let validTargets = [];
+
+    try {
+      if (Array.isArray(req.body?.publisherIds) && req.body.publisherIds.length > 0) {
+        const ids = req.body.publisherIds.map(Number).filter((id) => Number.isInteger(id) && id > 0);
+        if (ids.length > 0) {
+          const pubsRes = await pool.query(
+            `SELECT id, publisher_name, host, source_url
+             FROM amazon_publishers
+             WHERE id = ANY($1::int[])
+             ORDER BY COALESCE(last_successful_scan_at, '1970-01-01'::timestamptz) ASC, id ASC`,
+            [ids]
+          );
+          validTargets = deduplicateAmazonTargets(pubsRes.rows.map(resolveAmazonPublisherTarget));
+        }
+      } else if (mode === 'update_all' || mode === 'unscanned_only') {
+        const whereClause =
+          mode === 'unscanned_only'
+            ? `WHERE last_scan_status = 'unscanned' OR last_scanned_at IS NULL`
+            : '';
+        const pubsRes = await pool.query(
+          `SELECT id, publisher_name, host, source_url
+           FROM amazon_publishers
+           ${whereClause}
+           ORDER BY COALESCE(last_successful_scan_at, '1970-01-01'::timestamptz) ASC, id ASC`
+        );
+        validTargets = deduplicateAmazonTargets(pubsRes.rows.map(resolveAmazonPublisherTarget));
+      } else {
+        const links = parseInputLinks(req.body?.links || req.body?.urls || '');
+        batch = validateBatch(links);
+        validTargets = batch.filter((b) => b.valid && !b.duplicate);
+      }
+    } catch (resolveErr) {
+      console.error('[Amazon Scan Target Resolution Error]:', resolveErr);
+      return res.status(500).json({ error: 'Failed to resolve Amazon scan targets.' });
+    }
 
     if (validTargets.length === 0) {
+      const emptyMsg =
+        mode === 'unscanned_only'
+          ? 'All Amazon publisher accounts have already been scanned.'
+          : mode === 'update_all'
+          ? 'No Amazon publisher accounts found to update.'
+          : Array.isArray(req.body?.publisherIds) && req.body.publisherIds.length > 0
+          ? 'No valid Amazon publisher accounts found for the selected IDs.'
+          : 'No valid, non-duplicate Amazon publisher links provided.';
       return res.status(400).json({
-        error: 'No valid, non-duplicate Amazon publisher links provided.',
-        validation: batch
+        error: emptyMsg,
+        ...(batch.length > 0 ? { validation: batch } : {})
       });
     }
 
@@ -738,6 +823,13 @@ function registerAmazonRoutes({ app, pool }) {
       }
     }
 
+    const modeLabel =
+      mode === 'update_all'
+        ? 'full refresh'
+        : mode === 'unscanned_only'
+        ? 'unscanned accounts'
+        : 'batch';
+
     activeAmazonScanCancelled = false;
     amazonScanStatus = {
       running: true,
@@ -758,7 +850,7 @@ function registerAmazonRoutes({ app, pool }) {
       finishedAt: null,
       resultsSummary: [],
       failedLinks: [],
-      log: `Starting Amazon batch scan for ${validTargets.length} publisher(s)...`
+      log: `Starting Amazon ${modeLabel} scan for ${validTargets.length} publisher(s)...`
     };
 
     res.json({
@@ -1071,5 +1163,8 @@ module.exports = {
   registerAmazonRoutes,
   invalidateAmazonOverviewCache,
   savePublisherScanResult,
-  validateAmazonUrl
+  validateAmazonUrl,
+  buildAmazonPublisherSearchUrl,
+  resolveAmazonPublisherTarget,
+  deduplicateAmazonTargets
 };

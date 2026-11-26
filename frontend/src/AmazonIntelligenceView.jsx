@@ -207,6 +207,14 @@ function AmazonIntelligenceView({ isAdmin = false }) {
   const [scanStatus, setScanStatus] = useState({ running: false, state: "idle", log: "" });
   const [elapsedSec, setElapsedSec] = useState(0);
 
+  // Multi-scope scanner state (mirrors Play Store Intelligence scanner)
+  const [scanModalTab, setScanModalTab] = useState("links"); // 'links' | 'competitor' | 'publisher'
+  const [scannerCompetitorId, setScannerCompetitorId] = useState("all");
+  const [selectedCompetitorPubIds, setSelectedCompetitorPubIds] = useState([]);
+  const [competitorPubFilter, setCompetitorPubFilter] = useState("");
+  const [publisherFilterQuery, setPublisherFilterQuery] = useState("");
+  const [selectedSinglePubId, setSelectedSinglePubId] = useState("");
+
   const [isSavingList, setIsSavingList] = useState(false);
   const [isSavingPublisher, setIsSavingPublisher] = useState(false);
   const [isRefreshingOverview, setIsRefreshingOverview] = useState(false);
@@ -1086,20 +1094,97 @@ function AmazonIntelligenceView({ isAdmin = false }) {
     handleValidateLinks(joined);
   };
 
+  const unscannedPublisherCount = useMemo(
+    () =>
+      (overview.publishers || []).filter(
+        (p) => !p.last_scanned_at || p.last_scan_status === "unscanned"
+      ).length,
+    [overview.publishers]
+  );
+
+  const selectScannerCompetitor = useCallback(
+    (nextId) => {
+      const normalized = nextId === "all" || !nextId ? "all" : String(nextId);
+      setScannerCompetitorId(normalized);
+      if (normalized === "all") {
+        setSelectedCompetitorPubIds((overview.publishers || []).map((p) => p.id));
+      } else {
+        const idNum = Number(normalized);
+        const matching = (overview.publishers || []).filter(
+          (p) => Array.isArray(p.list_ids) && p.list_ids.includes(idNum)
+        );
+        setSelectedCompetitorPubIds(matching.map((p) => p.id));
+      }
+    },
+    [overview.publishers]
+  );
+
+  const openAmazonScannerModal = useCallback(
+    (initialTab = "links") => {
+      if (activeListObj) {
+        setScanTargetListIds([activeListObj.id]);
+        selectScannerCompetitor(activeListObj.id);
+      } else {
+        setScanTargetListIds([]);
+        selectScannerCompetitor("all");
+      }
+      setSelectedSinglePubId(selectedPublisherObj ? String(selectedPublisherObj.id) : "");
+      setScanModalTab(initialTab);
+      setShowScannerModal(true);
+    },
+    [activeListObj, selectedPublisherObj, selectScannerCompetitor]
+  );
+
+  const competitorPubsList = useMemo(() => {
+    let list = overview.publishers || [];
+    if (scannerCompetitorId && scannerCompetitorId !== "all") {
+      const idNum = Number(scannerCompetitorId);
+      list = list.filter((p) => Array.isArray(p.list_ids) && p.list_ids.includes(idNum));
+    }
+    if (competitorPubFilter.trim()) {
+      const q = competitorPubFilter.trim().toLowerCase();
+      list = list.filter((p) => getDisplayName(p.publisher_name).toLowerCase().includes(q));
+    }
+    return list;
+  }, [overview.publishers, scannerCompetitorId, competitorPubFilter, getDisplayName]);
+
+  const searchablePublishers = useMemo(() => {
+    const list = overview.publishers || [];
+    if (!publisherFilterQuery.trim()) return list;
+    const q = publisherFilterQuery.trim().toLowerCase();
+    return list.filter((p) => getDisplayName(p.publisher_name).toLowerCase().includes(q));
+  }, [overview.publishers, publisherFilterQuery, getDisplayName]);
+
+  const selectedScannerPubObj = useMemo(() => {
+    if (!selectedSinglePubId) return null;
+    return (overview.publishers || []).find((p) => p.id === Number(selectedSinglePubId)) || null;
+  }, [overview.publishers, selectedSinglePubId]);
+
   const handleStartScan = async (overridePayload = null) => {
     try {
       const payload = overridePayload || {
+        mode: "batch",
         links: linksInput,
         listIds: scanTargetListIds,
         newListName: scanNewListName.trim() || undefined
       };
+      const expectedTotal =
+        Array.isArray(payload.publisherIds) && payload.publisherIds.length > 0
+          ? payload.publisherIds.length
+          : payload.mode === "update_all"
+          ? overview.publishers.length
+          : payload.mode === "unscanned_only"
+          ? unscannedPublisherCount
+          : Array.isArray(payload.links)
+          ? payload.links.length
+          : 1;
       setScanStatus((prev) => ({
         ...prev,
         running: true,
         state: "scanning",
         phase: "starting",
         completedPublishers: 0,
-        totalPublishers: Array.isArray(payload.links) ? payload.links.length : prev.totalPublishers || 1,
+        totalPublishers: Math.max(1, expectedTotal || prev.totalPublishers || 1),
         startedAt: new Date().toISOString(),
         finishedAt: null,
         log: "Starting Amazon catalogue scan..."
@@ -1147,17 +1232,18 @@ function AmazonIntelligenceView({ isAdmin = false }) {
       (p) => Array.isArray(p.list_ids) && p.list_ids.includes(listObj.id)
     );
     if (memberPubs.length === 0) return;
-    const urls = memberPubs.map((p) => p.source_url).filter(Boolean);
     await handleStartScan({
-      links: urls,
+      mode: "batch",
+      publisherIds: memberPubs.map((p) => p.id),
       listIds: [listObj.id]
     });
   };
 
   const handleRescanPublisher = async (pub) => {
-    if (!pub || !pub.source_url || scanStatus.running) return;
+    if (!pub || scanStatus.running) return;
     await handleStartScan({
-      links: [pub.source_url],
+      mode: "batch",
+      publisherIds: [pub.id],
       listIds: Array.isArray(pub.list_ids) ? pub.list_ids : []
     });
   };
@@ -1460,26 +1546,45 @@ function AmazonIntelligenceView({ isAdmin = false }) {
               <>
                 <button
                   type="button"
+                  disabled={scanStatus.running || overview.publishers.length === 0}
+                  onClick={() => handleStartScan({ mode: "update_all" })}
+                  title={`Refresh all ${overview.publishers.length} Amazon Appstore publisher accounts`}
+                  className="h-9 inline-flex items-center gap-1.5 px-3 rounded-lg bg-surface-solid border border-border-subtle text-text-main text-xs font-medium hover:border-border-strong hover:bg-input-bg transition disabled:opacity-50"
+                >
+                  <AtlasIcon name="sync" size={15} className="text-sem-success" />
+                  Update all ({overview.publishers.length})
+                </button>
+
+                {unscannedPublisherCount > 0 && (
+                  <button
+                    type="button"
+                    disabled={scanStatus.running}
+                    onClick={() => handleStartScan({ mode: "unscanned_only" })}
+                    title={`Scan ${unscannedPublisherCount} unscanned Amazon publisher accounts first`}
+                    className="h-9 inline-flex items-center gap-1.5 px-3 rounded-lg bg-surface-solid border border-border-subtle text-text-main text-xs font-medium hover:border-border-strong hover:bg-input-bg transition disabled:opacity-50"
+                  >
+                    <AtlasIcon name="cloud_sync" size={15} className="text-sem-warning" />
+                    Scan Unscanned ({unscannedPublisherCount})
+                  </button>
+                )}
+
+                <button
+                  type="button"
                   onClick={() => openListManager(activeListObj || null)}
                   className="h-9 inline-flex items-center gap-1.5 px-3 rounded-lg bg-surface-solid border border-border-subtle text-text-main text-xs font-medium hover:border-border-strong hover:bg-input-bg transition"
                 >
                   <AtlasIcon name="folder_managed" size={15} className="text-text-muted" />
                   Lists ({overview.lists.length})
                 </button>
+
                 <button
                   type="button"
-                  onClick={() => {
-                    if (activeListObj) {
-                      setScanTargetListIds([activeListObj.id]);
-                    } else {
-                      setScanTargetListIds([]);
-                    }
-                    setShowScannerModal(true);
-                  }}
+                  onClick={() => openAmazonScannerModal("links")}
+                  title="Import and scan Amazon publisher links, competitor lists, or individual accounts"
                   className="h-9 inline-flex items-center gap-1.5 px-3.5 rounded-lg bg-btn-primary hover:bg-btn-primary-hover text-btn-primary-fg text-xs font-semibold transition"
                 >
-                  <AtlasIcon name="add_link" size={15} />
-                  Add &amp; Scan Accounts
+                  <AtlasIcon name="travel_explore" size={15} />
+                  <span>Import &amp; Scan</span>
                 </button>
               </>
             )}
@@ -1825,10 +1930,7 @@ function AmazonIntelligenceView({ isAdmin = false }) {
           <div className="flex flex-wrap items-center gap-2 pt-1">
             <button
               type="button"
-              onClick={() => {
-                setScanTargetListIds([activeListObj.id]);
-                setShowScannerModal(true);
-              }}
+              onClick={() => openAmazonScannerModal("links")}
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg atlas-badge-accent border text-xs font-medium hover:opacity-90"
             >
               <AtlasIcon name="add_link" size={13} />
@@ -1999,10 +2101,7 @@ function AmazonIntelligenceView({ isAdmin = false }) {
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    setScanTargetListIds([activeListObj.id]);
-                    setShowScannerModal(true);
-                  }}
+                  onClick={() => openAmazonScannerModal("links")}
                   className="h-9 px-3.5 rounded-lg bg-btn-primary hover:bg-btn-primary-hover text-btn-primary-fg font-semibold"
                 >
                   Add &amp; Scan New Links
@@ -2735,7 +2834,7 @@ function AmazonIntelligenceView({ isAdmin = false }) {
       )}
 
       {/* ===================================================================== */}
-      {/* MODAL 2: ADD & SCAN AMAZON ACCOUNTS (z-[100])                         */}
+      {/* MODAL 2: MULTI-SCOPE AMAZON SCANNER (z-[100])                         */}
       {/* ===================================================================== */}
       {createPortal(
         <AnimatePresence>
@@ -2755,13 +2854,15 @@ function AmazonIntelligenceView({ isAdmin = false }) {
                 exit={{ opacity: 0, scale: 0.98, y: 4 }}
                 transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
                 onClick={(e) => e.stopPropagation()}
-                className="w-full max-w-xl bg-surface-solid border border-border-subtle rounded-xl p-6 flex flex-col gap-4 shadow-2xl max-h-[90vh] overflow-y-auto"
+                className="w-full max-w-2xl bg-surface-solid border border-border-subtle rounded-xl p-6 flex flex-col gap-4 shadow-2xl max-h-[92vh] overflow-y-auto custom-scrollbar"
               >
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-3">
                   <div>
-                    <h3 className="text-[15px] font-semibold text-text-main">Add &amp; Scan Amazon Publisher Links</h3>
+                    <h3 className="text-[15px] font-semibold text-text-main">
+                      Amazon Appstore Intelligence Scanner
+                    </h3>
                     <p className="text-xs text-text-muted mt-0.5">
-                      Paste one or more Amazon publisher links, choose a destination list, and scan.
+                      Scan publisher links, refresh competitor lists, or update an individual Amazon publisher account.
                     </p>
                   </div>
                   <button
@@ -2774,145 +2875,433 @@ function AmazonIntelligenceView({ isAdmin = false }) {
                   </button>
                 </div>
 
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-medium text-text-muted">Amazon Appstore Publisher URLs (one per line)</span>
+                {/* 3 Scope Tabs */}
+                <div className="flex items-center gap-1 p-1 bg-input-bg border border-border-subtle rounded-lg text-xs overflow-x-auto">
                   <button
                     type="button"
-                    onClick={() => {
-                      const text = SAMPLE_LINKS.join("\n");
-                      setLinksInput(text);
-                      handleValidateLinks(text);
-                    }}
-                    className="text-xs font-medium text-link hover:underline"
+                    onClick={() => setScanModalTab("links")}
+                    className={`flex-1 min-w-[120px] py-1.5 px-3 rounded-md font-medium transition flex items-center justify-center gap-1.5 ${
+                      scanModalTab === "links"
+                        ? "bg-surface-solid text-text-main font-semibold shadow-sm border border-border-subtle"
+                        : "text-text-muted hover:text-text-main"
+                    }`}
                   >
-                    Load 16 Benchmark Links
+                    <AtlasIcon name="link" size={15} />
+                    <span>By Link / URL</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setScanModalTab("competitor")}
+                    className={`flex-1 min-w-[120px] py-1.5 px-3 rounded-md font-medium transition flex items-center justify-center gap-1.5 ${
+                      scanModalTab === "competitor"
+                        ? "bg-surface-solid text-text-main font-semibold shadow-sm border border-border-subtle"
+                        : "text-text-muted hover:text-text-main"
+                    }`}
+                  >
+                    <AtlasIcon name="folder_shared" size={15} />
+                    <span>By Competitor</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setScanModalTab("publisher")}
+                    className={`flex-1 min-w-[120px] py-1.5 px-3 rounded-md font-medium transition flex items-center justify-center gap-1.5 ${
+                      scanModalTab === "publisher"
+                        ? "bg-surface-solid text-text-main font-semibold shadow-sm border border-border-subtle"
+                        : "text-text-muted hover:text-text-main"
+                    }`}
+                  >
+                    <AtlasIcon name="storefront" size={15} />
+                    <span>Publisher Account</span>
                   </button>
                 </div>
 
-                <textarea
-                  rows={5}
-                  value={linksInput}
-                  onChange={(e) => setLinksInput(e.target.value)}
-                  placeholder="https://www.amazon.com/s?i=mobile-apps&rh=p_4%3AGames%2BStop%2BStudio&search-type=ss"
-                  className="w-full rounded-lg bg-input-bg border border-border-subtle p-3 text-xs font-mono text-text-main focus:outline-none focus:border-accent"
-                />
-
-                {/* Destination List Picker */}
-                <div className="bg-input-bg/60 border border-border-subtle rounded-xl p-3.5 flex flex-col gap-3">
-                  <div className="text-xs font-semibold text-text-main">
-                    Assign Scanned Accounts to Competitor List(s)
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {(overview.lists || []).map((list) => {
-                      const checked = scanTargetListIds.includes(list.id);
-                      return (
-                        <button
-                          key={list.id}
-                          type="button"
-                          onClick={() =>
-                            setScanTargetListIds((prev) =>
-                              checked ? prev.filter((id) => id !== list.id) : [...prev, list.id]
-                            )
-                          }
-                          className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition flex items-center gap-1.5 ${
-                            checked
-                              ? "atlas-badge-warning border font-semibold"
-                              : "bg-surface-solid text-text-muted border-border-subtle hover:text-text-main"
-                          }`}
-                        >
-                          <AtlasIcon
-                            name={checked ? "check_box" : "check_box_outline_blank"}
-                            size={14}
-                          />
-                          {list.name}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-                    <span className="text-xs text-text-muted shrink-0">Or create &amp; assign to a new list:</span>
-                    <input
-                      type="text"
-                      value={scanNewListName}
-                      onChange={(e) => setScanNewListName(e.target.value)}
-                      placeholder="e.g. Ozi Tech"
-                      className="h-9 rounded-lg bg-surface-solid border border-border-subtle px-3 text-xs text-text-main flex-1 focus:outline-none focus:border-accent"
-                    />
-                  </div>
-                </div>
-
-                {validationResult && (
-                  <div className="border border-border-subtle rounded-xl overflow-hidden">
-                    <div className="bg-input-bg px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <span className="font-semibold text-text-main tabular-nums">
-                        Validation: {validationResult.validCount} Valid · {validationResult.duplicateCount} Duplicates ·{" "}
-                        {validationResult.invalidCount} Invalid
+                {/* TAB 1: BY LINK / URL */}
+                {scanModalTab === "links" && (
+                  <div className="flex flex-col gap-4 atlas-tab-swap">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-medium text-text-muted">
+                        Amazon Appstore Publisher URLs (one per line)
                       </span>
-                      {(validationResult.invalidCount > 0 || validationResult.duplicateCount > 0) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const text = SAMPLE_LINKS.join("\n");
+                          setLinksInput(text);
+                          handleValidateLinks(text);
+                        }}
+                        className="text-xs font-medium text-link hover:underline"
+                      >
+                        Load 16 Benchmark Links
+                      </button>
+                    </div>
+
+                    <textarea
+                      rows={5}
+                      value={linksInput}
+                      onChange={(e) => setLinksInput(e.target.value)}
+                      placeholder="https://www.amazon.com/s?i=mobile-apps&rh=p_4%3AGames%2BStop%2BStudio&search-type=ss"
+                      className="w-full rounded-lg bg-input-bg border border-border-subtle p-3 text-xs font-mono text-text-main focus:outline-none focus:border-accent leading-relaxed"
+                    />
+
+                    {/* Destination List Picker */}
+                    <div className="bg-input-bg/60 border border-border-subtle rounded-xl p-3.5 flex flex-col gap-3">
+                      <div className="text-xs font-semibold text-text-main flex items-center justify-between">
+                        <span>Assign Scanned Accounts to Competitor List(s)</span>
+                        <span className="text-[11px] text-text-muted font-normal">Optional</span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 max-h-24 overflow-y-auto">
+                        {(overview.lists || []).map((list) => {
+                          const checked = scanTargetListIds.includes(list.id);
+                          return (
+                            <button
+                              key={list.id}
+                              type="button"
+                              onClick={() =>
+                                setScanTargetListIds((prev) =>
+                                  checked ? prev.filter((id) => id !== list.id) : [...prev, list.id]
+                                )
+                              }
+                              className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition flex items-center gap-1.5 ${
+                                checked
+                                  ? "atlas-badge-warning border font-semibold"
+                                  : "bg-surface-solid text-text-muted border-border-subtle hover:text-text-main"
+                              }`}
+                            >
+                              <AtlasIcon
+                                name={checked ? "check_box" : "check_box_outline_blank"}
+                                size={13}
+                              />
+                              {list.name}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                        <span className="text-xs text-text-muted shrink-0">Or create &amp; assign to a new list:</span>
+                        <input
+                          type="text"
+                          value={scanNewListName}
+                          onChange={(e) => setScanNewListName(e.target.value)}
+                          placeholder="e.g. Ozi Tech"
+                          className="h-9 rounded-lg bg-surface-solid border border-border-subtle px-3 text-xs text-text-main flex-1 focus:outline-none focus:border-accent"
+                        />
+                      </div>
+                    </div>
+
+                    {validationResult && (
+                      <div className="border border-border-subtle rounded-xl overflow-hidden">
+                        <div className="bg-input-bg px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <span className="font-semibold text-text-main tabular-nums">
+                            Validation: {validationResult.validCount} Valid · {validationResult.duplicateCount} Duplicates ·{" "}
+                            {validationResult.invalidCount} Invalid
+                          </span>
+                          {(validationResult.invalidCount > 0 || validationResult.duplicateCount > 0) && (
+                            <button
+                              type="button"
+                              onClick={handleRemoveInvalidAndDuplicates}
+                              className="text-xs text-sem-warning font-semibold hover:underline"
+                            >
+                              Clean Invalid/Duplicates
+                            </button>
+                          )}
+                        </div>
+                        <div className="max-h-40 overflow-y-auto divide-y divide-border-subtle text-xs">
+                          {validationResult.validation.map((item) => (
+                            <div key={item.index} className="px-4 py-2 flex items-center justify-between gap-3">
+                              <div className="min-w-0">
+                                <div className="font-medium text-text-main truncate">
+                                  {item.valid ? item.publisher : item.input}
+                                </div>
+                                <div className="text-[11px] text-text-muted truncate">
+                                  {item.valid ? item.normalizedUrl : item.error}
+                                </div>
+                              </div>
+                              <Badge
+                                tone={
+                                  !item.valid
+                                    ? "danger"
+                                    : item.duplicate
+                                    ? "warning"
+                                    : "success"
+                                }
+                              >
+                                {!item.valid ? "Invalid" : item.duplicate ? "Duplicate" : "Valid"}
+                              </Badge>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-border-subtle">
+                      <button
+                        type="button"
+                        disabled={!linksInput.trim() || isValidating}
+                        onClick={() => handleValidateLinks(linksInput)}
+                        className="h-9 px-3.5 rounded-lg bg-input-bg border border-border-subtle text-text-main text-xs font-medium hover:border-border-strong transition disabled:opacity-50"
+                      >
+                        {isValidating ? "Validating..." : "Validate Links"}
+                      </button>
+                      <div className="flex items-center gap-2">
                         <button
                           type="button"
-                          onClick={handleRemoveInvalidAndDuplicates}
-                          className="text-xs text-sem-warning font-semibold hover:underline"
+                          onClick={() => setShowScannerModal(false)}
+                          className="h-9 px-4 rounded-lg bg-input-bg border border-border-subtle text-text-muted hover:text-text-main text-xs font-medium"
                         >
-                          Clean Invalid/Duplicates
+                          Cancel
                         </button>
-                      )}
-                    </div>
-                    <div className="max-h-40 overflow-y-auto divide-y divide-border-subtle text-xs">
-                      {validationResult.validation.map((item) => (
-                        <div key={item.index} className="px-4 py-2 flex items-center justify-between gap-3">
-                          <div className="min-w-0">
-                            <div className="font-medium text-text-main truncate">
-                              {item.valid ? item.publisher : item.input}
-                            </div>
-                            <div className="text-[11px] text-text-muted truncate">
-                              {item.valid ? item.normalizedUrl : item.error}
-                            </div>
-                          </div>
-                          <Badge
-                            tone={
-                              !item.valid
-                                ? "danger"
-                                : item.duplicate
-                                ? "warning"
-                                : "success"
-                            }
-                          >
-                            {!item.valid ? "Invalid" : item.duplicate ? "Duplicate" : "Valid"}
-                          </Badge>
-                        </div>
-                      ))}
+                        <button
+                          type="button"
+                          disabled={!linksInput.trim() || scanStatus.running}
+                          onClick={() => handleStartScan()}
+                          className="h-9 px-4 rounded-lg bg-btn-primary hover:bg-btn-primary-hover text-btn-primary-fg text-xs font-semibold transition disabled:opacity-50"
+                        >
+                          {scanStatus.running ? "Scan Running..." : "Validate & Start Scan"}
+                        </button>
+                      </div>
                     </div>
                   </div>
                 )}
 
-                <div className="flex items-center justify-between gap-2 pt-2 border-t border-border-subtle">
-                  <button
-                    type="button"
-                    disabled={!linksInput.trim() || isValidating}
-                    onClick={() => handleValidateLinks(linksInput)}
-                    className="h-9 px-3.5 rounded-lg bg-input-bg border border-border-subtle text-text-main text-xs font-medium hover:border-border-strong transition disabled:opacity-50"
-                  >
-                    {isValidating ? "Validating..." : "Validate Links"}
-                  </button>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setShowScannerModal(false)}
-                      className="h-9 px-4 rounded-lg bg-input-bg border border-border-subtle text-text-muted hover:text-text-main text-xs font-medium"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="button"
-                      disabled={!linksInput.trim() || scanStatus.running}
-                      onClick={() => handleStartScan()}
-                      className="h-9 px-4 rounded-lg bg-btn-primary hover:bg-btn-primary-hover text-btn-primary-fg text-xs font-semibold transition disabled:opacity-50"
-                    >
-                      {scanStatus.running ? "Scan Running..." : "Validate & Start Scan"}
-                    </button>
+                {/* TAB 2: BY COMPETITOR */}
+                {scanModalTab === "competitor" && (
+                  <div className="flex flex-col gap-4 atlas-tab-swap">
+                    <div className="flex flex-col gap-1.5">
+                      <label className="text-xs font-semibold text-text-main">Select Competitor:</label>
+                      <select
+                        value={scannerCompetitorId}
+                        onChange={(e) => selectScannerCompetitor(e.target.value)}
+                        className="h-9 px-3 rounded-lg bg-input-bg border border-border-subtle text-text-main text-xs font-medium focus:border-accent focus:outline-none cursor-pointer"
+                      >
+                        <option value="all">All Tracked Competitors ({overview.publishers.length} accounts)</option>
+                        {(overview.lists || []).map((list) => (
+                          <option key={list.id} value={list.id}>
+                            {list.name} ({list.account_count || 0} accounts)
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {/* Account Selector & Checkboxes */}
+                    <div className="border border-border-subtle rounded-xl overflow-hidden flex flex-col">
+                      <div className="bg-input-bg px-3.5 py-2.5 border-b border-border-subtle flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-semibold text-text-main tabular-nums">
+                          Accounts in Scope ({selectedCompetitorPubIds.length} of {competitorPubsList.length} selected)
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedCompetitorPubIds(competitorPubsList.map((p) => p.id))}
+                            className="text-xs font-medium text-link hover:underline"
+                          >
+                            Select All
+                          </button>
+                          <span className="text-text-muted">·</span>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedCompetitorPubIds([])}
+                            className="text-xs font-medium text-text-muted hover:underline"
+                          >
+                            Deselect All
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="p-2 border-b border-border-subtle bg-surface-solid">
+                        <input
+                          type="text"
+                          value={competitorPubFilter}
+                          onChange={(e) => setCompetitorPubFilter(e.target.value)}
+                          placeholder="Filter accounts by name..."
+                          className="h-8 w-full rounded-lg bg-input-bg border border-border-subtle px-3 text-xs text-text-main focus:outline-none focus:border-accent"
+                        />
+                      </div>
+
+                      <div className="max-h-52 overflow-y-auto divide-y divide-border-subtle">
+                        {competitorPubsList.length === 0 ? (
+                          <div className="p-6 text-center text-xs text-text-muted">
+                            No Amazon publisher accounts found in this competitor list.
+                          </div>
+                        ) : (
+                          competitorPubsList.map((pub) => {
+                            const checked = selectedCompetitorPubIds.includes(pub.id);
+                            const isUnscanned = !pub.last_scanned_at || pub.last_scan_status === "unscanned";
+                            return (
+                              <label
+                                key={pub.id}
+                                className={`px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer hover:bg-input-bg/60 transition ${
+                                  checked ? "bg-accent/5" : ""
+                                }`}
+                              >
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() => {
+                                      setSelectedCompetitorPubIds((prev) =>
+                                        checked ? prev.filter((id) => id !== pub.id) : [...prev, pub.id]
+                                      );
+                                    }}
+                                    className="rounded border-border-subtle"
+                                  />
+                                  <div className="min-w-0">
+                                    <div className="text-xs font-semibold text-text-main truncate">
+                                      {getDisplayName(pub.publisher_name)}
+                                    </div>
+                                    <div className="text-[11px] text-text-muted truncate">
+                                      {pub.host ? `${pub.host} · ${pub.publisher_name}` : pub.publisher_name}
+                                    </div>
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <span className="px-2 py-0.5 rounded-md text-[11px] font-mono bg-input-bg text-text-muted tabular-nums">
+                                    {pub.game_count || pub.total_games || 0} games
+                                  </span>
+                                  {isUnscanned ? (
+                                    <Badge tone="warning">Unscanned</Badge>
+                                  ) : (
+                                    <Badge tone="success">Synced {formatRelativeTime(pub.last_scanned_at)}</Badge>
+                                  )}
+                                </div>
+                              </label>
+                            );
+                          })
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 pt-3 border-t border-border-subtle">
+                      <span className="text-xs text-text-muted tabular-nums">
+                        Will scan <strong className="text-text-main">{selectedCompetitorPubIds.length}</strong> publisher catalogues
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowScannerModal(false)}
+                          className="h-9 px-4 rounded-lg bg-input-bg border border-border-subtle text-text-muted hover:text-text-main text-xs font-medium"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={selectedCompetitorPubIds.length === 0 || scanStatus.running}
+                          onClick={() => {
+                            const listIdNum = scannerCompetitorId !== "all" ? Number(scannerCompetitorId) : undefined;
+                            handleStartScan({
+                              mode: "batch",
+                              publisherIds: selectedCompetitorPubIds,
+                              listIds: listIdNum ? [listIdNum] : []
+                            });
+                          }}
+                          className="h-9 px-4 rounded-lg bg-btn-primary hover:bg-btn-primary-hover text-btn-primary-fg text-xs font-semibold transition disabled:opacity-50 inline-flex items-center gap-1.5"
+                        >
+                          <AtlasIcon name="sync" size={15} />
+                          Scan Selected Accounts ({selectedCompetitorPubIds.length})
+                        </button>
+                      </div>
+                    </div>
                   </div>
-                </div>
+                )}
+
+                {/* TAB 3: INDIVIDUAL PUBLISHER ACCOUNT */}
+                {scanModalTab === "publisher" && (
+                  <div className="flex flex-col gap-4 atlas-tab-swap">
+                    <div className="flex flex-col gap-1.5">
+                      <label className="text-xs font-semibold text-text-main">
+                        Select Publisher Account ({searchablePublishers.length} accounts):
+                      </label>
+                      <div className="relative">
+                        <input
+                          type="text"
+                          value={publisherFilterQuery}
+                          onChange={(e) => setPublisherFilterQuery(e.target.value)}
+                          placeholder="Search Amazon publishers by name..."
+                          className="h-9 w-full rounded-lg bg-input-bg border border-border-subtle pl-3 pr-8 text-xs text-text-main focus:outline-none focus:border-accent"
+                        />
+                        <AtlasIcon
+                          name="search"
+                          size={15}
+                          className="text-text-muted absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                        />
+                      </div>
+
+                      <select
+                        size={5}
+                        value={selectedSinglePubId}
+                        onChange={(e) => setSelectedSinglePubId(e.target.value)}
+                        className="w-full rounded-lg bg-input-bg border border-border-subtle p-2 text-xs text-text-main focus:outline-none focus:border-accent font-medium mt-1"
+                      >
+                        {searchablePublishers.map((pub) => (
+                          <option key={pub.id} value={pub.id} className="p-1.5 rounded cursor-pointer">
+                            {getDisplayName(pub.publisher_name)} ({pub.game_count || pub.total_games || 0} games · {pub.last_scan_status || "unscanned"})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {selectedScannerPubObj ? (
+                      <div className="p-4 rounded-xl bg-input-bg/60 border border-border-subtle flex flex-col gap-3">
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="text-sm font-semibold text-text-main truncate">
+                              {getDisplayName(selectedScannerPubObj.publisher_name)}
+                            </div>
+                            <div className="text-[11px] text-text-muted font-mono truncate">
+                              {selectedScannerPubObj.source_url || selectedScannerPubObj.publisher_name}
+                            </div>
+                          </div>
+                          <Badge tone="accent" className="tabular-nums">
+                            {selectedScannerPubObj.game_count || selectedScannerPubObj.total_games || 0} Games
+                          </Badge>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2 text-xs">
+                          <div className="p-2.5 rounded-lg bg-surface-solid border border-border-subtle">
+                            <span className="text-text-muted block text-[11px]">Catalogue Breakdown</span>
+                            <span className="font-semibold text-text-main tabular-nums">
+                              {selectedScannerPubObj.free_games || 0} Free · {selectedScannerPubObj.paid_games || 0} Paid
+                            </span>
+                          </div>
+                          <div className="p-2.5 rounded-lg bg-surface-solid border border-border-subtle">
+                            <span className="text-text-muted block text-[11px]">Last Sync Status</span>
+                            <span className="font-semibold text-text-main">
+                              {selectedScannerPubObj.last_scan_status || "unscanned"} ({formatRelativeTime(selectedScannerPubObj.last_scanned_at)})
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="p-6 text-center text-xs text-text-muted border border-dashed border-border-subtle rounded-xl">
+                        Select an Amazon publisher from the list above to inspect details and refresh.
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-end gap-2 pt-3 border-t border-border-subtle">
+                      <button
+                        type="button"
+                        onClick={() => setShowScannerModal(false)}
+                        className="h-9 px-4 rounded-lg bg-input-bg border border-border-subtle text-text-muted hover:text-text-main text-xs font-medium"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!selectedScannerPubObj || scanStatus.running}
+                        onClick={() => {
+                          handleStartScan({
+                            mode: "batch",
+                            publisherIds: [selectedScannerPubObj.id],
+                            listIds: Array.isArray(selectedScannerPubObj.list_ids) ? selectedScannerPubObj.list_ids : []
+                          });
+                        }}
+                        className="h-9 px-4 rounded-lg bg-btn-primary hover:bg-btn-primary-hover text-btn-primary-fg text-xs font-semibold transition disabled:opacity-50 inline-flex items-center gap-1.5"
+                      >
+                        <AtlasIcon name="sync" size={15} />
+                        Scan Publisher Catalogue
+                      </button>
+                    </div>
+                  </div>
+                )}
               </motion.div>
             </motion.div>
           )}

@@ -3,6 +3,14 @@ import { API_BASE } from "./apiConfig";
 import AtlasSelect from "./AtlasSelect";
 import UniversalGameDetailDrawer from "./UniversalGameDetailDrawer.jsx";
 import { AtlasFeedback } from "./AtlasFeedback.jsx";
+import {
+  clearCachedCataloguesByPrefix,
+  getCachedCatalogue,
+  getMemoryCatalogue,
+  getViewUiState,
+  setCachedCatalogue,
+  setViewUiState
+} from "./lib/atlasCache.js";
 import AtlasIcon from "./components/ui/AtlasIcon.jsx";
 import {
   Badge,
@@ -11,6 +19,27 @@ import {
 } from "./components/ui/UiPrimitives.jsx";
 
 const EXCLUDED_PHRASES_STORAGE_KEY = "atlas_summary_excluded_phrases_v1";
+const SUMMARY_CACHE_PREFIX = "market_summary:";
+const SUMMARY_UI_STATE_KEY = "summary_view";
+
+function makeSummaryCacheKey(windowRange, appType, dateBasis, competitorId) {
+  return `${SUMMARY_CACHE_PREFIX}${windowRange}|${appType}|${dateBasis}|${competitorId}`;
+}
+
+function formatUpdatedLabel(tsOrIso) {
+  if (!tsOrIso) return null;
+  const ms = typeof tsOrIso === "number" ? tsOrIso : new Date(tsOrIso).getTime();
+  if (!Number.isFinite(ms) || ms <= 0) return null;
+  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  if (diffSec < 60) return "Updated just now";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `Updated ${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `Updated ${diffHr}h ago`;
+  const diffDays = Math.floor(diffHr / 24);
+  if (diffDays < 30) return `Updated ${diffDays}d ago`;
+  return `Updated ${new Date(ms).toISOString().slice(0, 10)}`;
+}
 
 const WINDOW_OPTIONS = [
   { value: "7d", label: "7d" },
@@ -225,18 +254,43 @@ export default function MarketSummaryView({
   onSearchInPlayStore,
   isAdmin = false
 }) {
-  const [windowRange, setWindowRange] = useState("30d");
-  const [appType, setAppType] = useState("all");
-  const [dateBasis, setDateBasis] = useState("release_date");
-  const [competitorId, setCompetitorId] = useState("all");
+  const [initialSnap] = useState(() => {
+    const ui = getViewUiState(SUMMARY_UI_STATE_KEY, {
+      windowRange: "30d",
+      appType: "all",
+      dateBasis: "release_date",
+      competitorId: "all",
+      activeSubTab: "overview",
+      trendMode: "emerging",
+      showSingleCompetitor: false,
+      genreMode: "primary",
+      genreSignalFilter: "all"
+    });
+    const initialKey = makeSummaryCacheKey(
+      ui.windowRange,
+      ui.appType,
+      ui.dateBasis,
+      ui.competitorId
+    );
+    const mem = getMemoryCatalogue(initialKey);
+    return { ui, mem };
+  });
 
-  const [data, setData] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [windowRange, setWindowRange] = useState(() => initialSnap.ui.windowRange);
+  const [appType, setAppType] = useState(() => initialSnap.ui.appType);
+  const [dateBasis, setDateBasis] = useState(() => initialSnap.ui.dateBasis);
+  const [competitorId, setCompetitorId] = useState(() => initialSnap.ui.competitorId);
+
+  const [data, setData] = useState(() => initialSnap.mem?.data || null);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState(
+    () => initialSnap.mem?.updatedAt || initialSnap.mem?.data?.meta?.generatedAt || null
+  );
+  const [loading, setLoading] = useState(() => !initialSnap.mem?.data);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState(null);
   const [fetchNonce, setFetchNonce] = useState(0);
 
-  const [activeSubTab, setActiveSubTab] = useState("overview");
+  const [activeSubTab, setActiveSubTab] = useState(() => initialSnap.ui.activeSubTab);
 
   // Popover controls
   const [moreFiltersOpen, setMoreFiltersOpen] = useState(false);
@@ -248,15 +302,17 @@ export default function MarketSummaryView({
   const [expandedSignalIds, setExpandedSignalIds] = useState(() => new Set());
 
   // Title Trends state
-  const [trendMode, setTrendMode] = useState("emerging");
-  const [showSingleCompetitor, setShowSingleCompetitor] = useState(false);
+  const [trendMode, setTrendMode] = useState(() => initialSnap.ui.trendMode);
+  const [showSingleCompetitor, setShowSingleCompetitor] = useState(
+    () => Boolean(initialSnap.ui.showSingleCompetitor)
+  );
   const [phraseQuery, setPhraseQuery] = useState("");
   const [excludedPhrases, setExcludedPhrases] = useState(loadStoredExcludedPhrases);
   const [expandedTrendKey, setExpandedTrendKey] = useState(null);
 
   // Genre Growth state
-  const [genreMode, setGenreMode] = useState("primary");
-  const [genreSignalFilter, setGenreSignalFilter] = useState("all");
+  const [genreMode, setGenreMode] = useState(() => initialSnap.ui.genreMode);
+  const [genreSignalFilter, setGenreSignalFilter] = useState(() => initialSnap.ui.genreSignalFilter);
   const [expandedGenreKey, setExpandedGenreKey] = useState(null);
 
   // Competitors state
@@ -274,55 +330,117 @@ export default function MarketSummaryView({
   const coverageRef = useRef(null);
   const hiddenPopoverRef = useRef(null);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    const isFresh = freshNextRef.current;
-    freshNextRef.current = false;
+  const cacheKey = useMemo(
+    () => makeSummaryCacheKey(windowRange, appType, dateBasis, competitorId),
+    [windowRange, appType, dateBasis, competitorId]
+  );
 
-    const params = new URLSearchParams({
-      window: windowRange,
+  // Persist Summary filter & sub-tab state across tab switches
+  useEffect(() => {
+    setViewUiState(SUMMARY_UI_STATE_KEY, {
+      windowRange,
       appType,
       dateBasis,
-      competitorId
+      competitorId,
+      activeSubTab,
+      trendMode,
+      showSingleCompetitor,
+      genreMode,
+      genreSignalFilter
     });
-    if (isFresh) params.set("fresh", "1");
+  }, [
+    windowRange,
+    appType,
+    dateBasis,
+    competitorId,
+    activeSubTab,
+    trendMode,
+    showSingleCompetitor,
+    genreMode,
+    genreSignalFilter
+  ]);
 
-    const token =
-      localStorage.getItem("atlas_auth_token") ||
-      localStorage.getItem("atlas_token") ||
-      "";
+  // Cache-first loading: restore from L1 memory / IndexedDB without hitting backend on every visit;
+  // only hits the network when a filter combination has never been cached or when user clicks "Update summary".
+  useEffect(() => {
+    const isForcedUpdate = freshNextRef.current;
+    freshNextRef.current = false;
 
-    fetch(`${API_BASE}/api/summary/market-pulse?${params.toString()}`, {
-      signal: controller.signal,
-      headers: {
-        Accept: "application/json",
-        "ngrok-skip-browser-warning": "69420",
-        ...(token ? { "x-atlas-token": token, Authorization: `Bearer ${token}` } : {})
-      }
-    })
-      .then(async (res) => {
+    if (!isForcedUpdate && getMemoryCatalogue(cacheKey)?.data) {
+      return undefined;
+    }
+
+    const controller = new AbortController();
+
+    (async () => {
+      try {
+        if (!isForcedUpdate) {
+          const idbSnap = await getCachedCatalogue(cacheKey);
+          if (controller.signal.aborted) return;
+          if (idbSnap?.data) {
+            setData(idbSnap.data);
+            setLastUpdatedAt(idbSnap.updatedAt || idbSnap.data?.meta?.generatedAt || null);
+            setError(null);
+            setLoading(false);
+            setRefreshing(false);
+            return;
+          }
+        } else {
+          await clearCachedCataloguesByPrefix(SUMMARY_CACHE_PREFIX);
+          if (controller.signal.aborted) return;
+        }
+
+        const params = new URLSearchParams({
+          window: windowRange,
+          appType,
+          dateBasis,
+          competitorId
+        });
+        if (isForcedUpdate) params.set("fresh", "1");
+
+        const token =
+          localStorage.getItem("atlas_auth_token") ||
+          localStorage.getItem("atlas_token") ||
+          "";
+
+        const res = await fetch(`${API_BASE}/api/summary/market-pulse?${params.toString()}`, {
+          signal: controller.signal,
+          headers: {
+            Accept: "application/json",
+            "ngrok-skip-browser-warning": "69420",
+            ...(token ? { "x-atlas-token": token, Authorization: `Bearer ${token}` } : {})
+          }
+        });
+
         if (!res.ok) {
           const errBody = await res.json().catch(() => ({}));
           throw new Error(errBody.error || `Request failed (${res.status})`);
         }
-        return res.json();
-      })
-      .then((payload) => {
+
+        const payload = await res.json();
         if (controller.signal.aborted) return;
+
+        await setCachedCatalogue(cacheKey, payload, res.headers.get("etag"));
+        if (controller.signal.aborted) return;
+
         setData(payload);
+        setLastUpdatedAt(Date.now());
         setError(null);
         setLoading(false);
         setRefreshing(false);
-      })
-      .catch((err) => {
+        if (isForcedUpdate) {
+          AtlasFeedback.toast("Summary updated with latest data.", { tone: "success" });
+        }
+      } catch (err) {
         if (controller.signal.aborted || err.name === "AbortError") return;
         setError(err.message || "Failed to load market summary.");
         setLoading(false);
         setRefreshing(false);
-      });
+      }
+    })();
 
     return () => controller.abort();
-  }, [windowRange, appType, dateBasis, competitorId, fetchNonce]);
+  }, [cacheKey, windowRange, appType, dateBasis, competitorId, fetchNonce]);
 
   useEffect(() => {
     if (!moreFiltersOpen && !coverageOpen && !showHiddenPopover) return;
@@ -352,11 +470,36 @@ export default function MarketSummaryView({
     };
   }, [moreFiltersOpen, coverageOpen, showHiddenPopover]);
 
-  const handleFilterUpdate = useCallback((setter, nextVal) => {
-    setError(null);
-    setLoading(true);
-    setter(nextVal);
-  }, []);
+  const handleFilterUpdate = useCallback(
+    (field, nextVal) => {
+      const nextWindow = field === "windowRange" ? nextVal : windowRange;
+      const nextAppType = field === "appType" ? nextVal : appType;
+      const nextDateBasis = field === "dateBasis" ? nextVal : dateBasis;
+      const nextCompetitorId = field === "competitorId" ? nextVal : competitorId;
+      const nextKey = makeSummaryCacheKey(
+        nextWindow,
+        nextAppType,
+        nextDateBasis,
+        nextCompetitorId
+      );
+      const memHit = getMemoryCatalogue(nextKey);
+
+      setError(null);
+      if (memHit?.data) {
+        setData(memHit.data);
+        setLastUpdatedAt(memHit.updatedAt || memHit.data?.meta?.generatedAt || null);
+        setLoading(false);
+      } else {
+        setLoading(true);
+      }
+
+      if (field === "windowRange") setWindowRange(nextVal);
+      else if (field === "appType") setAppType(nextVal);
+      else if (field === "dateBasis") setDateBasis(nextVal);
+      else if (field === "competitorId") setCompetitorId(nextVal);
+    },
+    [windowRange, appType, dateBasis, competitorId]
+  );
 
   const handleResetFilters = useCallback(() => {
     const anyChanged =
@@ -368,8 +511,18 @@ export default function MarketSummaryView({
       setMoreFiltersOpen(false);
       return;
     }
+    const defaultKey = makeSummaryCacheKey("30d", "all", "release_date", "all");
+    const memHit = getMemoryCatalogue(defaultKey);
+
     setError(null);
-    setLoading(true);
+    if (memHit?.data) {
+      setData(memHit.data);
+      setLastUpdatedAt(memHit.updatedAt || memHit.data?.meta?.generatedAt || null);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
+
     setWindowRange("30d");
     setAppType("all");
     setDateBasis("release_date");
@@ -589,6 +742,8 @@ export default function MarketSummaryView({
     newcomers: data?.newcomers?.length ?? 0
   };
 
+  const updatedLabel = formatUpdatedLabel(lastUpdatedAt);
+
   return (
     <div className="atlas-tab-swap flex flex-col gap-5 pb-12">
       {/* CALM HEADER & PROGRESSIVE FILTERS */}
@@ -659,24 +814,24 @@ export default function MarketSummaryView({
               </span>
             )}
           </div>
-          <p className="text-[13px] text-text-muted mt-0.5">
-            Market intelligence across tracked titles
+          <p className="text-[13px] text-text-muted mt-0.5 tabular-nums">
+            Market intelligence across tracked titles{updatedLabel ? ` · ${updatedLabel}` : ""}
           </p>
         </div>
 
-        {/* Inline primary controls: Time Window, All/Games/Apps, More filters, Refresh */}
+        {/* Inline primary controls: Time Window, All/Games/Apps, More filters, Update summary */}
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <SegmentedPills
             ariaLabel="Time window"
             options={WINDOW_OPTIONS}
             value={windowRange}
-            onChange={(val) => handleFilterUpdate(setWindowRange, val)}
+            onChange={(val) => handleFilterUpdate("windowRange", val)}
           />
           <SegmentedPills
             ariaLabel="Catalogue segment"
             options={SEGMENT_OPTIONS}
             value={appType}
-            onChange={(val) => handleFilterUpdate(setAppType, val)}
+            onChange={(val) => handleFilterUpdate("appType", val)}
           />
 
           <div className="relative" ref={moreFiltersRef}>
@@ -722,14 +877,14 @@ export default function MarketSummaryView({
                     ariaLabel="Date basis"
                     options={DATE_BASIS_OPTIONS}
                     value={dateBasis}
-                    onChange={(val) => handleFilterUpdate(setDateBasis, val)}
+                    onChange={(val) => handleFilterUpdate("dateBasis", val)}
                   />
                   {meta && dateBasis === "release_date" && meta.missingLaunchDateCount > 0 && (
                     <p className="text-[11px] text-text-muted leading-snug pt-0.5">
                       {meta.missingLaunchDateCount.toLocaleString()} tracked titles lack a Play launch date; switch to{" "}
                       <button
                         type="button"
-                        onClick={() => handleFilterUpdate(setDateBasis, "first_seen_at")}
+                        onClick={() => handleFilterUpdate("dateBasis", "first_seen_at")}
                         className="text-link hover:underline font-medium cursor-pointer"
                       >
                         Discovered in Atlas
@@ -745,7 +900,7 @@ export default function MarketSummaryView({
                   </span>
                   <AtlasSelect
                     value={competitorId}
-                    onChange={(val) => handleFilterUpdate(setCompetitorId, String(val))}
+                    onChange={(val) => handleFilterUpdate("competitorId", String(val))}
                     groups={competitorSelectGroups}
                     icon="groups"
                     ariaLabel="Filter by competitor or group"
@@ -763,15 +918,17 @@ export default function MarketSummaryView({
             type="button"
             disabled={refreshing}
             onClick={handleRefresh}
-            aria-label="Refresh summary data"
-            className="h-8 px-2.5 rounded-lg bg-surface-solid border border-border-subtle hover:bg-input-bg text-text-muted hover:text-text-main text-xs font-medium transition-colors inline-flex items-center gap-1.5 disabled:opacity-60 cursor-pointer"
+            title="Recompute and update the entire Summary tab with the latest catalogue data"
+            aria-label="Update summary data"
+            className="h-8 px-3 rounded-lg bg-surface-solid border border-border-subtle hover:bg-input-bg text-text-main text-xs font-medium transition-colors inline-flex items-center gap-1.5 disabled:opacity-60 cursor-pointer"
           >
             <AtlasIcon
               name="refresh"
               size={14}
-              className={refreshing ? "animate-spin" : ""}
+              className={`text-text-muted ${refreshing ? "animate-spin" : ""}`}
             />
-            <span className="hidden sm:inline">{refreshing ? "Refreshing" : "Refresh"}</span>
+            <span className="sm:hidden">{refreshing ? "Updating..." : "Update"}</span>
+            <span className="hidden sm:inline">{refreshing ? "Updating..." : "Update summary"}</span>
           </button>
         </div>
       </header>
