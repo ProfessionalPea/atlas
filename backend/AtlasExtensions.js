@@ -1,5 +1,4 @@
 const express = require('express');
-const zlib = require('zlib');
 const { getDatabasePool } = require('./Security');
 const gplayRaw = require('google-play-scraper');
 const gplay = gplayRaw.default || gplayRaw;
@@ -47,6 +46,7 @@ const {
 const extensionPool = getDatabasePool();
 
 let initialized = false;
+let initializePromise = null;
 let registered = false;
 
 // server.js historically builds the Latest dashboard package list only from
@@ -253,28 +253,21 @@ if (!express.application[SCAN_STATUS_BRIDGE]) {
           return res.status(304).end();
         }
       }
-      const acceptEncoding = String(req.headers['accept-encoding'] || '');
-      if (acceptEncoding.includes('gzip')) {
-        const jsonStr = JSON.stringify(body);
-        if (jsonStr && jsonStr.length >= 2048) {
-          const compressed = zlib.gzipSync(Buffer.from(jsonStr, 'utf8'));
-          res.setHeader('Content-Type', 'application/json; charset=utf-8');
-          res.setHeader('Content-Encoding', 'gzip');
-          res.setHeader('Vary', 'Accept-Encoding');
-          return res.send(compressed);
-        }
-      }
     } catch {}
     return res.json(body);
   }
 
-  // Wrap express.response.json globally so ALL large JSON responses (/api/play/overview, /api/amazon/overview, etc.)
-  // are automatically gzip-compressed when the browser accepts gzip.
+  // Wrap express.response.json for ETag 304 short-circuiting and post-mutation cache invalidation.
+  // Response compression is handled asynchronously by Express's `compression` middleware.
   const originalResJson = express.response.json;
   express.response.json = function atlasCompressedJson(body) {
     try {
       const req = this.req;
-      if (req && req.method !== 'GET' && req.method !== 'OPTIONS') {
+      const method = String(req?.method || '').toUpperCase();
+      const reqPath = String(req?.originalUrl || req?.path || '').split('?')[0];
+      const isMutating = method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE';
+      const statusCode = Number(this.statusCode || 200);
+      if (isMutating && statusCode < 400 && reqPath !== '/api/auth/login') {
         invalidateDirectoryCache();
       }
       const existingEtag = this.getHeader('ETag');
@@ -285,17 +278,6 @@ if (!express.application[SCAN_STATUS_BRIDGE]) {
         !this.headersSent
       ) {
         return this.status(304).end();
-      }
-      const acceptEncoding = String(req?.headers?.['accept-encoding'] || '');
-      if (acceptEncoding.includes('gzip') && !this.headersSent && !this.getHeader('Content-Encoding')) {
-        const jsonStr = JSON.stringify(body);
-        if (jsonStr && jsonStr.length >= 2048) {
-          const compressed = zlib.gzipSync(Buffer.from(jsonStr, 'utf8'));
-          this.setHeader('Content-Type', 'application/json; charset=utf-8');
-          this.setHeader('Content-Encoding', 'gzip');
-          this.setHeader('Vary', 'Accept-Encoding');
-          return this.send(compressed);
-        }
       }
     } catch {}
     return originalResJson.call(this, body);
@@ -409,20 +391,27 @@ if (!express.application[SCAN_STATUS_BRIDGE]) {
 
 async function initialize() {
   if (initialized) return;
-  initialized = true;
-  try {
-    await initializeIntelligenceFeatures(extensionPool);
-    await initializeVideoLifecycle(extensionPool);
-    await initializeVideoMetadata(extensionPool);
-    await initializePlayTelemetryStorage(extensionPool);
-    await initializeAmazonStorage(extensionPool);
-    await initializePlayStoreStorage(extensionPool);
-    await initializeCompetitorGroupsStorage(extensionPool);
-    console.log('🎬 [Atlas Intelligence] Video library + editable metadata + keyword + Play telemetry + Amazon + Play Store Intelligence + Competitor Groups storage ready.');
-  } catch (error) {
-    initialized = false;
-    console.error('⚠️ [Atlas Intelligence] Initialization failed:', error.message);
-  }
+  if (initializePromise) return initializePromise;
+
+  initializePromise = (async () => {
+    try {
+      await initializeIntelligenceFeatures(extensionPool);
+      await initializeVideoLifecycle(extensionPool);
+      await initializeVideoMetadata(extensionPool);
+      await initializePlayTelemetryStorage(extensionPool);
+      await initializeAmazonStorage(extensionPool);
+      await initializePlayStoreStorage(extensionPool);
+      await initializeCompetitorGroupsStorage(extensionPool);
+      initialized = true;
+      console.log('🎬 [Atlas Intelligence] Video library + editable metadata + keyword + Play telemetry + Amazon + Play Store Intelligence + Competitor Groups storage ready.');
+    } catch (error) {
+      initialized = false;
+      initializePromise = null;
+      console.error('⚠️ [Atlas Intelligence] Initialization failed:', error.message);
+    }
+  })();
+
+  return initializePromise;
 }
 
 const originalListen = express.application.listen;
@@ -438,11 +427,9 @@ express.application.listen = function atlasExtensionListen(...args) {
     registerCompetitorGroupRoutes({ app: this, pool: extensionPool });
     registerMarketSummaryRoutes({ app: this, pool: extensionPool });
   }
-  void initialize();
+  if (!initialized) void initialize();
   return originalListen.apply(this, args);
 };
-
-void initialize();
 
 function invalidateDirectoryCache(options = {}) {
   const fn = express.application[Symbol.for('atlas.invalidateDirectoryCache')];
@@ -451,5 +438,6 @@ function invalidateDirectoryCache(options = {}) {
 
 module.exports = {
   extensionPool,
-  invalidateDirectoryCache
+  invalidateDirectoryCache,
+  initializeExtensions: initialize
 };

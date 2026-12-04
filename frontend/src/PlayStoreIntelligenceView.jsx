@@ -242,6 +242,20 @@ function PlayStoreIntelligenceView({
   const [sheetAutoScanNew, setSheetAutoScanNew] = useState(true);
   const [sheetShowOnlyNewCols, setSheetShowOnlyNewCols] = useState(true);
   const [sheetBannerDismissed, setSheetBannerDismissed] = useState(false);
+  const [dismissedPlayScanKey, setDismissedPlayScanKey] = useState(() => {
+    try {
+      return sessionStorage.getItem("atlas_play_scan_dismissed_v1") || "";
+    } catch {
+      return "";
+    }
+  });
+  const [dismissedCountryQueueKey, setDismissedCountryQueueKey] = useState(() => {
+    try {
+      return sessionStorage.getItem("atlas_country_queue_dismissed_v1") || "";
+    } catch {
+      return "";
+    }
+  });
   const [sheetElapsedSec, setSheetElapsedSec] = useState(0);
   const [isStartingSheetImport, setIsStartingSheetImport] = useState(false);
   const [sheetImportStatus, setSheetImportStatus] = useState({
@@ -484,6 +498,7 @@ function PlayStoreIntelligenceView({
 
   // Adaptive scan status polling: 1.5s while actively scanning, 20s while idle, paused when tab is hidden
   useEffect(() => {
+    if (!isAdmin) return undefined;
     let disposed = false;
     let timerId = null;
 
@@ -582,7 +597,7 @@ function PlayStoreIntelligenceView({
       clearTimeout(timerId);
       document.removeEventListener("visibilitychange", handleVisibility);
     };
-  }, [fetcher, loadOverview]);
+  }, [isAdmin, fetcher, loadOverview]);
 
   // Live elapsed timer during active publisher scan
   useEffect(() => {
@@ -604,6 +619,7 @@ function PlayStoreIntelligenceView({
 
   // Fetch Google Sheets import status once on mount (in case an import is already running)
   useEffect(() => {
+    if (!isAdmin) return undefined;
     let active = true;
     fetcher(`${API_BASE}/api/play/sheet-import-status`)
       .then((res) => (res.ok ? res.json() : null))
@@ -616,7 +632,7 @@ function PlayStoreIntelligenceView({
     return () => {
       active = false;
     };
-  }, [fetcher]);
+  }, [isAdmin, fetcher]);
 
   const wasSheetImportRunningRef = useRef(false);
   const lastSheetOverviewSyncRef = useRef(0);
@@ -625,7 +641,7 @@ function PlayStoreIntelligenceView({
 
   // Dedicated polling loop active ONLY while Google Sheets import/scan is running
   useEffect(() => {
-    if (!sheetImportStatus.running) {
+    if (!isAdmin || !sheetImportStatus.running) {
       if (wasSheetImportRunningRef.current) {
         wasSheetImportRunningRef.current = false;
       }
@@ -692,7 +708,7 @@ function PlayStoreIntelligenceView({
       clearTimeout(timerId);
       document.removeEventListener("visibilitychange", handleVisibility);
     };
-  }, [sheetImportStatus.running, fetcher, loadOverview]);
+  }, [isAdmin, sheetImportStatus.running, fetcher, loadOverview]);
 
   // Live elapsed timer during Google Sheets import/scan
   useEffect(() => {
@@ -1502,7 +1518,63 @@ function PlayStoreIntelligenceView({
     handleValidateLinks(joined);
   };
 
+  const playScanBannerKey = useMemo(
+    () => `${scanStatus.startedAt || ""}|${scanStatus.finishedAt || ""}|${scanStatus.state || ""}|${scanStatus.log || ""}`,
+    [scanStatus.startedAt, scanStatus.finishedAt, scanStatus.state, scanStatus.log]
+  );
+
+  const countryQueueBannerKey = useMemo(
+    () =>
+      `${countryQueueStatus.startedAt || ""}|${countryQueueStatus.finishedAt || ""}|${countryQueueStatus.state || ""}|${countryQueueStatus.scopeLabel || ""}|${countryQueueStatus.completedPackages || 0}/${countryQueueStatus.totalPackages || 0}`,
+    [
+      countryQueueStatus.startedAt,
+      countryQueueStatus.finishedAt,
+      countryQueueStatus.state,
+      countryQueueStatus.scopeLabel,
+      countryQueueStatus.completedPackages,
+      countryQueueStatus.totalPackages
+    ]
+  );
+
+  const dismissPlayScanBanner = useCallback((key) => {
+    setDismissedPlayScanKey(key);
+    try {
+      sessionStorage.setItem("atlas_play_scan_dismissed_v1", key);
+    } catch {}
+  }, []);
+
+  const clearDismissedPlayScanBanner = useCallback(() => {
+    setDismissedPlayScanKey("");
+    try {
+      sessionStorage.removeItem("atlas_play_scan_dismissed_v1");
+    } catch {}
+  }, []);
+
+  const dismissCountryQueueBanner = useCallback((key) => {
+    setDismissedCountryQueueKey(key);
+    try {
+      sessionStorage.setItem("atlas_country_queue_dismissed_v1", key);
+    } catch {}
+  }, []);
+
+  const clearDismissedCountryQueueBanner = useCallback(() => {
+    setDismissedCountryQueueKey("");
+    try {
+      sessionStorage.removeItem("atlas_country_queue_dismissed_v1");
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    if (scanStatus.running) clearDismissedPlayScanBanner();
+  }, [scanStatus.running, clearDismissedPlayScanBanner]);
+
+  useEffect(() => {
+    if (countryQueueStatus.running) clearDismissedCountryQueueBanner();
+  }, [countryQueueStatus.running, clearDismissedCountryQueueBanner]);
+
   const handleStartScan = async (overridePayload = null) => {
+    if (!isAdmin) return;
+    clearDismissedPlayScanBanner();
     try {
       const payload = overridePayload || {
         mode: "batch",
@@ -1758,6 +1830,7 @@ function PlayStoreIntelligenceView({
 
   const openCountryBatchModal = useCallback(
     (preferredScope = null) => {
+      if (!isAdmin) return;
       const nextScope =
         preferredScope ||
         (selectedPublisherObj ? "publisher" : activeListObj ? "list" : "all");
@@ -1773,7 +1846,7 @@ function PlayStoreIntelligenceView({
       }
       setShowCountryBatchModal(true);
     },
-    [selectedPublisherObj, activeListObj, dateBasis, durationPreset]
+    [isAdmin, selectedPublisherObj, activeListObj, dateBasis, durationPreset]
   );
 
   const countryBatchPreviewCounts = useMemo(() => {
@@ -1838,6 +1911,8 @@ function PlayStoreIntelligenceView({
 
   // Batch Country Scanner Queue Controls
   const handleStartCountryQueue = async (overridePayload = null) => {
+    if (!isAdmin) return;
+    clearDismissedCountryQueueBanner();
     const isSingle = overridePayload?.scope === "single" && overridePayload?.packageName;
     if (isSingle) setQueueingCountryPkg(overridePayload.packageName);
     try {
@@ -2361,10 +2436,12 @@ function PlayStoreIntelligenceView({
       />
 
       {/* LIVE PROGRESS BAR 1: PLAY STORE PUBLISHER SCANNER */}
-      {(scanStatus.running ||
-        scanStatus.state === "complete" ||
-        scanStatus.state === "cancelled" ||
-        scanStatus.state === "error") &&
+      {isAdmin &&
+        (scanStatus.running || dismissedPlayScanKey !== playScanBannerKey) &&
+        (scanStatus.running ||
+          scanStatus.state === "complete" ||
+          scanStatus.state === "cancelled" ||
+          scanStatus.state === "error") &&
         scanStatus.log && (
           <ScanProgressBanner
             running={scanStatus.running}
@@ -2394,11 +2471,13 @@ function PlayStoreIntelligenceView({
                 ? scanStatus.failedLinks.length
                 : 0
             }
+            onDismiss={!scanStatus.running ? () => dismissPlayScanBanner(playScanBannerKey) : undefined}
           />
         )}
 
       {/* LIVE PROGRESS BAR 1B: DEDICATED GOOGLE SHEETS IMPORT & SCAN PROGRESS */}
-      {!sheetBannerDismissed &&
+      {isAdmin &&
+        !sheetBannerDismissed &&
         (sheetImportStatus.running ||
           sheetImportStatus.state === "complete" ||
           sheetImportStatus.state === "cancelled" ||
@@ -2440,11 +2519,15 @@ function PlayStoreIntelligenceView({
         )}
 
       {/* LIVE PROGRESS BAR 2: RESUMABLE BATCH COUNTRY SCANNER QUEUE */}
-      {(countryQueueStatus.running ||
-        countryQueueStatus.paused ||
-        countryQueueStatus.state === "complete" ||
-        countryQueueStatus.state === "cancelled" ||
-        countryQueueStatus.state === "error") &&
+      {isAdmin &&
+        (countryQueueStatus.running ||
+          countryQueueStatus.paused ||
+          dismissedCountryQueueKey !== countryQueueBannerKey) &&
+        (countryQueueStatus.running ||
+          countryQueueStatus.paused ||
+          countryQueueStatus.state === "complete" ||
+          countryQueueStatus.state === "cancelled" ||
+          countryQueueStatus.state === "error") &&
         countryQueueStatus.totalPackages > 0 && (
           <ScanProgressBanner
             running={countryQueueStatus.running}
@@ -2471,6 +2554,11 @@ function PlayStoreIntelligenceView({
             }
             failedCount={
               isAdmin && !countryQueueStatus.running ? countryQueueStatus.failedCount || 0 : 0
+            }
+            onDismiss={
+              !countryQueueStatus.running && !countryQueueStatus.paused
+                ? () => dismissCountryQueueBanner(countryQueueBannerKey)
+                : undefined
             }
             actionsExtra={
               isAdmin ? (
@@ -2870,8 +2958,8 @@ function PlayStoreIntelligenceView({
             label: "Country Availability Coverage",
             value: scopedStats.countryScannedCount.toLocaleString(),
             suffix: `/ ${scopedStats.matchingUnique.toLocaleString()}`,
-            note: "Queue batch country scan →",
-            onClick: () => openCountryBatchModal()
+            note: isAdmin ? "Queue batch country scan →" : "Regions checked across catalog",
+            ...(isAdmin ? { onClick: () => openCountryBatchModal() } : {})
           }
         ]}
       />
@@ -4474,7 +4562,7 @@ function PlayStoreIntelligenceView({
           )}
 
           {/* MODAL 4: BATCH COUNTRY AVAILABILITY SCANNER (z-[100]) */}
-          {showCountryBatchModal && (
+          {isAdmin && showCountryBatchModal && (
             <motion.div
               key="play-country-batch-modal"
               initial={{ opacity: 0 }}

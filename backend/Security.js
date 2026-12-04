@@ -254,16 +254,22 @@ async function initializeAuthStorage(pool) {
     "SELECT COUNT(*)::int AS count FROM users WHERE role = 'admin'"
   )).rows[0]?.count || 0);
 
-  // Ensure default view-only account exists if configured or requested
+  // Only bootstrap or update the view-only account when ATLAS_BOOTSTRAP_USER_PASSWORD is explicitly configured
   const viewUsername = String(process.env.ATLAS_BOOTSTRAP_USER_USERNAME || "user").trim();
-  const viewPassword = String(process.env.ATLAS_BOOTSTRAP_USER_PASSWORD || "user123");
-  if (viewUsername && viewPassword) {
+  const viewPassword = String(process.env.ATLAS_BOOTSTRAP_USER_PASSWORD || "");
+  if (viewUsername && viewPassword.trim()) {
+    const viewHash = await hashPassword(viewPassword);
     const existingViewUser = (await pool.query(
       "SELECT id FROM users WHERE LOWER(username) = LOWER($1) LIMIT 1",
       [viewUsername]
     )).rows[0];
-    if (!existingViewUser) {
-      const viewHash = await hashPassword(viewPassword);
+    if (existingViewUser) {
+      await pool.query(
+        "UPDATE users SET password_hash = $2 WHERE id = $1 AND role = 'view-only'",
+        [existingViewUser.id, viewHash]
+      );
+      console.log("👤 [AUTH] Updated view-only account password: " + viewUsername);
+    } else {
       await pool.query(
         "INSERT INTO users (username, password_hash, role) VALUES ($1, $2, 'view-only')",
         [viewUsername, viewHash]

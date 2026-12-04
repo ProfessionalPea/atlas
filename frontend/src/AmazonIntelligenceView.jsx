@@ -206,6 +206,13 @@ function AmazonIntelligenceView({ isAdmin = false }) {
   const [isValidating, setIsValidating] = useState(false);
   const [scanStatus, setScanStatus] = useState({ running: false, state: "idle", log: "" });
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [dismissedAmazonScanKey, setDismissedAmazonScanKey] = useState(() => {
+    try {
+      return sessionStorage.getItem("atlas_amazon_scan_dismissed_v1") || "";
+    } catch {
+      return "";
+    }
+  });
 
   // Multi-scope scanner state (mirrors Play Store Intelligence scanner)
   const [scanModalTab, setScanModalTab] = useState("links"); // 'links' | 'competitor' | 'publisher'
@@ -420,6 +427,7 @@ function AmazonIntelligenceView({ isAdmin = false }) {
 
   // Adaptive scan status polling: 1.5s while actively scanning, 20s while idle, paused when tab is hidden
   useEffect(() => {
+    if (!isAdmin) return undefined;
     let disposed = false;
     let timerId = null;
 
@@ -489,7 +497,7 @@ function AmazonIntelligenceView({ isAdmin = false }) {
       clearTimeout(timerId);
       document.removeEventListener("visibilitychange", handleVisibility);
     };
-  }, [fetcher, loadOverview]);
+  }, [isAdmin, fetcher, loadOverview]);
 
   // Live elapsed timer during active scan
   useEffect(() => {
@@ -1160,7 +1168,32 @@ function AmazonIntelligenceView({ isAdmin = false }) {
     return (overview.publishers || []).find((p) => p.id === Number(selectedSinglePubId)) || null;
   }, [overview.publishers, selectedSinglePubId]);
 
+  const amazonScanBannerKey = useMemo(
+    () => `${scanStatus.startedAt || ""}|${scanStatus.finishedAt || ""}|${scanStatus.state || ""}|${scanStatus.log || ""}`,
+    [scanStatus.startedAt, scanStatus.finishedAt, scanStatus.state, scanStatus.log]
+  );
+
+  const dismissAmazonScanBanner = useCallback((key) => {
+    setDismissedAmazonScanKey(key);
+    try {
+      sessionStorage.setItem("atlas_amazon_scan_dismissed_v1", key);
+    } catch {}
+  }, []);
+
+  const clearDismissedAmazonScanBanner = useCallback(() => {
+    setDismissedAmazonScanKey("");
+    try {
+      sessionStorage.removeItem("atlas_amazon_scan_dismissed_v1");
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    if (scanStatus.running) clearDismissedAmazonScanBanner();
+  }, [scanStatus.running, clearDismissedAmazonScanBanner]);
+
   const handleStartScan = async (overridePayload = null) => {
+    if (!isAdmin) return;
+    clearDismissedAmazonScanBanner();
     try {
       const payload = overridePayload || {
         mode: "batch",
@@ -1601,10 +1634,12 @@ function AmazonIntelligenceView({ isAdmin = false }) {
       />
 
       {/* LIVE PROGRESS BAR & SCAN BANNER */}
-      {(scanStatus.running ||
-        scanStatus.state === "complete" ||
-        scanStatus.state === "cancelled" ||
-        scanStatus.state === "error") &&
+      {isAdmin &&
+        (scanStatus.running || dismissedAmazonScanKey !== amazonScanBannerKey) &&
+        (scanStatus.running ||
+          scanStatus.state === "complete" ||
+          scanStatus.state === "cancelled" ||
+          scanStatus.state === "error") &&
         scanStatus.log && (
           <ScanProgressBanner
             running={scanStatus.running}
@@ -1634,6 +1669,7 @@ function AmazonIntelligenceView({ isAdmin = false }) {
                 ? scanStatus.failedLinks.length
                 : 0
             }
+            onDismiss={!scanStatus.running ? () => dismissAmazonScanBanner(amazonScanBannerKey) : undefined}
           />
         )}
 

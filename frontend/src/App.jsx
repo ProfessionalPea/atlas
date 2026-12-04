@@ -246,6 +246,14 @@ function hasRecentGame(games) {
   });
 }
 
+function isUnsavedCompetitorName(name, adsId) {
+  const trimmed = String(name || "").trim();
+  if (!trimmed) return true;
+  const cleanAds = String(adsId || "").trim();
+  if (cleanAds && trimmed.toLowerCase() === cleanAds.toLowerCase()) return true;
+  return /^unsaved\s*\(/i.test(trimmed);
+}
+
 function getCompetitorForGame(game, competitorTree) {
   if (!game) return null;
   if (game.competitor_name) return game.competitor_name;
@@ -403,6 +411,7 @@ const LiveDirectory = memo(function LiveDirectory({
   isAdmin,
   onToggleNode,
   onGameClick,
+  onEditCompetitor,
   onNukeCompetitorData,
   onNukePublisherData,
   onDeleteGame,
@@ -457,12 +466,29 @@ const LiveDirectory = memo(function LiveDirectory({
                     <AtlasIcon name="domain" size={14} />
                   </div>
                   <span className="text-[13px] font-medium text-text-main truncate">{comp.name}</span>
+                  {isUnsavedCompetitorName(comp.name, comp.ads_id) && (
+                    <Badge tone="warning" className="shrink-0">Unsaved</Badge>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-1 flex-shrink-0">
                   <span className="text-xs px-2 py-0.5 rounded-md bg-input-bg text-text-muted font-medium tabular-nums">
                     {accCount} {accCount === 1 ? "pub" : "pubs"}
                   </span>
+                  {isAdmin && comp.id > 0 && !comp.is_unassigned && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onEditCompetitor?.(comp);
+                      }}
+                      className="w-7 h-7 rounded-md text-text-muted hover:text-text-main hover:bg-input-bg flex items-center justify-center opacity-0 group-hover:opacity-100 focus:opacity-100 transition-all"
+                      title="Rename competitor"
+                      aria-label={`Rename ${comp.name}`}
+                    >
+                      <AtlasIcon name="edit" size={14} />
+                    </button>
+                  )}
                   {isAdmin && (
                     <button
                       onClick={(e) => onNukeCompetitorData(e, comp.id, comp.name)}
@@ -721,6 +747,8 @@ function App() {
   const [newListTargets, setNewListTargets] = useState("");
   const [newCompName, setNewCompName] = useState("");
   const [newCompAdsId, setNewCompAdsId] = useState("");
+  const [editingCompetitor, setEditingCompetitor] = useState(null); // { id, name, ads_id, originalName, error }
+  const [isSavingCompetitorEdit, setIsSavingCompetitorEdit] = useState(false);
   const [newEmailName, setNewEmailName] = useState(""); 
   const [newEmailTargets, setNewEmailTargets] = useState(""); 
 
@@ -1600,11 +1628,75 @@ function App() {
     } catch { setSettingsStatus("Failed to save settings."); } finally { setIsSavingSettings(false); }
   };
 
+  const competitorNameByAdsId = useMemo(() => {
+    const map = new Map();
+    for (const c of [...(savedCompetitors || []), ...(competitorTree || [])]) {
+      const adsId = String(c?.ads_id || "").trim().toLowerCase();
+      const name = String(c?.name || "").trim();
+      if (adsId && name && !isUnsavedCompetitorName(name, adsId) && !map.has(adsId)) {
+        map.set(adsId, name);
+      }
+    }
+    return map;
+  }, [savedCompetitors, competitorTree]);
+
+  const openEditCompetitor = useCallback((comp) => {
+    if (!isAdmin || !comp || !comp.id) return;
+    setEditingCompetitor({
+      id: comp.id,
+      name: isUnsavedCompetitorName(comp.name, comp.ads_id) ? "" : (comp.name || ""),
+      ads_id: comp.ads_id || "",
+      originalName: comp.name || "",
+      error: null
+    });
+  }, [isAdmin]);
+
+  const handleRenameCompetitor = async (e) => {
+    e.preventDefault();
+    if (!isAdmin || !editingCompetitor || isSavingCompetitorEdit) return;
+    const trimmedName = String(editingCompetitor.name || "").trim();
+    const trimmedAdsId = String(editingCompetitor.ads_id || "").trim();
+    if (!trimmedName || isUnsavedCompetitorName(trimmedName, trimmedAdsId)) {
+      setEditingCompetitor((prev) => (prev ? { ...prev, error: "Enter a real competitor name." } : null));
+      return;
+    }
+    setIsSavingCompetitorEdit(true);
+    setEditingCompetitor((prev) => (prev ? { ...prev, error: null } : null));
+    try {
+      await fetchJson(`${API_BASE}/api/competitors/${editingCompetitor.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: trimmedName,
+          adsId: trimmedAdsId || null
+        })
+      });
+      setEditingCompetitor(null);
+      AtlasFeedback.toast(`Renamed competitor to "${trimmedName}".`, { tone: "success" });
+      void loadAllData();
+    } catch (err) {
+      const msg = err?.message || "Failed to rename competitor.";
+      setEditingCompetitor((prev) => (prev ? { ...prev, error: msg } : null));
+      AtlasFeedback.toast(msg, { tone: "danger" });
+    } finally {
+      setIsSavingCompetitorEdit(false);
+    }
+  };
+
   const handleCreateList = async (e) => {
     e.preventDefault();
     if (!isAdmin || savingList) return;
     const name = newListName.trim();
-    const parsedTargets = newListTargets.split(/[\n,]+/).map(t => t.trim()).filter(Boolean);
+    const seen = new Set();
+    const parsedTargets = [];
+    for (const raw of newListTargets.split(/[\n,]+/)) {
+      const clean = raw.trim();
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      parsedTargets.push(clean);
+    }
     if (!name || parsedTargets.length === 0) {
       AtlasFeedback.toast("Enter a batch list name and at least one target ID.", { tone: "amber" });
       return;
@@ -1648,12 +1740,18 @@ function App() {
         body: JSON.stringify({ name, adsId, country: "Any" })
       });
       const newEntry = { id: created.id, name, ads_id: adsId, country: "Any" };
-      setSavedCompetitors(prev => [newEntry, ...prev]);
-      setCompetitorTree(prev => [{ ...newEntry, accounts: [] }, ...prev]);
-      setStats(prev => ({ ...prev, competitors: (Number(prev.competitors) || 0) + 1 }));
+      setSavedCompetitors(prev => [newEntry, ...prev.filter(item => String(item.id) !== String(created.id))]);
+      if (!created?.merged) {
+        setCompetitorTree(prev => [{ ...newEntry, accounts: [] }, ...prev.filter(item => String(item.id) !== String(created.id))]);
+        setStats(prev => ({ ...prev, competitors: (Number(prev.competitors) || 0) + 1 }));
+      }
       setNewCompName("");
       setNewCompAdsId("");
-      AtlasFeedback.toast(`Saved competitor "${name}".`, { tone: "success" });
+      AtlasFeedback.toast(
+        created?.merged ? `Linked & renamed existing account "${name}".` : `Saved competitor "${name}".`,
+        { tone: "success" }
+      );
+      void loadAllData();
     } catch (err) {
       console.error("Competitor save error:", err);
       AtlasFeedback.toast(err?.message || "Failed to save competitor.", { tone: "danger" });
@@ -3384,6 +3482,7 @@ function App() {
                   isAdmin={isAdmin}
                   onToggleNode={toggleNode}
                   onGameClick={handleGameClick}
+                  onEditCompetitor={openEditCompetitor}
                   onNukeCompetitorData={handleNukeCompetitorData}
                   onNukePublisherData={handleNukePublisherData}
                   onDeleteGame={handleDeleteGame}
@@ -3658,7 +3757,12 @@ function App() {
                       {savedCompetitors.map((comp) => (
                         <div key={comp.id} className="border border-border-subtle bg-input-bg/35 rounded-lg p-3.5 flex items-center justify-between group">
                           <div className="min-w-0 pr-3">
-                            <h3 className="text-[13px] font-semibold text-text-main truncate">{comp.name}</h3>
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <h3 className="text-[13px] font-semibold text-text-main truncate">{comp.name}</h3>
+                              {isUnsavedCompetitorName(comp.name, comp.ads_id) && (
+                                <Badge tone="warning" className="shrink-0">Unsaved</Badge>
+                              )}
+                            </div>
                             <button
                               type="button"
                               onClick={() => void AtlasFeedback.copy(comp.ads_id, "Copied Advertiser ID")}
@@ -3670,14 +3774,25 @@ function App() {
                             </button>
                           </div>
                           {isAdmin && (
-                            <button
-                              type="button"
-                              disabled={deletingTargetKey === `comp:${comp.id}`}
-                              onClick={() => handleDeleteCompetitor(comp.id)}
-                              className="w-8 h-8 rounded-lg text-text-muted hover:text-sem-danger hover:bg-sem-danger/10 flex items-center justify-center transition-colors opacity-65 group-hover:opacity-100 focus:opacity-100 flex-shrink-0 disabled:opacity-50"
-                            >
-                              <AtlasIcon name={deletingTargetKey === `comp:${comp.id}` ? "progress_activity" : "delete"} size={15} className={deletingTargetKey === `comp:${comp.id}` ? "animate-spin" : ""} />
-                            </button>
+                            <div className="flex items-center gap-1 flex-shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => openEditCompetitor(comp)}
+                                title="Rename competitor"
+                                aria-label={`Rename ${comp.name}`}
+                                className="w-8 h-8 rounded-lg text-text-muted hover:text-text-main hover:bg-input-bg flex items-center justify-center transition-colors opacity-65 group-hover:opacity-100 focus:opacity-100"
+                              >
+                                <AtlasIcon name="edit" size={15} />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={deletingTargetKey === `comp:${comp.id}`}
+                                onClick={() => handleDeleteCompetitor(comp.id)}
+                                className="w-8 h-8 rounded-lg text-text-muted hover:text-sem-danger hover:bg-sem-danger/10 flex items-center justify-center transition-colors opacity-65 group-hover:opacity-100 focus:opacity-100 disabled:opacity-50"
+                              >
+                                <AtlasIcon name={deletingTargetKey === `comp:${comp.id}` ? "progress_activity" : "delete"} size={15} className={deletingTargetKey === `comp:${comp.id}` ? "animate-spin" : ""} />
+                              </button>
+                            </div>
                           )}
                         </div>
                       ))}
@@ -3727,11 +3842,21 @@ function App() {
                           </div>
 
                           <div className="bg-surface-solid border border-border-subtle rounded-md p-2.5 max-h-28 overflow-y-auto custom-scrollbar">
-                            {(list.targets || []).map((target, index) => (
-                              <div key={`${target}-${index}`} className="py-0.5 text-xs text-text-muted font-mono truncate">
-                                {target}
-                              </div>
-                            ))}
+                            {(list.targets || []).map((target, index) => {
+                              const resolvedName = competitorNameByAdsId.get(String(target || "").trim().toLowerCase());
+                              return (
+                                <div key={`${target}-${index}`} className="py-0.5 text-xs text-text-muted flex items-center justify-between gap-2 min-w-0">
+                                  {resolvedName ? (
+                                    <>
+                                      <span className="font-sans font-medium text-text-main truncate">{resolvedName}</span>
+                                      <span className="font-mono text-[11px] text-text-muted shrink-0">{target}</span>
+                                    </>
+                                  ) : (
+                                    <span className="font-mono truncate">{target}</span>
+                                  )}
+                                </div>
+                              );
+                            })}
                           </div>
                         </div>
                       ))}
@@ -4273,7 +4398,105 @@ function App() {
       </AnimatePresence>
 
       <AnimatePresence>
-        {isCountryScanRunning && (
+        {isAdmin && editingCompetitor && (
+          <div className="fixed inset-0 z-[115] flex items-center justify-center p-4">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.14 }}
+              onClick={() => !isSavingCompetitorEdit && setEditingCompetitor(null)}
+              className="fixed inset-0 bg-black/55 backdrop-blur-xs"
+            />
+            <motion.form
+              onSubmit={handleRenameCompetitor}
+              initial={{ opacity: 0, scale: 0.985, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.985, y: 8 }}
+              transition={{ duration: 0.16, ease: "easeOut" }}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && !isSavingCompetitorEdit) {
+                  setEditingCompetitor(null);
+                }
+              }}
+              className="relative w-full max-w-md bg-surface-solid border border-border-subtle rounded-xl shadow-xl p-5 space-y-4 z-10"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-[15px] font-semibold text-text-main">Rename Competitor</h3>
+                  <p className="text-xs text-text-muted mt-0.5">
+                    {editingCompetitor.originalName
+                      ? `Current: ${editingCompetitor.originalName}`
+                      : "Set a saved name for this competitor entity."}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={isSavingCompetitorEdit}
+                  onClick={() => setEditingCompetitor(null)}
+                  className="w-8 h-8 rounded-lg hover:bg-input-bg text-text-muted hover:text-text-main flex items-center justify-center"
+                  aria-label="Close rename modal"
+                >
+                  <AtlasIcon name="close" size={16} />
+                </button>
+              </div>
+
+              <div className="space-y-3">
+                <div>
+                  <label className="text-xs font-medium text-text-muted block mb-1">Competitor Name</label>
+                  <input
+                    autoFocus
+                    type="text"
+                    value={editingCompetitor.name}
+                    disabled={isSavingCompetitorEdit}
+                    onChange={(e) => setEditingCompetitor((prev) => (prev ? { ...prev, name: e.target.value, error: null } : null))}
+                    placeholder="e.g. Gamivision"
+                    className="w-full h-9 bg-input-bg text-text-main border border-border-subtle text-[13px] rounded-lg px-3 outline-none focus:border-accent focus:bg-surface-solid transition-colors"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-text-muted block mb-1">Advertiser ID (optional)</label>
+                  <input
+                    type="text"
+                    value={editingCompetitor.ads_id}
+                    disabled={isSavingCompetitorEdit}
+                    onChange={(e) => setEditingCompetitor((prev) => (prev ? { ...prev, ads_id: e.target.value, error: null } : null))}
+                    placeholder="AR123456789012345"
+                    className="w-full h-9 bg-input-bg text-text-main border border-border-subtle font-mono text-xs rounded-lg px-3 outline-none focus:border-accent focus:bg-surface-solid transition-colors"
+                  />
+                </div>
+                {editingCompetitor.error && (
+                  <div className="text-xs text-sem-danger bg-sem-danger/10 border border-sem-danger/25 rounded-lg px-3 py-2">
+                    {editingCompetitor.error}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={isSavingCompetitorEdit}
+                  onClick={() => setEditingCompetitor(null)}
+                  className="h-9 px-3.5 rounded-lg border border-border-subtle bg-surface-solid hover:bg-input-bg text-xs font-medium text-text-main"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingCompetitorEdit}
+                  className="h-9 px-4 rounded-lg bg-btn-primary hover:bg-btn-primary-hover text-btn-primary-fg text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  {isSavingCompetitorEdit && <AtlasIcon name="progress_activity" size={14} className="animate-spin" />}
+                  {isSavingCompetitorEdit ? "Saving..." : "Save Name"}
+                </button>
+              </div>
+            </motion.form>
+          </div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {isAdmin && isCountryScanRunning && (
           <motion.div
             initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
@@ -4339,7 +4562,7 @@ function App() {
       </AnimatePresence>
 
       <AnimatePresence>
-        {isScanning && (
+        {isAdmin && isScanning && (
           <motion.div
             initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}

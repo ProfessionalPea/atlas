@@ -11,9 +11,11 @@
     "test:summary": "node --test MarketSummary.test.js",
     "test:country-batch": "node --test CountryBatchFilter.test.js",
     "test:amazon-scan": "node --test AmazonScanTargets.test.js",
+    "test:reconciliation": "node --test CompetitorReconciliation.test.js",
     "solve-captcha": "node solve_google_captcha.js"
   },
   "dependencies": {
+    "cheerio": "^1.2.0",
     "compression": "^1.8.2",
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",

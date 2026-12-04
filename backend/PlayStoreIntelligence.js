@@ -31,6 +31,10 @@ const {
   normalizePackageName,
   scanPackageCountries
 } = require('./CountryAvailabilityScanner');
+const {
+  reconcileCompetitorsByAdsId,
+  isPlaceholderCompetitorName
+} = require('./CompetitorReconciliation');
 
 function resolveAppPricing(appItem, existing = null) {
   const priceNum = Number(appItem?.price);
@@ -1536,6 +1540,10 @@ async function reconcileStuck404Publishers(pool) {
  * consolidating duplicate publisher rows and refreshing aggregate publisher stats.
  */
 async function syncLegacyAccountsAndCompetitors(pool) {
+  await reconcileCompetitorsByAdsId(pool).catch((err) =>
+    console.warn('[Play Sync] Competitor reconciliation warning:', err.message)
+  );
+
   // Sync existing `competitors` into `play_lists` (matching by competitor_id, ads_id, or name)
   await pool.query(`
     INSERT INTO play_lists (name, ads_id, description, competitor_id)
@@ -1546,9 +1554,28 @@ async function syncLegacyAccountsAndCompetitors(pool) {
     WHERE NOT EXISTS (
       SELECT 1 FROM play_lists pl
       WHERE pl.competitor_id = c.id
-         OR (c.ads_id IS NOT NULL AND pl.ads_id = c.ads_id)
+         OR (c.ads_id IS NOT NULL AND LOWER(TRIM(pl.ads_id)) = LOWER(TRIM(c.ads_id)))
          OR LOWER(TRIM(pl.name)) = LOWER(TRIM(c.name))
     );
+  `);
+
+  // Promote any placeholder play_lists names whose linked competitor already has a real saved name
+  await pool.query(`
+    UPDATE play_lists pl
+    SET name = c.name,
+        ads_id = COALESCE(pl.ads_id, c.ads_id),
+        updated_at = now()
+    FROM competitors c
+    WHERE (pl.competitor_id = c.id OR (c.ads_id IS NOT NULL AND pl.ads_id IS NOT NULL AND LOWER(TRIM(pl.ads_id)) = LOWER(TRIM(c.ads_id))))
+      AND (pl.name ILIKE 'Unsaved (%' OR (pl.ads_id IS NOT NULL AND LOWER(TRIM(pl.name)) = LOWER(TRIM(pl.ads_id))))
+      AND c.name IS NOT NULL
+      AND TRIM(c.name) <> ''
+      AND c.name NOT ILIKE 'Unsaved (%'
+      AND (c.ads_id IS NULL OR LOWER(TRIM(c.name)) <> LOWER(TRIM(c.ads_id)))
+      AND NOT EXISTS (
+        SELECT 1 FROM play_lists pl2
+        WHERE pl2.id <> pl.id AND LOWER(TRIM(pl2.name)) = LOWER(TRIM(c.name))
+      );
   `);
 
   // Advance play_publishers sequence past max(id) first to prevent primary key collision
@@ -3107,15 +3134,31 @@ function registerPlayStoreRoutes({ app, pool }) {
     let createdList = null;
     if (newListName) {
       try {
-        const insComp = await pool.query(
-          `INSERT INTO competitors (name, country) VALUES ($1, 'ALL') RETURNING id`,
+        const existingListRes = await pool.query(
+          `SELECT * FROM play_lists WHERE LOWER(TRIM(name)) = LOWER(TRIM($1)) LIMIT 1`,
           [newListName]
         );
-        const listRes = await pool.query(
-          `INSERT INTO play_lists (name, description, competitor_id) VALUES ($1, $2, $3) RETURNING *`,
-          [newListName, req.body?.newListDescription || null, insComp.rows[0]?.id || null]
-        );
-        createdList = listRes.rows[0];
+        if (existingListRes.rows.length > 0) {
+          createdList = existingListRes.rows[0];
+        } else {
+          const existingCompRes = await pool.query(
+            `SELECT id FROM competitors WHERE LOWER(TRIM(name)) = LOWER(TRIM($1)) LIMIT 1`,
+            [newListName]
+          );
+          let compId = existingCompRes.rows[0]?.id || null;
+          if (!compId) {
+            const insComp = await pool.query(
+              `INSERT INTO competitors (name, country) VALUES ($1, 'ALL') RETURNING id`,
+              [newListName]
+            );
+            compId = insComp.rows[0]?.id || null;
+          }
+          const listRes = await pool.query(
+            `INSERT INTO play_lists (name, description, competitor_id) VALUES ($1, $2, $3) RETURNING *`,
+            [newListName, req.body?.newListDescription || null, compId]
+          );
+          createdList = listRes.rows[0];
+        }
         if (createdList?.id) targetListIds.add(createdList.id);
       } catch (err) {
         console.error('[Play Scan Create List Error]:', err.message);
@@ -3483,6 +3526,9 @@ function registerPlayStoreRoutes({ app, pool }) {
   });
 
   app.post('/api/play/country-queue/start', async (req, res) => {
+    if (req.user?.role !== 'admin') {
+      return res.status(403).json({ error: 'Forbidden: Admin access required to manage country scans.' });
+    }
     try {
       if (countryBatchQueue.running) {
         return res.status(409).json({ error: 'A batch country scan is already running.' });
@@ -3653,6 +3699,9 @@ function registerPlayStoreRoutes({ app, pool }) {
   });
 
   app.post('/api/play/country-queue/control', (req, res) => {
+    if (req.user?.role !== 'admin') {
+      return res.status(403).json({ error: 'Forbidden: Admin access required to manage country scans.' });
+    }
     const action = req.body?.action; // 'pause' | 'resume' | 'cancel'
     if (action === 'pause') {
       countryBatchQueue.paused = true;
@@ -3750,9 +3799,47 @@ function registerPlayStoreRoutes({ app, pool }) {
       const description = String(req.body?.description || '').trim() || null;
       const adsId = String(req.body?.adsId || '').trim() || null;
 
+      const duplicateRes = await pool.query(
+        `SELECT id, name FROM play_lists
+         WHERE LOWER(TRIM(name)) = LOWER(TRIM($1))
+            OR ($2::text IS NOT NULL AND ads_id IS NOT NULL AND LOWER(TRIM(ads_id)) = LOWER(TRIM($2)))
+         LIMIT 1`,
+        [name, adsId]
+      );
+      if (duplicateRes.rows.length > 0) {
+        return res.status(409).json({
+          error: `Competitor list "${duplicateRes.rows[0].name}" already exists.`
+        });
+      }
+
+      let compRes = await pool.query(
+        `SELECT id, name, ads_id FROM competitors
+         WHERE ($2::text IS NOT NULL AND ads_id IS NOT NULL AND LOWER(TRIM(ads_id)) = LOWER(TRIM($2)))
+            OR LOWER(TRIM(name)) = LOWER(TRIM($1))
+         ORDER BY CASE WHEN ($2::text IS NOT NULL AND ads_id IS NOT NULL AND LOWER(TRIM(ads_id)) = LOWER(TRIM($2))) THEN 0 ELSE 1 END, id ASC
+         LIMIT 1`,
+        [name, adsId]
+      );
+      let competitorId = compRes.rows[0]?.id || null;
+      if (!competitorId) {
+        const insComp = await pool.query(
+          `INSERT INTO competitors (name, ads_id, country) VALUES ($1, $2, 'ALL') RETURNING id`,
+          [name, adsId]
+        );
+        competitorId = insComp.rows[0]?.id || null;
+      } else if (
+        isPlaceholderCompetitorName(compRes.rows[0].name, compRes.rows[0].ads_id || adsId) &&
+        !isPlaceholderCompetitorName(name, adsId)
+      ) {
+        await pool.query(
+          `UPDATE competitors SET name = $2, ads_id = COALESCE(ads_id, $3) WHERE id = $1`,
+          [competitorId, name, adsId]
+        );
+      }
+
       const listRes = await pool.query(
-        `INSERT INTO play_lists (name, ads_id, description) VALUES ($1, $2, $3) RETURNING *`,
-        [name, adsId, description]
+        `INSERT INTO play_lists (name, ads_id, description, competitor_id) VALUES ($1, $2, $3, $4) RETURNING *`,
+        [name, adsId, description, competitorId]
       );
       const list = listRes.rows[0];
 
@@ -3780,10 +3867,23 @@ function registerPlayStoreRoutes({ app, pool }) {
   app.patch('/api/play/lists/:id', async (req, res) => {
     try {
       const listId = Number(req.params.id);
+      if (!Number.isInteger(listId) || listId <= 0) {
+        return res.status(400).json({ error: 'Invalid list ID.' });
+      }
       const name = String(req.body?.name || '').trim();
       if (!name) return res.status(400).json({ error: 'List name is required.' });
       const description =
         req.body?.description !== undefined ? String(req.body.description || '').trim() || null : undefined;
+
+      const dupRes = await pool.query(
+        `SELECT id, name FROM play_lists WHERE LOWER(TRIM(name)) = LOWER(TRIM($1)) AND id <> $2 LIMIT 1`,
+        [name, listId]
+      );
+      if (dupRes.rows.length > 0) {
+        return res.status(409).json({
+          error: `Competitor list "${dupRes.rows[0].name}" already exists.`
+        });
+      }
 
       const updated = await pool.query(
         `UPDATE play_lists
@@ -3794,8 +3894,18 @@ function registerPlayStoreRoutes({ app, pool }) {
          RETURNING *`,
         [listId, name, description ?? null]
       );
+      const updatedList = updated.rows[0];
+      if (!updatedList) {
+        return res.status(404).json({ error: 'List not found.' });
+      }
+      if (updatedList.competitor_id) {
+        await pool.query(`UPDATE competitors SET name = $2 WHERE id = $1`, [
+          updatedList.competitor_id,
+          name
+        ]);
+      }
       invalidatePlayOverviewCache();
-      res.json({ status: 'updated', list: updated.rows[0] });
+      res.json({ status: 'updated', list: updatedList });
     } catch (err) {
       console.error('[Play Rename List Error]:', err);
       res.status(500).json({ error: 'Failed to rename list.' });

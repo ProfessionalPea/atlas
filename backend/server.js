@@ -20,8 +20,16 @@ const { runFullTelemetryForPackage, fetchPlayStoreDs5 } = require("./PlayStoreTe
 const express = require("express");
 const path = require("path");
 const fs = require("fs");
-require("./AtlasExtensions");
+const { invalidateDirectoryCache, initializeExtensions } = require("./AtlasExtensions");
 const { invalidatePlayOverviewCache } = require("./PlayStoreIntelligence");
+const {
+  normalizeAdsId,
+  normalizeAccountName,
+  isPlaceholderCompetitorName,
+  mergeCompetitorInto,
+  syncCompetitorNameToPlayLists,
+  reconcileCompetitorsByAdsId
+} = require("./CompetitorReconciliation");
 const cors = require("cors");
 const crypto = require("crypto");
 
@@ -31,7 +39,7 @@ const authInitialization = initializeAuthStorage(pool);
 // Auto-initialize the ad_creatives table. It records every ad (creative) ID
 // Atlas has ever seen so a re-scan can tell "still running" apart from "new",
 // instead of re-counting the same ad every time it's scanned again.
-(async () => {
+const adCreativesInitialization = (async () => {
   try {
     await pool.query(`
       CREATE TABLE IF NOT EXISTS ad_creatives (
@@ -60,7 +68,7 @@ const authInitialization = initializeAuthStorage(pool);
 // Country availability scans are keyed by package name, not by Atlas discovery.
 // The package name is the durable identity, so standalone scans remain intact
 // even if an Atlas game record is later deleted or the main dataset is reset.
-(async () => {
+const countryScansInitialization = (async () => {
   try {
     await pool.query(`
       CREATE TABLE IF NOT EXISTS package_country_scans (
@@ -127,7 +135,7 @@ const authInitialization = initializeAuthStorage(pool);
 // Suspension state lives on games for fast directory filtering, while
 // game_suspensions preserves a point-in-time snapshot so assets/stats remain
 // available even if the Play listing later disappears or the game is deleted.
-(async () => {
+const suspensionsInitialization = (async () => {
   try {
     await pool.query(`
       ALTER TABLE games
@@ -344,9 +352,26 @@ async function mapWithConcurrency(items, concurrency, worker, shouldStop = () =>
 const compression = require("compression");
 const app = express();
 
-// Permissive CORS for Vercel + ngrok tunnel headers
+function normalizeOrigin(origin) {
+  return String(origin || "").trim().replace(/\/+$/, "");
+}
+
+const allowedCorsOrigins = new Set(
+  [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    process.env.FRONTEND_URL,
+    ...String(process.env.ADDITIONAL_ALLOWED_ORIGINS || "").split(",")
+  ]
+    .map(normalizeOrigin)
+    .filter(Boolean)
+);
+
 const corsOptions = {
-  origin: true,
+  origin(origin, callback) {
+    if (!origin) return callback(null, true);
+    return callback(null, allowedCorsOrigins.has(normalizeOrigin(origin)));
+  },
   credentials: true,
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
   exposedHeaders: ["ETag", "Cache-Control"],
@@ -899,6 +924,9 @@ app.get("/api/country-scans", async (_req, res) => {
 });
 
 app.post("/api/country-scans", async (req, res) => {
+  if (req.user?.role !== "admin") {
+    return res.status(403).json({ error: "Forbidden: Admin access required to run country scans." });
+  }
   let packageName;
   try {
     packageName = normalizePackageName(req.body?.packageName);
@@ -1571,7 +1599,27 @@ app.post("/api/emails", async (req, res) => { try { await pool.query("INSERT INT
 app.delete("/api/emails/:id", async (req, res) => { try { await pool.query("DELETE FROM email_lists WHERE id = $1", [req.params.id]); res.json({ status: "success" }); } catch { res.status(500).json({ error: "Fail" }); } });
 
 app.get("/api/lists", async (_req, res) => { try { res.json((await pool.query("SELECT * FROM target_lists ORDER BY created_at DESC")).rows.map(list => ({ ...list, targets: JSON.parse(list.targets) }))); } catch { res.status(500).json({ error: "Fail" }); } });
-app.post("/api/lists", async (req, res) => { try { const result = await pool.query("INSERT INTO target_lists (name, targets) VALUES ($1, $2) RETURNING id", [req.body.name, JSON.stringify(req.body.targets)]); res.json({ id: result.rows[0].id, name: req.body.name, targets: req.body.targets, is_active: 1 }); } catch { res.status(500).json({ error: "Fail" }); } });
+app.post("/api/lists", async (req, res) => {
+  try {
+    const name = String(req.body?.name || "").trim();
+    const rawTargets = Array.isArray(req.body?.targets) ? req.body.targets : [];
+    const seen = new Set();
+    const targets = [];
+    for (const item of rawTargets) {
+      const clean = String(item || "").trim();
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      targets.push(clean);
+    }
+    if (!name || targets.length === 0) {
+      return res.status(400).json({ error: "List name and at least one target are required." });
+    }
+    const result = await pool.query("INSERT INTO target_lists (name, targets) VALUES ($1, $2) RETURNING id", [name, JSON.stringify(targets)]);
+    res.json({ id: result.rows[0].id, name, targets, is_active: 1 });
+  } catch { res.status(500).json({ error: "Fail" }); }
+});
 app.patch("/api/lists/:id/toggle", async (req, res) => { try { await pool.query("UPDATE target_lists SET is_active = $1 WHERE id = $2", [req.body.is_active ? 1 : 0, req.params.id]); res.json({ status: "success" }); } catch { res.status(500).json({ error: "Fail" }); } });
 app.delete("/api/lists/:id", async (req, res) => { try { await pool.query("DELETE FROM target_lists WHERE id = $1", [req.params.id]); res.json({ status: "success" }); } catch { res.status(500).json({ error: "Fail" }); } });
 
@@ -1752,20 +1800,42 @@ app.post("/api/scan", async (req, res) => {
         if (activeScanCancelled) break;
         
         const targetQuery = targets[tIndex].query;
-        let targetAdsId = targets[tIndex].adsId;
-        let targetDisplayName = targets[tIndex].name;
+        let targetAdsId = normalizeAdsId(targets[tIndex].adsId);
+        let targetDisplayName = String(targets[tIndex].name || "").trim();
 
         let compQuery = null;
         if (targetAdsId) {
-          compQuery = (await pool.query(`SELECT id, name, ads_id FROM competitors WHERE ads_id = $1 ORDER BY CASE WHEN name != ads_id THEN 0 ELSE 1 END, id DESC LIMIT 1`, [targetAdsId])).rows[0];
+          compQuery = (await pool.query(
+            `SELECT id, name, ads_id FROM competitors
+             WHERE LOWER(TRIM(ads_id)) = LOWER(TRIM($1))
+             ORDER BY CASE WHEN name IS NOT NULL AND LOWER(TRIM(name)) <> LOWER(TRIM(ads_id)) AND name NOT ILIKE 'Unsaved (%' THEN 0 ELSE 1 END, id DESC
+             LIMIT 1`,
+            [targetAdsId]
+          )).rows[0];
         } else {
-          compQuery = (await pool.query("SELECT id, name, ads_id FROM competitors WHERE name = $1 ORDER BY id DESC LIMIT 1", [targetDisplayName])).rows[0];
+          compQuery = (await pool.query(
+            "SELECT id, name, ads_id FROM competitors WHERE LOWER(TRIM(name)) = LOWER(TRIM($1)) ORDER BY id DESC LIMIT 1",
+            [targetDisplayName]
+          )).rows[0];
         }
 
-        if (compQuery && compQuery.name !== targetAdsId && compQuery.name !== compQuery.ads_id) { 
-          targetDisplayName = compQuery.name; 
-        } else if (targetAdsId) { 
-          targetDisplayName = `Unsaved (${targetAdsId})`; 
+        if (compQuery && !isPlaceholderCompetitorName(compQuery.name, compQuery.ads_id || targetAdsId)) {
+          targetDisplayName = compQuery.name;
+        } else if (targetAdsId) {
+          let resolvedListName = null;
+          try {
+            const plRes = await pool.query(
+              `SELECT name FROM play_lists
+               WHERE ads_id IS NOT NULL AND LOWER(TRIM(ads_id)) = LOWER(TRIM($1))
+               ORDER BY id ASC LIMIT 1`,
+              [targetAdsId]
+            );
+            const candidate = String(plRes.rows[0]?.name || "").trim();
+            if (candidate && !isPlaceholderCompetitorName(candidate, targetAdsId)) {
+              resolvedListName = candidate;
+            }
+          } catch (_) {}
+          targetDisplayName = resolvedListName || `Unsaved (${targetAdsId})`;
         }
 
         let competitorId;
@@ -1774,8 +1844,11 @@ app.post("/api/scan", async (req, res) => {
           competitorId = resComp.rows[0].id;
         } else {
           competitorId = compQuery.id;
-          if (compQuery.name === targetAdsId && targetDisplayName !== targetAdsId) { 
-            await pool.query("UPDATE competitors SET name = $1 WHERE id = $2", [targetDisplayName, competitorId]); 
+          if (
+            isPlaceholderCompetitorName(compQuery.name, compQuery.ads_id || targetAdsId) &&
+            !isPlaceholderCompetitorName(targetDisplayName, targetAdsId)
+          ) {
+            await pool.query("UPDATE competitors SET name = $1 WHERE id = $2", [targetDisplayName, competitorId]);
           }
         }
 
@@ -1965,14 +2038,19 @@ app.post("/api/scan", async (req, res) => {
           const appData = enrichment.appData || createFallbackPlayAppData(pkg, targetDisplayName);
 
           const pubName = appData.developer || targetDisplayName || "Unknown Publisher";
-          const normalizedPub = pubName.toLowerCase().replace(/[^a-z0-9]/g, "");
+          const normalizedPub = normalizeAccountName(pubName);
           const developerId = appData.developerId ? String(appData.developerId) : null;
           const developerUrl = developerId
             ? `https://play.google.com/store/apps/dev?id=${encodeURIComponent(developerId)}`
             : `https://play.google.com/store/search?q=${encodeURIComponent(pubName)}&c=apps`;
 
-          let accQuery = (await pool.query(
-            "SELECT id FROM accounts WHERE normalized_name = $1 AND competitor_id = $2",
+          const accQuery = (await pool.query(
+            `SELECT a.id, a.competitor_id, c.name AS comp_name, c.ads_id AS comp_ads_id
+             FROM accounts a
+             LEFT JOIN competitors c ON c.id = a.competitor_id
+             WHERE a.normalized_name = $1
+             ORDER BY CASE WHEN a.competitor_id = $2 THEN 0 ELSE 1 END, a.id ASC
+             LIMIT 1`,
             [normalizedPub, competitorId]
           )).rows[0];
 
@@ -1985,6 +2063,16 @@ app.post("/api/scan", async (req, res) => {
             accountId = accRes.rows[0].id;
           } else {
             accountId = accQuery.id;
+            const currentHasRealName = !isPlaceholderCompetitorName(targetDisplayName, targetAdsId);
+            const existingIsPlaceholder = accQuery.competitor_id == null ||
+              isPlaceholderCompetitorName(accQuery.comp_name, accQuery.comp_ads_id);
+            if (
+              Number(accQuery.competitor_id) !== Number(competitorId) &&
+              existingIsPlaceholder &&
+              currentHasRealName
+            ) {
+              await pool.query("UPDATE accounts SET competitor_id = $2 WHERE id = $1", [accountId, competitorId]);
+            }
           }
 
           const similarApps = (enrichment.similarApps || [])
@@ -2295,6 +2383,8 @@ app.post("/api/scan", async (req, res) => {
           ? `Ingest complete. Synchronized ${totalPackages} unique games (${allResults.length} total creative hits).`
           : `Scan finished. No mobile game ad campaigns found for this target.`
       });
+      await reconcileCompetitorsByAdsId(pool).catch(() => {});
+      invalidateDirectoryCache();
       invalidatePlayOverviewCache();
 
     } catch (error) {
@@ -2315,13 +2405,196 @@ app.post("/api/scan", async (req, res) => {
 });
 
 app.post("/api/competitors", async (req, res) => {
-  const result = await pool.query("INSERT INTO competitors (name, ads_id, country) VALUES ($1, $2, $3) RETURNING id", [req.body.name, req.body.adsId || null, req.body.country || null]);
-  res.json({ id: result.rows[0].id, name: req.body.name, adsId: req.body.adsId || null });
+  const name = String(req.body?.name || "").trim();
+  const adsId = normalizeAdsId(req.body?.adsId);
+  const country = req.body?.country ? String(req.body.country).trim() : null;
+
+  if (!name) {
+    return res.status(400).json({ error: "Competitor name is required." });
+  }
+  if (isPlaceholderCompetitorName(name, adsId)) {
+    return res.status(400).json({ error: "Enter a real competitor name." });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+
+    if (adsId) {
+      const existingByAds = (await client.query(
+        `SELECT id, name, ads_id, country
+         FROM competitors
+         WHERE LOWER(TRIM(ads_id)) = LOWER(TRIM($1))
+         ORDER BY id ASC`,
+        [adsId]
+      )).rows;
+
+      const savedMatch = existingByAds.find(
+        (row) => !isPlaceholderCompetitorName(row.name, row.ads_id)
+      );
+      if (savedMatch) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({
+          error: `Advertiser ID "${adsId}" is already saved as "${savedMatch.name}". Rename it instead.`
+        });
+      }
+
+      if (existingByAds.length > 0) {
+        const canonical = existingByAds[0];
+        await client.query(
+          `UPDATE competitors
+           SET name = $1, ads_id = $2, country = COALESCE($3, country)
+           WHERE id = $4`,
+          [name, adsId, country, canonical.id]
+        );
+        for (let i = 1; i < existingByAds.length; i++) {
+          await mergeCompetitorInto(client, existingByAds[i].id, canonical.id, name, adsId);
+        }
+        await syncCompetitorNameToPlayLists(client, canonical.id, name, adsId);
+        await client.query("COMMIT");
+        invalidateDirectoryCache();
+        invalidatePlayOverviewCache();
+        return res.json({ id: canonical.id, name, adsId, merged: true });
+      }
+    } else {
+      const existingByName = (await client.query(
+        `SELECT id, name FROM competitors WHERE LOWER(TRIM(name)) = LOWER(TRIM($1)) LIMIT 1`,
+        [name]
+      )).rows[0];
+      if (existingByName) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({
+          error: `A competitor named "${existingByName.name}" already exists.`
+        });
+      }
+    }
+
+    const result = await client.query(
+      "INSERT INTO competitors (name, ads_id, country) VALUES ($1, $2, $3) RETURNING id",
+      [name, adsId, country]
+    );
+    const createdId = result.rows[0].id;
+    await syncCompetitorNameToPlayLists(client, createdId, name, adsId);
+    await client.query("COMMIT");
+    invalidateDirectoryCache();
+    invalidatePlayOverviewCache();
+    res.json({ id: createdId, name, adsId });
+  } catch (err) {
+    try { await client.query("ROLLBACK"); } catch {}
+    console.error("Create Competitor Error:", err);
+    res.status(500).json({ error: err.message });
+  } finally {
+    client.release();
+  }
+});
+
+app.patch("/api/competitors/:id", async (req, res) => {
+  const compId = Number(req.params.id);
+  if (!Number.isInteger(compId) || compId <= 0) {
+    return res.status(400).json({ error: "Invalid competitor ID." });
+  }
+
+  const name = String(req.body?.name || "").trim();
+  const hasAdsId = req.body?.adsId !== undefined;
+  const nextAdsId = hasAdsId ? normalizeAdsId(req.body.adsId) : undefined;
+
+  if (!name) {
+    return res.status(400).json({ error: "Competitor name is required." });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+
+    const currentRes = await client.query(
+      "SELECT id, name, ads_id, country FROM competitors WHERE id = $1 FOR UPDATE",
+      [compId]
+    );
+    if (currentRes.rows.length === 0) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({ error: "Competitor not found." });
+    }
+    const current = currentRes.rows[0];
+    const finalAdsId = hasAdsId ? nextAdsId : normalizeAdsId(current.ads_id);
+
+    if (isPlaceholderCompetitorName(name, finalAdsId)) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ error: "Enter a real competitor name." });
+    }
+
+    if (finalAdsId) {
+      const conflicts = (await client.query(
+        `SELECT id, name, ads_id
+         FROM competitors
+         WHERE LOWER(TRIM(ads_id)) = LOWER(TRIM($1))
+           AND id <> $2
+         ORDER BY id ASC`,
+        [finalAdsId, compId]
+      )).rows;
+
+      const realConflict = conflicts.find(
+        (row) => !isPlaceholderCompetitorName(row.name, row.ads_id)
+      );
+      if (realConflict) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({
+          error: `Advertiser ID "${finalAdsId}" is already assigned to "${realConflict.name}".`
+        });
+      }
+
+      for (const placeholderRow of conflicts) {
+        await mergeCompetitorInto(client, placeholderRow.id, compId, name, finalAdsId);
+      }
+    }
+
+    await client.query(
+      "UPDATE competitors SET name = $1, ads_id = $2 WHERE id = $3",
+      [name, finalAdsId, compId]
+    );
+    await syncCompetitorNameToPlayLists(client, compId, name, finalAdsId);
+
+    await client.query("COMMIT");
+    invalidateDirectoryCache();
+    invalidatePlayOverviewCache();
+    res.json({ status: "updated", id: compId, name, adsId: finalAdsId });
+  } catch (err) {
+    try { await client.query("ROLLBACK"); } catch {}
+    console.error("Update Competitor Error:", err);
+    res.status(500).json({ error: err.message });
+  } finally {
+    client.release();
+  }
 });
 
 app.post("/api/accounts", async (req, res) => {
-  const result = await pool.query("INSERT INTO accounts (competitor_id, publisher_name, normalized_name) VALUES ($1, $2, $3) RETURNING id", [req.body.competitorId || null, req.body.publisherName, req.body.publisherName.toLowerCase().replace(/[^a-z0-9]/g, "")]);
-  res.json({ id: result.rows[0].id });
+  try {
+    const publisherName = String(req.body?.publisherName || "").trim();
+    if (!publisherName) {
+      return res.status(400).json({ error: "Publisher name is required." });
+    }
+    const normalizedName = normalizeAccountName(publisherName);
+    const existing = (await pool.query(
+      `SELECT id, publisher_name
+       FROM accounts
+       WHERE normalized_name = $1 OR LOWER(TRIM(publisher_name)) = LOWER(TRIM($2))
+       LIMIT 1`,
+      [normalizedName, publisherName]
+    )).rows[0];
+    if (existing) {
+      return res.status(409).json({
+        error: `Publisher account "${existing.publisher_name}" already exists.`
+      });
+    }
+    const result = await pool.query(
+      "INSERT INTO accounts (competitor_id, publisher_name, normalized_name) VALUES ($1, $2, $3) RETURNING id",
+      [req.body.competitorId || null, publisherName, normalizedName]
+    );
+    invalidateDirectoryCache();
+    res.json({ id: result.rows[0].id });
+  } catch (err) {
+    console.error("Create Account Error:", err);
+    res.status(500).json({ error: err.message });
+  }
 });
 
 app.post("/api/games", (_req, res) => { res.json({ status: "ok" }); });
@@ -2413,7 +2686,16 @@ if (fs.existsSync(frontendDist)) {
 const PORT = process.env.PORT || 3000;
 
 authInitialization
-  .then(() => {
+  .then(async () => {
+    await Promise.all([
+      adCreativesInitialization,
+      countryScansInitialization,
+      suspensionsInitialization
+    ]);
+    await initializeExtensions();
+    await reconcileCompetitorsByAdsId(pool).catch((err) =>
+      console.warn("⚠️ [Reconcile] Startup reconciliation warning:", err.message)
+    );
     app.listen(PORT, () => console.log("Atlas backend running on http://localhost:" + PORT));
   })
   .catch(async (error) => {
