@@ -4,12 +4,12 @@ const { parsePlayStoreDs5Html } = require("./PlayStoreTelemetry");
 
 const DEFAULT_CONCURRENCY = Math.max(
   1,
-  Math.min(10, Number(process.env.COUNTRY_SCAN_CONCURRENCY) || 8)
+  Math.min(24, Number(process.env.COUNTRY_SCAN_CONCURRENCY) || 16)
 );
 
 const REQUEST_TIMEOUT_MS = Math.max(
-  5000,
-  Math.min(30000, Number(process.env.COUNTRY_SCAN_TIMEOUT_MS) || 12000)
+  4000,
+  Math.min(30000, Number(process.env.COUNTRY_SCAN_TIMEOUT_MS) || 7500)
 );
 
 // Individually targetable Google Play distribution locations.
@@ -311,8 +311,8 @@ function classifyAppMetadata(appData) {
   return null;
 }
 
-function classifyStorePage({ body, status, finalUrl, packageName }) {
-  const text = normalizeStoreText(body);
+function classifyStorePage({ body, normalizedText, status, finalUrl, packageName }) {
+  const text = normalizedText || normalizeStoreText(body);
   const packageLower = packageName.toLowerCase();
 
   if (status === 404 || status === 410) {
@@ -419,8 +419,11 @@ async function probeCountry(packageName, countryCode) {
     }
 
     const body = await response.text();
+    const normalizedBody = normalizeStoreText(body);
+    const packagePresent = normalizedBody.includes(packageName.toLowerCase());
     const pageClassification = classifyStorePage({
       body,
+      normalizedText: normalizedBody,
       status: response.status,
       finalUrl: response.url,
       packageName
@@ -444,7 +447,7 @@ async function probeCountry(packageName, countryCode) {
           httpStatus: response.status,
           marker: pageClassification.marker,
           finalUrl: response.url,
-          packagePresent: normalizeStoreText(body).includes(packageName.toLowerCase()),
+          packagePresent,
           durationMs: Date.now() - startedAt
         }
       };
@@ -458,12 +461,23 @@ async function probeCountry(packageName, countryCode) {
     // This avoids redundant second HTTP requests for live countries
     try {
       const parsedDs5 = parsePlayStoreDs5Html(body, packageName);
-      if (parsedDs5 && (parsedDs5.realInstalls > 0 || parsedDs5.ratingsCount > 0 || parsedDs5.title)) {
+      if (
+        parsedDs5 &&
+        (parsedDs5.realInstalls > 0 ||
+          parsedDs5.ratingsCount > 0 ||
+          parsedDs5.releaseDate ||
+          parsedDs5.title)
+      ) {
         const storeOffer = getStoreOffer(null, body);
         appData = {
           title: parsedDs5.title,
-          installs: parsedDs5.installsTier,
-          minInstalls: parsedDs5.realInstalls,
+          installs: parsedDs5.installsTier || null,
+          minInstalls:
+            parsedDs5.realInstalls > 0
+              ? parsedDs5.realInstalls
+              : parsedDs5.installsTier
+              ? 0
+              : null,
           ratings: parsedDs5.ratingsCount,
           score: parsedDs5.rating,
           released: parsedDs5.releaseDate,
@@ -521,7 +535,7 @@ async function probeCountry(packageName, countryCode) {
         marker: classification.marker,
         pageMarker: pageClassification.marker,
         finalUrl: response.url,
-        packagePresent: normalizeStoreText(body).includes(packageName.toLowerCase()),
+        packagePresent,
         metadataPreregister:
           appData?.preregister === true ||
           appData?.preRegister === true ||
@@ -569,20 +583,41 @@ async function scanPackageCountries(packageNameInput, options = {}) {
   const onProgress = typeof options.onProgress === "function" ? options.onProgress : () => {};
   const concurrency = Math.max(
     1,
-    Math.min(10, Number(options.concurrency) || DEFAULT_CONCURRENCY)
+    Math.min(24, Number(options.concurrency) || DEFAULT_CONCURRENCY)
   );
+  const throttledCap = Math.min(4, concurrency);
 
   const results = new Array(COUNTRY_CODES.length);
   let cursor = 0;
   let completed = 0;
+  let activeWorkers = 0;
+  let throttledUntil = 0;
 
   async function worker() {
     while (true) {
+      while (Date.now() < throttledUntil && activeWorkers >= throttledCap) {
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      if (Date.now() < throttledUntil) {
+        await new Promise((r) => setTimeout(r, 180 + Math.floor(Math.random() * 160)));
+      }
+
       const index = cursor++;
       if (index >= COUNTRY_CODES.length) return;
 
       const countryCode = COUNTRY_CODES[index];
-      const result = await probeCountry(packageName, countryCode);
+      activeWorkers += 1;
+      let result;
+      try {
+        result = await probeCountry(packageName, countryCode);
+      } finally {
+        activeWorkers -= 1;
+      }
+
+      if (result?.evidence?.marker === "anti_bot") {
+        throttledUntil = Date.now() + 15000;
+      }
+
       results[index] = result;
       completed += 1;
 

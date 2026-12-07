@@ -22,6 +22,8 @@ const path = require("path");
 const fs = require("fs");
 const { invalidateDirectoryCache, initializeExtensions } = require("./AtlasExtensions");
 const { invalidatePlayOverviewCache } = require("./PlayStoreIntelligence");
+const { warmDefaultMarketSummary } = require("./MarketSummary");
+const { warmKeywordCorpusIndex } = require("./IntelligenceFeatures");
 const {
   normalizeAdsId,
   normalizeAccountName,
@@ -2696,7 +2698,13 @@ authInitialization
     await reconcileCompetitorsByAdsId(pool).catch((err) =>
       console.warn("⚠️ [Reconcile] Startup reconciliation warning:", err.message)
     );
-    app.listen(PORT, () => console.log("Atlas backend running on http://localhost:" + PORT));
+    app.listen(PORT, () => {
+      console.log("Atlas backend running on http://localhost:" + PORT);
+      setTimeout(() => {
+        void warmDefaultMarketSummary(pool);
+        void warmKeywordCorpusIndex(pool);
+      }, 1500);
+    });
   })
   .catch(async (error) => {
     console.error("[AUTH] Secure authentication initialization failed:", error.message);

@@ -1,10 +1,14 @@
 const { resolveEffectivePricing } = require('./PriceClassification');
 
-const CACHE_TTL_MS = 60 * 1000;
-const MAX_CACHE_ENTRIES = 30;
+const CACHE_TTL_MS = 5 * 60 * 1000;
+const RAW_SNAPSHOT_TTL_MS = 5 * 60 * 1000;
+const MAX_CACHE_ENTRIES = 60;
 let summaryVersion = Date.now();
 const summaryCache = new Map();
 const inflightQueries = new Map();
+const rawBaseCache = { expiresAt: 0, data: null, inflight: null };
+const rawWindowCache = new Map();
+const rawWindowInflight = new Map();
 
 const VALID_WINDOWS = new Map([
   ['7d', 7],
@@ -113,6 +117,20 @@ const ALLOW_GRAM_SECOND = new Set(['am', 'a']);
 function invalidateMarketSummaryCache() {
   summaryVersion = Date.now();
   summaryCache.clear();
+  rawBaseCache.expiresAt = 0;
+  rawBaseCache.data = null;
+  rawWindowCache.clear();
+}
+
+async function initializeMarketSummaryIndexes(pool) {
+  try {
+    await pool.query(`
+      CREATE INDEX IF NOT EXISTS idx_app_install_history_date_pkg
+      ON app_install_history(snapshot_date DESC, package_name);
+    `);
+  } catch (err) {
+    console.warn('⚠️ [Market Summary] Index initialization skipped:', err.message);
+  }
 }
 
 function parseDateKey(value) {
@@ -1590,141 +1608,214 @@ function analyzeDataset({
   };
 }
 
+async function fetchRawBaseSnapshot(pool, forceFresh = false) {
+  if (!forceFresh && rawBaseCache.data && rawBaseCache.expiresAt > Date.now()) {
+    return rawBaseCache.data;
+  }
+  if (!forceFresh && rawBaseCache.data && !rawBaseCache.inflight) {
+    // Stale-while-revalidate: serve immediately and refresh in background
+    void fetchRawBaseSnapshot(pool, true).catch(() => {});
+    return rawBaseCache.data;
+  }
+  if (rawBaseCache.inflight) {
+    return rawBaseCache.inflight;
+  }
+
+  rawBaseCache.inflight = (async () => {
+    try {
+      const [gamesRes, listsRes, groupsRes] = await Promise.all([
+        pool.query(`
+          SELECT
+            g.id,
+            g.package_name,
+            g.title,
+            g.category,
+            g.subcategories,
+            g.rating,
+            g.ratings_count,
+            g.icon,
+            g.installs,
+            g.min_installs,
+            g.real_installs,
+            g.installs_delta_1d,
+            g.installs_avg_daily_7d,
+            g.installs_total_7d,
+            g.released,
+            g.release_date::text AS release_date,
+            g.first_seen_at,
+            g.first_campaign_seen_at,
+            g.developer_id,
+            g.developer_name,
+            g.is_paid,
+            g.price,
+            g.price_text,
+            g.price_status,
+            g.manual_price_status,
+            g.release_status,
+            g.is_suspended,
+            g.suspended_at,
+            g.campaign_active,
+            g.campaign_source,
+            g.ad_count,
+            ag.account_id AS publisher_id,
+            pp.publisher_name,
+            pp.display_name AS publisher_display_name,
+            pl.id AS list_id,
+            pl.name AS list_name,
+            pl.competitor_id,
+            cgm.group_id
+          FROM games g
+          LEFT JOIN account_games ag ON ag.game_id = g.id
+          LEFT JOIN play_publishers pp ON pp.id = ag.account_id
+          LEFT JOIN play_list_publishers plp ON plp.publisher_id = pp.id
+          LEFT JOIN play_lists pl ON pl.id = plp.list_id
+          LEFT JOIN competitor_group_members cgm ON cgm.competitor_id = pl.competitor_id
+        `),
+        pool.query(`
+          SELECT
+            pl.id,
+            pl.name,
+            pl.competitor_id,
+            COUNT(DISTINCT plp.publisher_id)::int AS account_count
+          FROM play_lists pl
+          LEFT JOIN play_list_publishers plp ON plp.list_id = pl.id
+          GROUP BY pl.id
+          ORDER BY pl.name ASC
+        `),
+        pool.query(`
+          SELECT cg.id, cg.name, COUNT(cgm.competitor_id)::int AS member_count
+          FROM competitor_groups cg
+          LEFT JOIN competitor_group_members cgm ON cgm.group_id = cg.id
+          GROUP BY cg.id
+          ORDER BY cg.name ASC
+        `)
+      ]);
+
+      const snapshot = {
+        gamesRows: gamesRes.rows,
+        listsRows: listsRes.rows,
+        groupsRows: groupsRes.rows
+      };
+      rawBaseCache.data = snapshot;
+      rawBaseCache.expiresAt = Date.now() + RAW_SNAPSHOT_TTL_MS;
+      return snapshot;
+    } finally {
+      rawBaseCache.inflight = null;
+    }
+  })();
+
+  return rawBaseCache.inflight;
+}
+
+async function fetchRawWindowSnapshot(pool, windowDays, forceFresh = false) {
+  const cached = rawWindowCache.get(windowDays);
+  if (!forceFresh && cached && cached.expiresAt > Date.now()) {
+    return cached.data;
+  }
+  if (!forceFresh && cached && !rawWindowInflight.has(windowDays)) {
+    void fetchRawWindowSnapshot(pool, windowDays, true).catch(() => {});
+    return cached.data;
+  }
+  if (rawWindowInflight.has(windowDays)) {
+    return rawWindowInflight.get(windowDays);
+  }
+
+  const work = (async () => {
+    try {
+      const [historyRes, coverageRes] = await Promise.all([
+        pool.query(
+          `
+          WITH real_rows AS (
+            SELECT
+              package_name,
+              snapshot_date,
+              real_installs,
+              daily_delta,
+              (snapshot_date >= CURRENT_DATE - ($1::int - 1)) AS is_cur
+            FROM app_install_history
+            WHERE snapshot_date = (created_at AT TIME ZONE 'UTC')::date
+              AND snapshot_date >= CURRENT_DATE - ($1::int * 2 - 1)
+          ),
+          ranked AS (
+            SELECT
+              *,
+              ROW_NUMBER() OVER (PARTITION BY package_name, is_cur ORDER BY snapshot_date ASC) AS rn_asc,
+              ROW_NUMBER() OVER (PARTITION BY package_name, is_cur ORDER BY snapshot_date DESC) AS rn_desc,
+              COUNT(*) OVER (PARTITION BY package_name, is_cur) AS cnt,
+              MIN(snapshot_date) OVER (PARTITION BY package_name, is_cur) AS min_dt,
+              MAX(snapshot_date) OVER (PARTITION BY package_name, is_cur) AS max_dt
+            FROM real_rows
+          )
+          SELECT
+            package_name,
+            COALESCE(MAX(cnt) FILTER (WHERE is_cur), 0)::int AS cur_days,
+            COALESCE(MAX(real_installs) FILTER (WHERE is_cur AND rn_asc = 1), NULL) AS cur_first_installs,
+            COALESCE(MAX(real_installs) FILTER (WHERE is_cur AND rn_desc = 1), NULL) AS cur_last_installs,
+            COALESCE(MAX(daily_delta) FILTER (WHERE is_cur AND rn_asc = 1), 0) AS cur_first_delta,
+            COALESCE((MAX(max_dt) FILTER (WHERE is_cur) - MAX(min_dt) FILTER (WHERE is_cur)), 0)::int AS cur_span_days,
+            COALESCE(MAX(cnt) FILTER (WHERE NOT is_cur), 0)::int AS prev_days,
+            COALESCE(MAX(real_installs) FILTER (WHERE NOT is_cur AND rn_asc = 1), NULL) AS prev_first_installs,
+            COALESCE(MAX(real_installs) FILTER (WHERE NOT is_cur AND rn_desc = 1), NULL) AS prev_last_installs,
+            COALESCE(MAX(daily_delta) FILTER (WHERE NOT is_cur AND rn_asc = 1), 0) AS prev_first_delta,
+            COALESCE((MAX(max_dt) FILTER (WHERE NOT is_cur) - MAX(min_dt) FILTER (WHERE NOT is_cur)), 0)::int AS prev_span_days
+          FROM ranked
+          GROUP BY package_name
+          HAVING COALESCE(MAX(cnt) FILTER (WHERE is_cur), 0) >= 2
+              OR COALESCE(MAX(cnt) FILTER (WHERE NOT is_cur), 0) >= 2
+          `,
+          [windowDays]
+        ),
+        pool.query(
+          `
+          SELECT
+            MIN(snapshot_date)::text AS min_dt,
+            MAX(snapshot_date)::text AS max_dt,
+            COUNT(DISTINCT snapshot_date)::int AS total_days,
+            COUNT(DISTINCT snapshot_date) FILTER (WHERE snapshot_date >= CURRENT_DATE - ($1::int - 1))::int AS cur_days_covered,
+            COUNT(DISTINCT snapshot_date) FILTER (WHERE snapshot_date >= CURRENT_DATE - ($1::int * 2 - 1) AND snapshot_date < CURRENT_DATE - ($1::int - 1))::int AS prev_days_covered
+          FROM app_install_history
+          WHERE snapshot_date = (created_at AT TIME ZONE 'UTC')::date
+          `,
+          [windowDays]
+        )
+      ]);
+
+      const snapshot = {
+        historyRows: historyRes.rows,
+        coverageRow: coverageRes.rows[0] || null
+      };
+      rawWindowCache.set(windowDays, {
+        data: snapshot,
+        expiresAt: Date.now() + RAW_SNAPSHOT_TTL_MS
+      });
+      return snapshot;
+    } finally {
+      rawWindowInflight.delete(windowDays);
+    }
+  })();
+
+  rawWindowInflight.set(windowDays, work);
+  return work;
+}
+
 async function fetchSummaryFromDb(pool, options = {}) {
   const windowKey = VALID_WINDOWS.has(options.window) ? options.window : '30d';
   const windowDays = VALID_WINDOWS.get(windowKey);
+  const forceFresh = options.fresh === true;
 
-  const [gamesRes, listsRes, groupsRes, historyRes, coverageRes] = await Promise.all([
-    pool.query(`
-      SELECT
-        g.id,
-        g.package_name,
-        g.title,
-        g.category,
-        g.subcategories,
-        g.rating,
-        g.ratings_count,
-        g.icon,
-        g.installs,
-        g.min_installs,
-        g.real_installs,
-        g.installs_delta_1d,
-        g.installs_avg_daily_7d,
-        g.installs_total_7d,
-        g.released,
-        g.release_date::text AS release_date,
-        g.first_seen_at,
-        g.first_campaign_seen_at,
-        g.developer_id,
-        g.developer_name,
-        g.is_paid,
-        g.price,
-        g.price_text,
-        g.price_status,
-        g.manual_price_status,
-        g.release_status,
-        g.is_suspended,
-        g.suspended_at,
-        g.campaign_active,
-        g.campaign_source,
-        g.ad_count,
-        ag.account_id AS publisher_id,
-        pp.publisher_name,
-        pp.display_name AS publisher_display_name,
-        pl.id AS list_id,
-        pl.name AS list_name,
-        pl.competitor_id,
-        cgm.group_id
-      FROM games g
-      LEFT JOIN account_games ag ON ag.game_id = g.id
-      LEFT JOIN play_publishers pp ON pp.id = ag.account_id
-      LEFT JOIN play_list_publishers plp ON plp.publisher_id = pp.id
-      LEFT JOIN play_lists pl ON pl.id = plp.list_id
-      LEFT JOIN competitor_group_members cgm ON cgm.competitor_id = pl.competitor_id
-    `),
-    pool.query(`
-      SELECT
-        pl.id,
-        pl.name,
-        pl.competitor_id,
-        COUNT(DISTINCT plp.publisher_id)::int AS account_count
-      FROM play_lists pl
-      LEFT JOIN play_list_publishers plp ON plp.list_id = pl.id
-      GROUP BY pl.id
-      ORDER BY pl.name ASC
-    `),
-    pool.query(`
-      SELECT cg.id, cg.name, COUNT(cgm.competitor_id)::int AS member_count
-      FROM competitor_groups cg
-      LEFT JOIN competitor_group_members cgm ON cgm.group_id = cg.id
-      GROUP BY cg.id
-      ORDER BY cg.name ASC
-    `),
-    pool.query(
-      `
-      WITH real_rows AS (
-        SELECT
-          package_name,
-          snapshot_date,
-          real_installs,
-          daily_delta,
-          (snapshot_date >= CURRENT_DATE - ($1::int - 1)) AS is_cur
-        FROM app_install_history
-        WHERE snapshot_date = (created_at AT TIME ZONE 'UTC')::date
-          AND snapshot_date >= CURRENT_DATE - ($1::int * 2 - 1)
-      ),
-      ranked AS (
-        SELECT
-          *,
-          ROW_NUMBER() OVER (PARTITION BY package_name, is_cur ORDER BY snapshot_date ASC) AS rn_asc,
-          ROW_NUMBER() OVER (PARTITION BY package_name, is_cur ORDER BY snapshot_date DESC) AS rn_desc,
-          COUNT(*) OVER (PARTITION BY package_name, is_cur) AS cnt,
-          MIN(snapshot_date) OVER (PARTITION BY package_name, is_cur) AS min_dt,
-          MAX(snapshot_date) OVER (PARTITION BY package_name, is_cur) AS max_dt
-        FROM real_rows
-      )
-      SELECT
-        package_name,
-        COALESCE(MAX(cnt) FILTER (WHERE is_cur), 0)::int AS cur_days,
-        COALESCE(MAX(real_installs) FILTER (WHERE is_cur AND rn_asc = 1), NULL) AS cur_first_installs,
-        COALESCE(MAX(real_installs) FILTER (WHERE is_cur AND rn_desc = 1), NULL) AS cur_last_installs,
-        COALESCE(MAX(daily_delta) FILTER (WHERE is_cur AND rn_asc = 1), 0) AS cur_first_delta,
-        COALESCE((MAX(max_dt) FILTER (WHERE is_cur) - MAX(min_dt) FILTER (WHERE is_cur)), 0)::int AS cur_span_days,
-        COALESCE(MAX(cnt) FILTER (WHERE NOT is_cur), 0)::int AS prev_days,
-        COALESCE(MAX(real_installs) FILTER (WHERE NOT is_cur AND rn_asc = 1), NULL) AS prev_first_installs,
-        COALESCE(MAX(real_installs) FILTER (WHERE NOT is_cur AND rn_desc = 1), NULL) AS prev_last_installs,
-        COALESCE(MAX(daily_delta) FILTER (WHERE NOT is_cur AND rn_asc = 1), 0) AS prev_first_delta,
-        COALESCE((MAX(max_dt) FILTER (WHERE NOT is_cur) - MAX(min_dt) FILTER (WHERE NOT is_cur)), 0)::int AS prev_span_days
-      FROM ranked
-      GROUP BY package_name
-      HAVING COALESCE(MAX(cnt) FILTER (WHERE is_cur), 0) >= 2
-          OR COALESCE(MAX(cnt) FILTER (WHERE NOT is_cur), 0) >= 2
-      `,
-      [windowDays]
-    ),
-    pool.query(
-      `
-      SELECT
-        MIN(snapshot_date)::text AS min_dt,
-        MAX(snapshot_date)::text AS max_dt,
-        COUNT(DISTINCT snapshot_date)::int AS total_days,
-        COUNT(DISTINCT snapshot_date) FILTER (WHERE snapshot_date >= CURRENT_DATE - ($1::int - 1))::int AS cur_days_covered,
-        COUNT(DISTINCT snapshot_date) FILTER (WHERE snapshot_date >= CURRENT_DATE - ($1::int * 2 - 1) AND snapshot_date < CURRENT_DATE - ($1::int - 1))::int AS prev_days_covered
-      FROM app_install_history
-      WHERE snapshot_date = (created_at AT TIME ZONE 'UTC')::date
-      `,
-      [windowDays]
-    )
+  const [baseSnapshot, windowSnapshot] = await Promise.all([
+    fetchRawBaseSnapshot(pool, forceFresh),
+    fetchRawWindowSnapshot(pool, windowDays, forceFresh)
   ]);
 
   return analyzeDataset({
-    rows: gamesRes.rows,
-    historyRows: historyRes.rows,
-    coverageRow: coverageRes.rows[0] || null,
+    rows: baseSnapshot.gamesRows,
+    historyRows: windowSnapshot.historyRows,
+    coverageRow: windowSnapshot.coverageRow,
     options: { ...options, window: windowKey },
     filterOptions: {
-      competitors: listsRes.rows,
-      groups: groupsRes.rows
+      competitors: baseSnapshot.listsRows,
+      groups: baseSnapshot.groupsRows
     }
   });
 }
@@ -1741,12 +1832,17 @@ async function computeMarketSummary(pool, options = {}) {
   if (!forceFresh && cached && cached.expiresAt > Date.now()) {
     return cached.payload;
   }
+  if (!forceFresh && cached && !inflightQueries.has(cacheKey)) {
+    // Stale-while-revalidate: serve warm summary immediately and refresh in background
+    void computeMarketSummary(pool, { window: windowKey, appType, dateBasis, competitorId, fresh: true }).catch(() => {});
+    return cached.payload;
+  }
 
   if (!forceFresh && inflightQueries.has(cacheKey)) {
     return inflightQueries.get(cacheKey);
   }
 
-  const work = fetchSummaryFromDb(pool, { window: windowKey, appType, dateBasis, competitorId })
+  const work = fetchSummaryFromDb(pool, { window: windowKey, appType, dateBasis, competitorId, fresh: forceFresh })
     .then((payload) => {
       if (summaryCache.size >= MAX_CACHE_ENTRIES) {
         const oldestKey = summaryCache.keys().next().value;
@@ -1764,6 +1860,19 @@ async function computeMarketSummary(pool, options = {}) {
 
   inflightQueries.set(cacheKey, work);
   return work;
+}
+
+async function warmDefaultMarketSummary(pool) {
+  try {
+    await computeMarketSummary(pool, {
+      window: '30d',
+      appType: 'all',
+      dateBasis: 'release_date',
+      competitorId: 'all'
+    });
+  } catch (err) {
+    console.warn('⚠️ [Market Summary] Warmup skipped:', err.message);
+  }
 }
 
 function registerMarketSummaryRoutes({ app, pool }) {
@@ -1811,6 +1920,8 @@ module.exports = {
   detectBreakoutNewcomers,
   analyzeDataset,
   computeMarketSummary,
+  initializeMarketSummaryIndexes,
+  warmDefaultMarketSummary,
   registerMarketSummaryRoutes,
   invalidateMarketSummaryCache
 };

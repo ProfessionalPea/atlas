@@ -1,4 +1,8 @@
-const { analyzeGameKeywords } = require('./KeywordAnalyzer');
+const {
+  analyzeGameKeywords,
+  buildCorpusIndex,
+  updateCorpusIndexForDoc
+} = require('./KeywordAnalyzer');
 const videoMetadataModule = require('./VideoLibraryMetadata');
 const invalidateVideoMetadataCaches =
   typeof videoMetadataModule.invalidateVideoMetadataCaches === 'function'
@@ -9,11 +13,11 @@ const VIDEO_ATTRIBUTION_VERSION = 3;
 const MAX_CLEARED_CREATIVE_LINKS = 5000;
 const clearedCreativeLinks = new Set();
 
-// Short-lived in-memory caches for keyword corpus & analysis to avoid
-// pulling all game descriptions from Supabase on every click.
-const CORPUS_CACHE_TTL_MS = 60000;
-const KEYWORD_RESULT_CACHE_TTL_MS = 60000;
-let corpusCache = { expiresAt: 0, rows: null };
+// Precomputed in-memory DF index + result cache for keyword analysis so clicking
+// Keywords Intelligence responds in milliseconds instead of scanning every game.
+const CORPUS_CACHE_TTL_MS = 15 * 60 * 1000;
+const KEYWORD_RESULT_CACHE_TTL_MS = 10 * 60 * 1000;
+let corpusIndexCache = { expiresAt: 0, index: null, inflight: null };
 const keywordResultCache = new Map();
 
 function trackClearedCreative(id) {
@@ -479,6 +483,90 @@ async function loadKeywordGame(pool, selector, value) {
   return rows[0] || null;
 }
 
+async function buildFreshCorpusIndex(pool) {
+  if (corpusIndexCache.inflight) return corpusIndexCache.inflight;
+  corpusIndexCache.inflight = (async () => {
+    try {
+      const { rows } = await pool.query(
+        `SELECT short_description, description
+         FROM games
+         WHERE COALESCE(short_description, '') <> '' OR COALESCE(description, '') <> ''`
+      );
+      const index = buildCorpusIndex(rows);
+      corpusIndexCache.index = index;
+      corpusIndexCache.expiresAt = Date.now() + CORPUS_CACHE_TTL_MS;
+      return index;
+    } finally {
+      corpusIndexCache.inflight = null;
+    }
+  })();
+  return corpusIndexCache.inflight;
+}
+
+async function getOrBuildCorpusIndex(pool) {
+  if (corpusIndexCache.index && corpusIndexCache.expiresAt > Date.now()) {
+    return corpusIndexCache.index;
+  }
+  if (corpusIndexCache.index) {
+    // Stale-while-revalidate: return warm index immediately and refresh in background
+    void buildFreshCorpusIndex(pool).catch(() => {});
+    return corpusIndexCache.index;
+  }
+  return buildFreshCorpusIndex(pool);
+}
+
+async function warmKeywordCorpusIndex(pool) {
+  try {
+    await getOrBuildCorpusIndex(pool);
+  } catch (err) {
+    console.warn('⚠️ [Keywords] Warmup skipped:', err.message);
+  }
+}
+
+function withTimeout(promise, ms) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Timed out')), ms);
+    })
+  ]).finally(() => clearTimeout(timer));
+}
+
+async function refreshMissingGameDescriptions(pool, gplay, game) {
+  const prevDoc = (game.short_description || game.description)
+    ? { short_description: game.short_description, description: game.description }
+    : null;
+  const appData = await withTimeout(
+    gplay.app({ appId: game.package_name, country: 'us', lang: 'en' }),
+    3500
+  );
+  const nextShort = appData?.summary || game.short_description || '';
+  const nextLong = appData?.description || game.description || '';
+  if (!nextShort && !nextLong) return false;
+
+  game.short_description = nextShort;
+  game.description = nextLong;
+
+  await pool.query(
+    `UPDATE games
+     SET short_description = COALESCE(NULLIF($2, ''), short_description),
+         description = COALESCE(NULLIF($3, ''), description)
+     WHERE id = $1`,
+    [game.id, nextShort, nextLong]
+  );
+
+  if (corpusIndexCache.index) {
+    updateCorpusIndexForDoc(corpusIndexCache.index, prevDoc, {
+      short_description: nextShort,
+      description: nextLong
+    });
+  }
+  keywordResultCache.delete(`id:${String(game.id).toLowerCase()}`);
+  keywordResultCache.delete(`package:${String(game.package_name).toLowerCase()}`);
+  return true;
+}
+
 async function getGameKeywordAnalysis(pool, gplay, selector, value) {
   const cacheKey = `${selector}:${String(value).toLowerCase()}`;
   const cachedResult = keywordResultCache.get(cacheKey);
@@ -490,38 +578,20 @@ async function getGameKeywordAnalysis(pool, gplay, selector, value) {
   if (!game) return null;
 
   if (!game.short_description && game.package_name) {
-    try {
-      const appData = await gplay.app({ appId: game.package_name, country: 'us', lang: 'en' });
-      game.short_description = appData?.summary || '';
-      game.description = appData?.description || game.description || '';
-      await pool.query(
-        `UPDATE games
-         SET short_description = COALESCE(NULLIF($2, ''), short_description),
-             description = COALESCE(NULLIF($3, ''), description)
-         WHERE id = $1`,
-        [game.id, game.short_description, game.description]
-      );
-      corpusCache.expiresAt = 0;
-    } catch (error) {
-      console.warn('Keyword metadata refresh failed:', game.package_name, error.message);
+    if (game.description) {
+      // Long description already exists: analyze immediately and refresh short_description in background
+      void refreshMissingGameDescriptions(pool, gplay, { ...game }).catch(() => {});
+    } else {
+      try {
+        await refreshMissingGameDescriptions(pool, gplay, game);
+      } catch (error) {
+        console.warn('Keyword metadata refresh failed:', game.package_name, error.message);
+      }
     }
   }
 
-  let corpus = corpusCache.rows;
-  if (!corpus || corpusCache.expiresAt <= Date.now()) {
-    const { rows } = await pool.query(
-      `SELECT package_name, short_description, description
-       FROM games
-       WHERE COALESCE(short_description, '') <> '' OR COALESCE(description, '') <> ''`
-    );
-    corpus = rows;
-    corpusCache = {
-      expiresAt: Date.now() + CORPUS_CACHE_TTL_MS,
-      rows: corpus
-    };
-  }
-
-  const analysis = analyzeGameKeywords({ game, corpus, limit: 30 });
+  const corpusIndex = await getOrBuildCorpusIndex(pool);
+  const analysis = analyzeGameKeywords({ game, corpusIndex, limit: 30 });
 
   if (keywordResultCache.size >= 200) {
     const oldest = keywordResultCache.keys().next().value;
@@ -584,6 +654,7 @@ module.exports = {
   touchCreativeVideoAssets,
   collapseAmbiguousCreativeLinks,
   registerIntelligenceRoutes,
+  warmKeywordCorpusIndex,
   getAssetKey,
   VIDEO_ATTRIBUTION_VERSION
 };

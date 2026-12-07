@@ -7,6 +7,8 @@ import { Badge } from "./components/ui/UiPrimitives.jsx";
 import { API_BASE } from "./apiConfig.js";
 
 const AUTH_TOKEN_KEY = "atlas_auth_token";
+const KEYWORD_CLIENT_CACHE_TTL_MS = 10 * 60 * 1000;
+const keywordClientCache = new Map();
 
 async function fetchJson(url, options = {}) {
   const token = localStorage.getItem(AUTH_TOKEN_KEY);
@@ -41,12 +43,25 @@ function DistinctivenessBadge({ value }) {
 }
 
 export function KeywordPanel({ packageName, title, onClose }) {
-  const [data, setData] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const cacheKey = String(packageName || "").trim().toLowerCase();
+  const initialCached = keywordClientCache.get(cacheKey);
+  const initialFresh = initialCached && Date.now() - initialCached.ts < KEYWORD_CLIENT_CACHE_TTL_MS ? initialCached.data : null;
+
+  const [data, setData] = useState(initialFresh);
+  const [loading, setLoading] = useState(!initialFresh);
   const [error, setError] = useState("");
   const [tab, setTab] = useState("phrases");
 
   useEffect(() => {
+    const cached = keywordClientCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < KEYWORD_CLIENT_CACHE_TTL_MS) {
+      setData(cached.data);
+      setLoading(false);
+      setError("");
+      setTab("phrases");
+      return undefined;
+    }
+
     let cancelled = false;
     setLoading(true);
     setError("");
@@ -55,6 +70,11 @@ export function KeywordPanel({ packageName, title, onClose }) {
 
     fetchJson(`${API_BASE}/api/game-keywords?packageName=${encodeURIComponent(packageName)}`)
       .then((result) => {
+        if (keywordClientCache.size >= 100) {
+          const oldest = keywordClientCache.keys().next().value;
+          if (oldest !== undefined) keywordClientCache.delete(oldest);
+        }
+        keywordClientCache.set(cacheKey, { data: result, ts: Date.now() });
         if (!cancelled) setData(result);
       })
       .catch((err) => {
@@ -67,7 +87,7 @@ export function KeywordPanel({ packageName, title, onClose }) {
     return () => {
       cancelled = true;
     };
-  }, [packageName]);
+  }, [packageName, cacheKey]);
 
   useEffect(() => {
     const handleKeyDown = (event) => {

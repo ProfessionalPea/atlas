@@ -39,9 +39,15 @@ const {
   registerCompetitorGroupRoutes
 } = require('./CompetitorGroups');
 const {
+  initializeMarketSummaryIndexes,
   registerMarketSummaryRoutes,
   invalidateMarketSummaryCache
 } = require('./MarketSummary');
+const {
+  initializeCollectionsStorage,
+  registerCollectionsRoutes,
+  invalidateCollectionsCache
+} = require('./Collections');
 
 const extensionPool = getDatabasePool();
 
@@ -84,6 +90,9 @@ if (!express.application[SCAN_STATUS_BRIDGE]) {
     if (typeof invalidateMarketSummaryCache === 'function') {
       invalidateMarketSummaryCache();
     }
+    if (typeof invalidateCollectionsCache === 'function') {
+      invalidateCollectionsCache();
+    }
   }
 
   if (typeof registerPlayCacheInvalidator === 'function') {
@@ -91,6 +100,9 @@ if (!express.application[SCAN_STATUS_BRIDGE]) {
       invalidateDirectoryCache({ cascade: false });
       if (typeof invalidateMarketSummaryCache === 'function') {
         invalidateMarketSummaryCache();
+      }
+      if (typeof invalidateCollectionsCache === 'function') {
+        invalidateCollectionsCache();
       }
     });
   }
@@ -402,6 +414,8 @@ async function initialize() {
       await initializeAmazonStorage(extensionPool);
       await initializePlayStoreStorage(extensionPool);
       await initializeCompetitorGroupsStorage(extensionPool);
+      await initializeMarketSummaryIndexes(extensionPool);
+      await initializeCollectionsStorage(extensionPool);
       initialized = true;
       console.log('🎬 [Atlas Intelligence] Video library + editable metadata + keyword + Play telemetry + Amazon + Play Store Intelligence + Competitor Groups storage ready.');
     } catch (error) {
@@ -426,6 +440,7 @@ express.application.listen = function atlasExtensionListen(...args) {
     registerPlayStoreRoutes({ app: this, pool: extensionPool });
     registerCompetitorGroupRoutes({ app: this, pool: extensionPool });
     registerMarketSummaryRoutes({ app: this, pool: extensionPool });
+    registerCollectionsRoutes({ app: this, pool: extensionPool });
   }
   if (!initialized) void initialize();
   return originalListen.apply(this, args);

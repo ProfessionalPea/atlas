@@ -11,6 +11,7 @@ import { AtlasFeedback } from "./AtlasFeedback.jsx";
 
 const AmazonIntelligenceView = lazy(() => import("./AmazonIntelligenceView.jsx"));
 const MarketSummaryView = lazy(() => import("./MarketSummaryView.jsx"));
+const CollectionsView = lazy(() => import("./CollectionsView.jsx"));
 
 // Atlas Build Marker: forces new content hash for cache busting
 export const ATLAS_BUILD_REV = "2026.11.26-summary-cache";
@@ -2959,6 +2960,7 @@ function App() {
         <nav className="flex-1 overflow-y-auto custom-scrollbar p-2 flex flex-col gap-1">
           {[
             { id: "summary", icon: "monitoring", label: "Summary" },
+            { id: "collections", icon: "layers", label: "Collections" },
             { id: "playStore", customIcon: GooglePlayIcon, label: "Play Store" },
             { id: "amazon", customIcon: AmazonAppstoreIcon, label: "Amazon" },
             { id: "automated", icon: "track_changes", label: "Targets" }
@@ -3944,6 +3946,23 @@ function App() {
             </Suspense>
           )}
 
+          {/* COLLECTIONS TAB */}
+          {activeTab === "collections" && (
+            <Suspense
+              fallback={
+                <div className="py-16 text-center text-xs text-text-muted flex items-center justify-center gap-2">
+                  <AtlasIcon name="progress_activity" size={16} className="animate-spin" />
+                  <span>Loading Collections...</span>
+                </div>
+              }
+            >
+              <CollectionsView
+                isAdmin={isAdmin}
+                onOpenCountryScan={(pkg) => handleViewSavedCountryScan(pkg)}
+              />
+            </Suspense>
+          )}
+
           {/* PLAY STORE INTELLIGENCE TAB */}
           {activeTab === "playStore" && (
             <PlayStoreIntelligenceView
@@ -3977,6 +3996,7 @@ function App() {
         <div className="h-16 flex items-center justify-around">
           {[
             { id: "summary", icon: "monitoring", label: "Summary" },
+            { id: "collections", icon: "layers", label: "Collections" },
             { id: "playStore", customIcon: GooglePlayIcon, label: "Play Store" },
             { id: "amazon", customIcon: AmazonAppstoreIcon, label: "Amazon" },
             { id: "automated", icon: "track_changes", label: "Targets" },

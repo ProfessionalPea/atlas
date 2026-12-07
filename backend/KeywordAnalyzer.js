@@ -84,7 +84,65 @@ function distinctivenessLabel(documentShare) {
   return 'low';
 }
 
-function analyzeTermGroup({ shortDescription, longDescription, corpus, type, limit = 30 }) {
+function buildCorpusIndex(corpus) {
+  const docs = Array.isArray(corpus) ? corpus : [];
+  const wordDF = new Map();
+  const phraseDF = new Map();
+
+  for (const doc of docs) {
+    if (!doc) continue;
+    const shortDesc = doc.short_description || doc.summary || '';
+    const longDesc = doc.description || '';
+    for (const term of buildDocumentTerms(shortDesc, longDesc, 'word')) {
+      wordDF.set(term, (wordDF.get(term) || 0) + 1);
+    }
+    for (const term of buildDocumentTerms(shortDesc, longDesc, 'phrase')) {
+      phraseDF.set(term, (phraseDF.get(term) || 0) + 1);
+    }
+  }
+
+  return {
+    corpusSize: docs.length,
+    wordDF,
+    phraseDF
+  };
+}
+
+function updateCorpusIndexForDoc(index, oldDoc, newDoc) {
+  if (!index) return null;
+  if (oldDoc) {
+    const oldShort = oldDoc.short_description || oldDoc.summary || '';
+    const oldLong = oldDoc.description || '';
+    for (const term of buildDocumentTerms(oldShort, oldLong, 'word')) {
+      const next = (index.wordDF.get(term) || 0) - 1;
+      if (next <= 0) index.wordDF.delete(term);
+      else index.wordDF.set(term, next);
+    }
+    for (const term of buildDocumentTerms(oldShort, oldLong, 'phrase')) {
+      const next = (index.phraseDF.get(term) || 0) - 1;
+      if (next <= 0) index.phraseDF.delete(term);
+      else index.phraseDF.set(term, next);
+    }
+  }
+  if (newDoc) {
+    const newShort = newDoc.short_description || newDoc.summary || '';
+    const newLong = newDoc.description || '';
+    for (const term of buildDocumentTerms(newShort, newLong, 'word')) {
+      index.wordDF.set(term, (index.wordDF.get(term) || 0) + 1);
+    }
+    for (const term of buildDocumentTerms(newShort, newLong, 'phrase')) {
+      index.phraseDF.set(term, (index.phraseDF.get(term) || 0) + 1);
+    }
+  }
+  if (!oldDoc && newDoc) {
+    index.corpusSize = (index.corpusSize || 0) + 1;
+  } else if (oldDoc && !newDoc) {
+    index.corpusSize = Math.max(0, (index.corpusSize || 0) - 1);
+  }
+  return index;
+}
+
+function analyzeTermGroup({ shortDescription, longDescription, corpus, dfMap, corpusSize: explicitCorpusSize, type, limit = 30 }) {
   const shortCounts = type === 'phrase'
     ? mergeCountMaps(countTerms(phraseTerms(shortDescription, 2)), countTerms(phraseTerms(shortDescription, 3)))
     : countTerms(meaningfulTokens(shortDescription));
@@ -92,14 +150,19 @@ function analyzeTermGroup({ shortDescription, longDescription, corpus, type, lim
     ? mergeCountMaps(countTerms(phraseTerms(longDescription, 2)), countTerms(phraseTerms(longDescription, 3)))
     : countTerms(meaningfulTokens(longDescription));
   const totalCounts = mergeCountMaps(shortCounts, longCounts);
-  const corpusSize = Math.max(1, corpus.length);
-  const documentFrequency = new Map();
+  const corpusSize = Math.max(1, Number(explicitCorpusSize) || (Array.isArray(corpus) ? corpus.length : 1));
 
-  for (const doc of corpus) {
-    const terms = buildDocumentTerms(doc.short_description, doc.description, type);
-    for (const term of terms) {
-      if (!totalCounts.has(term)) continue;
-      documentFrequency.set(term, (documentFrequency.get(term) || 0) + 1);
+  let documentFrequency;
+  if (dfMap instanceof Map) {
+    documentFrequency = dfMap;
+  } else {
+    documentFrequency = new Map();
+    for (const doc of (corpus || [])) {
+      const terms = buildDocumentTerms(doc.short_description, doc.description, type);
+      for (const term of terms) {
+        if (!totalCounts.has(term)) continue;
+        documentFrequency.set(term, (documentFrequency.get(term) || 0) + 1);
+      }
     }
   }
 
@@ -126,10 +189,12 @@ function analyzeTermGroup({ shortDescription, longDescription, corpus, type, lim
     .slice(0, limit);
 }
 
-function analyzeGameKeywords({ game, corpus, limit = 30 }) {
+function analyzeGameKeywords({ game, corpus, corpusIndex, limit = 30 }) {
   const shortDescription = String(game?.short_description || game?.summary || '').trim();
   const longDescription = String(game?.description || '').trim();
-  const docs = Array.isArray(corpus) && corpus.length > 0 ? corpus : [game || {}];
+  const useIndex = Boolean(corpusIndex && corpusIndex.corpusSize > 0);
+  const docs = useIndex ? null : (Array.isArray(corpus) && corpus.length > 0 ? corpus : [game || {}]);
+  const corpusGames = useIndex ? corpusIndex.corpusSize : docs.length;
 
   return {
     packageName: game?.package_name || null,
@@ -139,14 +204,32 @@ function analyzeGameKeywords({ game, corpus, limit = 30 }) {
     stats: {
       shortWordCount: rawTokens(shortDescription).length,
       longWordCount: rawTokens(longDescription).length,
-      corpusGames: docs.length
+      corpusGames
     },
-    phrases: analyzeTermGroup({ shortDescription, longDescription, corpus: docs, type: 'phrase', limit }),
-    words: analyzeTermGroup({ shortDescription, longDescription, corpus: docs, type: 'word', limit })
+    phrases: analyzeTermGroup({
+      shortDescription,
+      longDescription,
+      corpus: docs,
+      dfMap: useIndex ? corpusIndex.phraseDF : null,
+      corpusSize: corpusGames,
+      type: 'phrase',
+      limit
+    }),
+    words: analyzeTermGroup({
+      shortDescription,
+      longDescription,
+      corpus: docs,
+      dfMap: useIndex ? corpusIndex.wordDF : null,
+      corpusSize: corpusGames,
+      type: 'word',
+      limit
+    })
   };
 }
 
 module.exports = {
   analyzeGameKeywords,
+  buildCorpusIndex,
+  updateCorpusIndexForDoc,
   cleanText
 };

@@ -1894,7 +1894,7 @@ async function fetchSheetCompetitorAnalysis(pool) {
 /**
  * Helper to execute a single country availability scan and persist results to `package_country_scans`.
  */
-async function executeAndSaveSingleCountryScan(pool, packageName, onProgress = () => {}) {
+async function executeAndSaveSingleCountryScan(pool, packageName, onProgress = () => {}, options = {}) {
   const pkg = normalizePackageName(packageName);
   const gameRow = (
     await pool.query(`SELECT id, title, developer_name FROM games WHERE package_name = $1 LIMIT 1`, [pkg])
@@ -1909,7 +1909,10 @@ async function executeAndSaveSingleCountryScan(pool, packageName, onProgress = (
   const scan = scanRows[0];
 
   try {
-    const countryResult = await scanPackageCountries(pkg, { onProgress });
+    const countryResult = await scanPackageCountries(pkg, {
+      ...(options?.concurrency ? { concurrency: options.concurrency } : {}),
+      onProgress
+    });
     let appTitle = gameRow?.title || null;
     let developer = gameRow?.developer_name || null;
 
@@ -2036,57 +2039,79 @@ async function executeAndSaveSingleCountryScan(pool, packageName, onProgress = (
   }
 }
 
+const BATCH_COUNTRY_GAME_CONCURRENCY = 2;
+
 async function processCountryBatchLoop(pool) {
   if (countryBatchQueue.running) return;
   countryBatchQueue.running = true;
   countryBatchQueue.state = 'running';
 
   try {
-    while (countryBatchQueue.pendingPackages.length > 0) {
-      if (countryBatchQueue.cancelled) {
-        countryBatchQueue.state = 'cancelled';
-        countryBatchQueue.running = false;
-        countryBatchQueue.finishedAt = new Date().toISOString();
-        countryBatchQueue.log = `Country batch scan cancelled. Completed ${countryBatchQueue.completedPackages}/${countryBatchQueue.totalPackages} games.`;
-        return;
+    const workerCount = Math.min(BATCH_COUNTRY_GAME_CONCURRENCY, Math.max(1, countryBatchQueue.pendingPackages.length));
+    const runWorker = async () => {
+      while (countryBatchQueue.pendingPackages.length > 0) {
+        if (countryBatchQueue.cancelled || countryBatchQueue.paused) {
+          return;
+        }
+
+        const nextItem = countryBatchQueue.pendingPackages.shift();
+        if (!nextItem) continue;
+        const pkg = nextItem.packageName;
+        const title = nextItem.title || pkg;
+
+        countryBatchQueue.currentPackage = pkg;
+        countryBatchQueue.currentAppTitle = title;
+        countryBatchQueue.currentCountryChecked = 0;
+        countryBatchQueue.currentCountryTotal = COUNTRY_CODES.length;
+        countryBatchQueue.log = `[${countryBatchQueue.completedPackages + 1}/${countryBatchQueue.totalPackages}] Scanning countries for ${title} (${pkg})...`;
+
+        try {
+          const res = await executeAndSaveSingleCountryScan(
+            pool,
+            pkg,
+            (p) => {
+              if (countryBatchQueue.currentPackage === pkg) {
+                countryBatchQueue.currentCountryChecked = p.checked || 0;
+                countryBatchQueue.currentCountryTotal = p.total || COUNTRY_CODES.length;
+                countryBatchQueue.currentCountryCode = p.currentCountry || null;
+              }
+            },
+            { concurrency: 10 }
+          );
+          countryBatchQueue.completedPackages += 1;
+          if (countryBatchQueue.completedPackages % 5 === 0) {
+            invalidatePlayOverviewCache();
+          }
+          countryBatchQueue.log = `[${countryBatchQueue.completedPackages}/${countryBatchQueue.totalPackages}] ${title}: Live in ${res.counts.live}/${COUNTRY_CODES.length} countries.`;
+        } catch (err) {
+          countryBatchQueue.completedPackages += 1;
+          countryBatchQueue.failedPackages.push({
+            packageName: pkg,
+            title,
+            error: err.message || 'Scan failed'
+          });
+          countryBatchQueue.log = `[${countryBatchQueue.completedPackages}/${countryBatchQueue.totalPackages}] ${title} failed: ${err.message}`;
+        }
       }
+    };
 
-      if (countryBatchQueue.paused) {
-        countryBatchQueue.state = 'paused';
-        countryBatchQueue.running = false;
-        countryBatchQueue.log = `Country batch scan paused (${countryBatchQueue.completedPackages}/${countryBatchQueue.totalPackages} done, ${countryBatchQueue.pendingPackages.length} remaining).`;
-        return;
-      }
+    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
 
-      const nextItem = countryBatchQueue.pendingPackages.shift();
-      if (!nextItem) continue;
-      const pkg = nextItem.packageName;
-      const title = nextItem.title || pkg;
+    if (countryBatchQueue.cancelled) {
+      countryBatchQueue.state = 'cancelled';
+      countryBatchQueue.running = false;
+      countryBatchQueue.finishedAt = new Date().toISOString();
+      invalidatePlayOverviewCache();
+      countryBatchQueue.log = `Country batch scan cancelled. Completed ${countryBatchQueue.completedPackages}/${countryBatchQueue.totalPackages} games.`;
+      return;
+    }
 
-      countryBatchQueue.currentPackage = pkg;
-      countryBatchQueue.currentAppTitle = title;
-      countryBatchQueue.currentCountryChecked = 0;
-      countryBatchQueue.currentCountryTotal = COUNTRY_CODES.length;
-      countryBatchQueue.log = `[${countryBatchQueue.completedPackages + 1}/${countryBatchQueue.totalPackages}] Scanning countries for ${title} (${pkg})...`;
-
-      try {
-        const res = await executeAndSaveSingleCountryScan(pool, pkg, (p) => {
-          countryBatchQueue.currentCountryChecked = p.checked || 0;
-          countryBatchQueue.currentCountryTotal = p.total || COUNTRY_CODES.length;
-          countryBatchQueue.currentCountryCode = p.currentCountry || null;
-        });
-        countryBatchQueue.completedPackages += 1;
-        invalidatePlayOverviewCache();
-        countryBatchQueue.log = `[${countryBatchQueue.completedPackages}/${countryBatchQueue.totalPackages}] ${title}: Live in ${res.counts.live}/${COUNTRY_CODES.length} countries.`;
-      } catch (err) {
-        countryBatchQueue.completedPackages += 1;
-        countryBatchQueue.failedPackages.push({
-          packageName: pkg,
-          title,
-          error: err.message || 'Scan failed'
-        });
-        countryBatchQueue.log = `[${countryBatchQueue.completedPackages}/${countryBatchQueue.totalPackages}] ${title} failed: ${err.message}`;
-      }
+    if (countryBatchQueue.paused) {
+      countryBatchQueue.state = 'paused';
+      countryBatchQueue.running = false;
+      invalidatePlayOverviewCache();
+      countryBatchQueue.log = `Country batch scan paused (${countryBatchQueue.completedPackages}/${countryBatchQueue.totalPackages} done, ${countryBatchQueue.pendingPackages.length} remaining).`;
+      return;
     }
 
     countryBatchQueue.running = false;

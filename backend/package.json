@@ -12,6 +12,8 @@
     "test:country-batch": "node --test CountryBatchFilter.test.js",
     "test:amazon-scan": "node --test AmazonScanTargets.test.js",
     "test:reconciliation": "node --test CompetitorReconciliation.test.js",
+    "test:keywords": "node --test KeywordAnalyzer.test.js",
+    "test:collections": "node --test Collections.test.js",
     "solve-captcha": "node solve_google_captcha.js"
   },
   "dependencies": {

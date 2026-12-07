@@ -326,6 +326,8 @@ export default function MarketSummaryView({
   const [selectedGame, setSelectedGame] = useState(null);
 
   const freshNextRef = useRef(false);
+  const hasDataRef = useRef(false);
+  hasDataRef.current = Boolean(data);
   const moreFiltersRef = useRef(null);
   const coverageRef = useRef(null);
   const hiddenPopoverRef = useRef(null);
@@ -489,6 +491,9 @@ export default function MarketSummaryView({
         setData(memHit.data);
         setLastUpdatedAt(memHit.updatedAt || memHit.data?.meta?.generatedAt || null);
         setLoading(false);
+        setRefreshing(false);
+      } else if (hasDataRef.current) {
+        setRefreshing(true);
       } else {
         setLoading(true);
       }
@@ -519,6 +524,9 @@ export default function MarketSummaryView({
       setData(memHit.data);
       setLastUpdatedAt(memHit.updatedAt || memHit.data?.meta?.generatedAt || null);
       setLoading(false);
+      setRefreshing(false);
+    } else if (hasDataRef.current) {
+      setRefreshing(true);
     } else {
       setLoading(true);
     }

@@ -37,14 +37,89 @@ export default function UniversalGameDetailDrawer({
   const [isSavingManual, setIsSavingManual] = useState(false);
   const [manualMessage, setManualMessage] = useState(null);
   const [showMonetizationEditor, setShowMonetizationEditor] = useState(false);
+  const [collectionsMenuOpen, setCollectionsMenuOpen] = useState(false);
+  const [manualCollections, setManualCollections] = useState([]);
+  const [collectionsLoading, setCollectionsLoading] = useState(false);
+  const [togglingCollectionId, setTogglingCollectionId] = useState(null);
 
   useEffect(() => {
     setManualOverrideStatus(game?.manual_price_status || "AUTO");
     setManualOverrideNote(game?.manual_price_note || "");
     setManualMessage(null);
     setShowMonetizationEditor(false);
+    setCollectionsMenuOpen(false);
     drawerScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
   }, [game?.package_name, game?.manual_price_status, game?.manual_price_note]);
+
+  const handleOpenCollectionsMenu = async () => {
+    const nextOpen = !collectionsMenuOpen;
+    setCollectionsMenuOpen(nextOpen);
+    if (!nextOpen) return;
+    setCollectionsLoading(true);
+    try {
+      const token = localStorage.getItem("atlas_auth_token") || "";
+      const res = await fetch(`${API_BASE}/api/collections`, {
+        headers: token ? { "x-atlas-token": token } : {}
+      });
+      const data = await res.json().catch(() => ({}));
+      const manuals = (Array.isArray(data?.collections) ? data.collections : []).filter(
+        (c) => c.kind === "manual"
+      );
+      setManualCollections(manuals);
+    } catch {
+      AtlasFeedback.toast("Failed to load collections.", { tone: "danger" });
+    } finally {
+      setCollectionsLoading(false);
+    }
+  };
+
+  const handleToggleCollectionItem = async (col) => {
+    if (!game?.package_name || togglingCollectionId) return;
+    const colId = col.numericId || col.id;
+    const itemKey = `play:${String(game.package_name).toLowerCase()}`;
+    const alreadyIn = Array.isArray(col.itemKeys) && col.itemKeys.includes(itemKey);
+    const action = alreadyIn ? "remove" : "add";
+    setTogglingCollectionId(colId);
+    try {
+      const token = localStorage.getItem("atlas_auth_token") || "";
+      const res = await fetch(`${API_BASE}/api/collections/${colId}/items`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { "x-atlas-token": token } : {})
+        },
+        body: JSON.stringify({
+          action,
+          items: [{ store: "play", itemKey: game.package_name }]
+        })
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || "Failed to update collection.");
+      }
+      setManualCollections((prev) =>
+        prev.map((c) => {
+          if (String(c.numericId || c.id) !== String(colId)) return c;
+          const prevKeys = Array.isArray(c.itemKeys) ? c.itemKeys : [];
+          return {
+            ...c,
+            itemKeys:
+              action === "add"
+                ? [...new Set([...prevKeys, itemKey])]
+                : prevKeys.filter((k) => k !== itemKey)
+          };
+        })
+      );
+      AtlasFeedback.toast(
+        action === "add" ? `Added to "${col.name}".` : `Removed from "${col.name}".`,
+        { tone: "success" }
+      );
+    } catch (err) {
+      AtlasFeedback.toast(err?.message || "Failed to update collection.", { tone: "danger" });
+    } finally {
+      setTogglingCollectionId(null);
+    }
+  };
 
   const handleSaveManualPricing = async () => {
     if (!game?.package_name) return;
@@ -466,6 +541,55 @@ export default function UniversalGameDetailDrawer({
                   <AtlasIcon name="key" size={15} className="text-text-muted" />
                   Keywords Intelligence
                 </button>
+
+                {isAdmin && game.package_name && (
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => void handleOpenCollectionsMenu()}
+                      className="w-full h-9 px-3 rounded-lg bg-surface-solid border border-border-subtle hover:bg-input-bg text-text-main text-xs font-medium transition-colors flex items-center justify-center gap-1.5"
+                    >
+                      <AtlasIcon name="playlist_add" size={15} className="text-text-muted" />
+                      Add to Collection
+                    </button>
+
+                    {collectionsMenuOpen && (
+                      <div className="absolute left-0 right-0 sm:right-auto sm:w-64 top-full mt-1.5 z-30 bg-surface-solid border border-border-subtle rounded-xl shadow-xl p-2 space-y-1">
+                        <div className="px-2 py-1 text-[11px] font-medium text-text-muted uppercase tracking-wider border-b border-border-subtle">
+                          Manual Collections
+                        </div>
+                        {collectionsLoading ? (
+                          <div className="py-3 text-center text-xs text-text-muted">Loading...</div>
+                        ) : manualCollections.length === 0 ? (
+                          <div className="px-2 py-2.5 text-xs text-text-muted">
+                            No manual collections yet. Create one in the Collections tab.
+                          </div>
+                        ) : (
+                          manualCollections.map((col) => {
+                            const colId = col.numericId || col.id;
+                            const inCollection =
+                              Array.isArray(col.itemKeys) &&
+                              col.itemKeys.includes(`play:${String(game.package_name).toLowerCase()}`);
+                            return (
+                              <button
+                                key={col.id}
+                                type="button"
+                                disabled={togglingCollectionId === colId}
+                                onClick={() => void handleToggleCollectionItem(col)}
+                                className="w-full px-2.5 py-1.5 rounded-lg hover:bg-input-bg text-left text-xs text-text-main flex items-center justify-between gap-2 disabled:opacity-50"
+                              >
+                                <span className="truncate">{col.name}</span>
+                                {inCollection && (
+                                  <AtlasIcon name="check" size={14} className="text-sem-success shrink-0" />
+                                )}
+                              </button>
+                            );
+                          })
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 <a
                   href={
