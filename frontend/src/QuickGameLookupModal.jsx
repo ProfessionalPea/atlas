@@ -1,7 +1,10 @@
 import React, { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { API_BASE } from "./apiConfig";
-import { AtlasFeedback, AtlasIcon, AtlasSelect, Badge } from "./AtlasUI";
+import AtlasSelect from "./AtlasSelect";
+import { AtlasFeedback } from "./AtlasFeedback.jsx";
+import AtlasIcon from "./components/ui/AtlasIcon.jsx";
+import { Badge } from "./components/ui/UiPrimitives.jsx";
 
 export default function QuickGameLookupModal({
   isOpen,

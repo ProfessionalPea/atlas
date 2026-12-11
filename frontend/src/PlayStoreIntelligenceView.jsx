@@ -886,9 +886,8 @@ function PlayStoreIntelligenceView({
   const handleTogglePublisherSuspension = useCallback(
     async (pubId, action = "unsuspend") => {
       try {
-        const res = await fetch(`${API_BASE}/api/play/publishers/${pubId}/suspension`, {
+        const res = await fetcher(`${API_BASE}/api/play/publishers/${pubId}/suspension`, {
           method: "PATCH",
-          headers: buildHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({ action })
         });
         const data = await res.json();
@@ -899,12 +898,12 @@ function PlayStoreIntelligenceView({
             : "Account moved to Suspended Accounts.",
           { tone: "success" }
         );
-        await fetchOverview({ fresh: true });
+        await loadOverview({ fresh: true });
       } catch (err) {
         AtlasFeedback.toast(err.message || "Failed to update suspension status.", { tone: "error" });
       }
     },
-    [buildHeaders, fetchOverview]
+    [fetcher, loadOverview]
   );
 
   const visiblePublishers = useMemo(() => {
@@ -3504,7 +3503,7 @@ function PlayStoreIntelligenceView({
                       <div className="flex items-center gap-2 shrink-0">
                         <button
                           type="button"
-                          onClick={() => handleStartScan({ mode: "single", publisher: pub })}
+                          onClick={() => handleRescanPublisher(pub)}
                           disabled={scanStatus.running}
                           className="h-8 px-3 rounded-lg bg-input-bg border border-border-subtle text-text-main text-xs font-medium hover:border-border-strong transition disabled:opacity-40 inline-flex items-center gap-1.5"
                         >
@@ -5794,7 +5793,7 @@ function PlayStoreIntelligenceView({
         isOpen={showQuickLookupModal}
         onClose={() => setShowQuickLookupModal(false)}
         lists={overview.lists}
-        onSaved={() => fetchOverview({ fresh: true })}
+        onSaved={() => loadOverview({ fresh: true })}
       />
     </div>
   );
