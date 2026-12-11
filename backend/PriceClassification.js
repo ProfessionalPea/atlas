@@ -211,29 +211,26 @@ function classifyPlayPrice(offerInput, texts = [], existingGame = null) {
     price_status = PRICE_STATUS.PAID;
     price = offer.offerMicros / 1e6;
     price_text = offer.priceText || `$${price.toFixed(2)}`;
+  } else if (offer.preregister) {
+    // Pre-registration titles always have placeholder pricing -> PRICE_TBA (never Paid/Offer)
+    price_status = PRICE_STATUS.PRICE_TBA;
+    price = null;
+    price_text = 'Pre-Register';
   } else if (hasOriginalPrice) {
-    // Paid game currently on a 100% off sale / temporary free promotion
+    // Live paid game currently on a 100% off sale / temporary free promotion
     price_status = PRICE_STATUS.PAID;
     price = offer.originalMicros / 1e6;
-    price_text = `$${price.toFixed(2)} (On Offer)`;
-  } else if (offer.preregister) {
-    // Pre-registration titles always have placeholder pricing -> PRICE_TBA
-    price_status = PRICE_STATUS.PRICE_TBA;
-  } else if (isExplicitlyNotFree || isZeroPriceText || isPaidTier || wasPreviouslyPaid) {
-    // A game that has $0.00 as a price or is not free is STILL a paid game (free at the moment due to an offer).
-    // Never mark it as Free.
-    price_status = PRICE_STATUS.PAID;
-    price = existingGame?.price ? Number(existingGame.price) : (offer.offerMicros ? offer.offerMicros / 1e6 : 0);
-    currency = currency || existingGame?.currency || 'USD';
-    price_text = offer.priceText || (price > 0 ? `$${price.toFixed(2)} (On Offer)` : '$0.00 (On Offer)');
-  } else if (offer.offerMicros === 0 && offer.free !== false && !isZeroPriceText) {
-    // Live title explicitly verified as genuinely free (free: true, no original price, no $0.00 tag, no paid history)
+    price_text = `$${price.toFixed(2)}`;
+  } else if (offer.offerMicros === 0) {
+    // Live title with zero current price and no verified positive original price -> Free
     price_status = PRICE_STATUS.FREE;
     price = null;
     price_text = 'Free';
   } else {
     // Live but missing or ambiguous offer -> UNKNOWN
     price_status = PRICE_STATUS.UNKNOWN;
+    price = null;
+    price_text = null;
   }
 
   const price_source =
@@ -269,6 +266,16 @@ function resolveEffectivePricing(row = {}) {
   const auto = row.price_status || null;
   const manual = row.manual_price_status || null;
   const verified = auto === PRICE_STATUS.PAID || auto === PRICE_STATUS.FREE;
+
+  if (row.release_status === RELEASE_STATUS.PRE_REGISTERED && !manual && !(Number(row.price) > 0)) {
+    return {
+      effective_price_status: PRICE_STATUS.PRICE_TBA,
+      classification_source: row.price_source || PRICE_SOURCE.UNKNOWN,
+      pricing: 'tba',
+      is_manual: false,
+      override_conflict: false
+    };
+  }
 
   let effective;
   let source;
@@ -359,6 +366,27 @@ async function initializePriceClassificationStorage(pool) {
     );
     CREATE INDEX IF NOT EXISTS idx_game_price_history_pkg ON game_price_history(package_name, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_games_price_status ON games(price_status);
+
+    -- Repair poisoned pre-register / $0 Offer rows with no verified positive price
+    UPDATE games
+    SET is_paid = false,
+        price = NULL,
+        price_status = 'PRICE_TBA',
+        price_source = 'unknown',
+        price_text = 'Pre-Register'
+    WHERE manual_price_status IS NULL
+      AND COALESCE(price, 0) <= 0
+      AND (release_status = 'PRE_REGISTERED' OR LOWER(COALESCE(price_text, '')) LIKE '%pre-reg%');
+
+    UPDATE games
+    SET is_paid = false,
+        price = NULL,
+        price_status = CASE WHEN release_status = 'PRE_REGISTERED' THEN 'PRICE_TBA' ELSE 'FREE' END,
+        price_source = CASE WHEN release_status = 'PRE_REGISTERED' THEN 'unknown' ELSE 'play_store_price' END,
+        price_text = CASE WHEN release_status = 'PRE_REGISTERED' THEN 'Pre-Register' ELSE 'Free' END
+    WHERE manual_price_status IS NULL
+      AND COALESCE(price, 0) <= 0
+      AND (price_text ILIKE '%Offer%' OR (is_paid = true AND COALESCE(price, 0) = 0 AND price_status = 'PAID'));
   `);
 }
 

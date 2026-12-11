@@ -39,38 +39,38 @@ const {
 function resolveAppPricing(appItem, existing = null) {
   const priceNum = Number(appItem?.price);
   const origPriceNum = Number(appItem?.originalPrice);
-  const isZeroPriceText = typeof appItem?.priceText === 'string' &&
-    /^\s*[$€£¥₹Rs]?\s*0(?:[.,]00?)?\s*[$€£¥₹Rs]?\s*$/i.test(appItem.priceText);
-
-  const hasOriginalPrice = Number.isFinite(origPriceNum) && origPriceNum > 0;
+  const isPreRegister = Boolean(appItem?.preregister || appItem?.preRegister);
   const isPositivePrice = Number.isFinite(priceNum) && priceNum > 0;
-  const isExplicitlyNotFree = appItem?.free === false;
-  const wasPreviouslyPaid = existing?.is_paid === true || existing?.price_status === 'PAID';
+  const hasOriginalPrice = Number.isFinite(origPriceNum) && origPriceNum > 0;
 
-  const isPaid = isPositivePrice || hasOriginalPrice || isExplicitlyNotFree || isZeroPriceText || wasPreviouslyPaid;
+  if (isPreRegister && !isPositivePrice) {
+    return {
+      isPaid: false,
+      price: null,
+      currency: null,
+      priceText: 'Pre-Register',
+      isPreRegister: true
+    };
+  }
+
+  const isPaid = isPositivePrice || (!isPreRegister && hasOriginalPrice);
 
   let effectivePrice = null;
   if (isPositivePrice) effectivePrice = priceNum;
-  else if (hasOriginalPrice) effectivePrice = origPriceNum;
-  else if (existing?.price != null && Number(existing.price) > 0) effectivePrice = Number(existing.price);
-  else if (isPaid) effectivePrice = 0;
+  else if (!isPreRegister && hasOriginalPrice) effectivePrice = origPriceNum;
 
   const currency = isPaid ? (appItem?.currency || existing?.currency || 'USD') : null;
 
   let priceText;
   if (!isPaid) {
     priceText = 'Free';
-  } else if (hasOriginalPrice) {
-    priceText = appItem?.priceText || `$${origPriceNum.toFixed(2)} (On Offer)`;
   } else if (isPositivePrice) {
     priceText = appItem?.priceText || `$${priceNum.toFixed(2)}`;
-  } else if (effectivePrice > 0) {
-    priceText = appItem?.priceText || `$${effectivePrice.toFixed(2)} (On Offer)`;
   } else {
-    priceText = appItem?.priceText || '$0.00 (On Offer)';
+    priceText = `$${origPriceNum.toFixed(2)}`;
   }
 
-  return { isPaid, price: effectivePrice, currency, priceText };
+  return { isPaid, price: effectivePrice, currency, priceText, isPreRegister };
 }
 
 let playScanStatus = {
@@ -830,12 +830,12 @@ async function scanAndSavePlayPublisher(pool, targetInput, options = {}) {
       addedPackages.push(pkg);
     }
 
-    const { isPaid, price: priceNum, currency, priceText } = resolveAppPricing(appItem, existing);
+    const { isPaid, price: priceNum, currency, priceText, isPreRegister } = resolveAppPricing(appItem, existing);
     const developerUrl = devId
       ? `https://play.google.com/store/apps/dev?id=${encodeURIComponent(devId)}`
       : sourceUrl;
 
-    const isPaidStatus = isPaid ? 'PAID' : 'FREE';
+    const isPaidStatus = isPreRegister ? 'PRICE_TBA' : (isPaid ? 'PAID' : 'FREE');
     const upsertRes = await pool.query(
       `INSERT INTO games (
          package_name, title, category, rating, ratings_count, icon,
@@ -951,6 +951,10 @@ async function scanAndSavePlayPublisher(pool, targetInput, options = {}) {
             );
             if (appData) {
               const relIso = parseReleaseDateIso(appData.released);
+              const updMs = Number(appData.updated);
+              const updIso = Number.isFinite(updMs) && updMs > 1000000000000
+                ? new Date(updMs).toISOString().slice(0, 10)
+                : null;
               await pool.query(
                 `UPDATE games
                  SET category = COALESCE($2, category),
@@ -960,6 +964,8 @@ async function scanAndSavePlayPublisher(pool, targetInput, options = {}) {
                      min_installs = COALESCE($6, min_installs),
                      released = COALESCE($7, released),
                      release_date = COALESCE($8::date, release_date),
+                     original_release_date = COALESCE($8::date, original_release_date),
+                     last_updated_date = COALESCE($11::date, last_updated_date),
                      updated = COALESCE($9, updated),
                      header_image = COALESCE($10, header_image),
                      store_scanned_at = now()
@@ -974,7 +980,8 @@ async function scanAndSavePlayPublisher(pool, targetInput, options = {}) {
                   appData.released || 'Unknown',
                   relIso,
                   appData.updated || Date.now(),
-                  fixUrl(appData.headerImage)
+                  fixUrl(appData.headerImage),
+                  updIso
                 ]
               );
             }
@@ -1114,6 +1121,8 @@ async function scanAndSavePlayPublisher(pool, targetInput, options = {}) {
     ]
   );
 
+  await recomputePublisherSuspensionStatus(pool, publisherId);
+
   await pool.query(
     `INSERT INTO play_scan_snapshots (
        publisher_id, publisher_name, status, status_detail,
@@ -1208,7 +1217,7 @@ async function scanAndSavePlayGame(pool, targetInput, options = {}) {
     `SELECT is_paid, price, currency, price_status FROM games WHERE package_name = $1 LIMIT 1`,
     [pkg]
   );
-  const { isPaid, price: priceNum, currency, priceText } = resolveAppPricing(appData, curGameRes.rows[0]);
+  const { isPaid, price: priceNum, currency, priceText, isPreRegister } = resolveAppPricing(appData, curGameRes.rows[0]);
   const pubName = appData.developer || 'Unknown Publisher';
   const normalizedPub = pubName.toLowerCase().replace(/[^a-z0-9]/g, '');
   const devId = appData.developerId ? String(appData.developerId) : null;
@@ -1249,17 +1258,23 @@ async function scanAndSavePlayGame(pool, targetInput, options = {}) {
   }
 
   // 2. UPSERT into games table (preserving campaign evidence!)
-  const isPaidStatus = isPaid ? 'PAID' : 'FREE';
+  const isPaidStatus = isPreRegister ? 'PRICE_TBA' : (isPaid ? 'PAID' : 'FREE');
+  const updMs = Number(appData.updated);
+  const updIso = Number.isFinite(updMs) && updMs > 1000000000000
+    ? new Date(updMs).toISOString().slice(0, 10)
+    : null;
   const upsertGame = await pool.query(
     `INSERT INTO games (
        package_name, title, category, rating, ratings_count, icon, header_image,
        description, short_description, installs, min_installs, released, release_date,
+       original_release_date, last_updated_date,
        updated, is_paid, price, currency, price_text, developer_name, developer_id, developer_url,
        first_seen_at, last_seen_at, store_scanned_at, discovery_source,
        price_status, price_source
      ) VALUES (
        $1, $2, $3, $4, $5, $6, $7,
        $8, $9, $10, $11, $12, $13::date,
+       $13::date, $23::date,
        $14, $15, $16, $17, $18, $19, $20, $21,
        now(), now(), now(), 'single_game_import',
        $22, 'play_store_price'
@@ -1276,6 +1291,8 @@ async function scanAndSavePlayGame(pool, targetInput, options = {}) {
        min_installs = GREATEST(COALESCE(EXCLUDED.min_installs, 0), COALESCE(games.min_installs, 0)),
        released = CASE WHEN EXCLUDED.released IS NOT NULL AND EXCLUDED.released <> 'Unknown' THEN EXCLUDED.released ELSE games.released END,
        release_date = COALESCE(EXCLUDED.release_date, games.release_date),
+       original_release_date = COALESCE(EXCLUDED.original_release_date, games.original_release_date),
+       last_updated_date = COALESCE(EXCLUDED.last_updated_date, games.last_updated_date),
        updated = COALESCE(EXCLUDED.updated, games.updated),
        is_paid = EXCLUDED.is_paid,
        price = COALESCE(EXCLUDED.price, games.price),
@@ -1311,7 +1328,8 @@ async function scanAndSavePlayGame(pool, targetInput, options = {}) {
       pubName,
       devId,
       developerUrl,
-      isPaidStatus
+      isPaidStatus,
+      updIso
     ]
   );
 
@@ -1431,8 +1449,20 @@ async function initializePlayStoreStorage(pool) {
       last_scan_detail TEXT,
       last_scanned_at TIMESTAMPTZ,
       last_successful_scan_at TIMESTAMPTZ,
+      is_suspended_account BOOLEAN NOT NULL DEFAULT false,
+      account_suspended_at TIMESTAMPTZ,
+      manual_unsuspended BOOLEAN NOT NULL DEFAULT false,
+      manual_unsuspended_at TIMESTAMPTZ,
+      manual_unsuspended_by TEXT,
       created_at TIMESTAMPTZ DEFAULT now()
     );
+
+    ALTER TABLE play_publishers
+      ADD COLUMN IF NOT EXISTS is_suspended_account BOOLEAN NOT NULL DEFAULT false,
+      ADD COLUMN IF NOT EXISTS account_suspended_at TIMESTAMPTZ,
+      ADD COLUMN IF NOT EXISTS manual_unsuspended BOOLEAN NOT NULL DEFAULT false,
+      ADD COLUMN IF NOT EXISTS manual_unsuspended_at TIMESTAMPTZ,
+      ADD COLUMN IF NOT EXISTS manual_unsuspended_by TEXT;
 
     CREATE TABLE IF NOT EXISTS play_lists (
       id SERIAL PRIMARY KEY,
@@ -1484,6 +1514,13 @@ async function initializePlayStoreStorage(pool) {
       new_publisher_id INTEGER,
       reason TEXT,
       recorded_at TIMESTAMPTZ DEFAULT now()
+    );
+
+    CREATE TABLE IF NOT EXISTS deleted_play_publishers (
+      normalized_name TEXT PRIMARY KEY,
+      developer_id TEXT,
+      original_name TEXT,
+      deleted_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
   `);
 
@@ -1586,6 +1623,17 @@ async function syncLegacyAccountsAndCompetitors(pool) {
     );
   `);
 
+  // Purge 0-title placeholder "Unsaved (AR...)" / "AR..." rows that leaked from failed Ads Transparency lookups
+  await pool.query(`
+    DELETE FROM play_publishers p
+    WHERE (p.publisher_name ILIKE 'Unsaved (%' OR p.publisher_name ~* '^AR[0-9]{10,}$')
+      AND NOT EXISTS (SELECT 1 FROM account_games ag WHERE ag.account_id = p.id);
+    DELETE FROM accounts a
+    WHERE (a.publisher_name ILIKE 'Unsaved (%' OR a.publisher_name ~* '^AR[0-9]{10,}$')
+      AND NOT EXISTS (SELECT 1 FROM account_games ag WHERE ag.account_id = a.id)
+      AND NOT EXISTS (SELECT 1 FROM play_publishers p WHERE p.id = a.id);
+  `).catch(() => {});
+
   // Consolidate duplicate accounts in `accounts` (same LOWER(TRIM(publisher_name))) into the lowest account_id
   // in bulk SQL statements with NOT EXISTS guards to prevent duplicate key violations across both id and normalized_name
   await pool.query(`
@@ -1597,6 +1645,13 @@ async function syncLegacyAccountsAndCompetitors(pool) {
       'https://play.google.com/store/apps/developer?id=' || REPLACE( (array_agg(a.publisher_name ORDER BY a.id ASC))[1], ' ', '+' ) AS source_url
     FROM accounts a
     WHERE TRIM(COALESCE(a.publisher_name, '')) <> ''
+      AND a.publisher_name NOT ILIKE 'Unsaved (%'
+      AND a.publisher_name !~* '^AR[0-9]{10,}$'
+      AND NOT EXISTS (
+        SELECT 1 FROM deleted_play_publishers d
+        WHERE d.normalized_name = LOWER(TRIM(a.publisher_name))
+           OR d.normalized_name = LOWER(REGEXP_REPLACE(a.publisher_name, '[^a-zA-Z0-9]', '', 'g'))
+      )
       AND NOT EXISTS (
         SELECT 1 FROM play_publishers p
         WHERE p.id = a.id
@@ -1684,8 +1739,30 @@ async function syncLegacyAccountsAndCompetitors(pool) {
         SELECT 1 FROM play_list_publishers plp WHERE plp.publisher_id = p.id
       )
     ORDER BY p.id, pl.id ASC
-    ON CONFLICT DO NOTHING;
-  `);
+    ON CONFLICT (publisher_id) DO NOTHING;
+  `).catch(async () => {
+    // Fallback if unique index on publisher_id is not yet created
+    await pool.query(`
+      INSERT INTO play_list_publishers (list_id, publisher_id)
+      SELECT DISTINCT ON (p.id) pl.id, p.id
+      FROM accounts a
+      JOIN play_publishers p ON p.normalized_name = LOWER(TRIM(a.publisher_name))
+      JOIN play_lists pl ON pl.competitor_id = a.competitor_id
+      WHERE a.competitor_id IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM play_list_publishers plp WHERE plp.publisher_id = p.id
+        )
+      ORDER BY p.id, pl.id ASC
+      ON CONFLICT DO NOTHING;
+    `);
+  });
+
+  // Deduplicate any existing multi-parent conflicts in play_list_publishers before enforcing 1-parent-per-publisher
+  await deduplicatePlayListPublishers(pool);
+  await pool.query(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_play_list_publishers_unique_publisher
+      ON play_list_publishers(publisher_id);
+  `).catch((err) => console.warn('[Play Sync] Unique publisher parent index warning:', err.message));
 
   // Advance play_publishers sequence past max(id)
   await pool.query(`
@@ -1736,6 +1813,120 @@ async function syncLegacyAccountsAndCompetitors(pool) {
     FROM agg
     WHERE p.id = agg.pub_id;
   `);
+
+  await recomputePublisherSuspensionStatus(pool);
+}
+
+async function deduplicatePlayListPublishers(pool) {
+  const conflictRes = await pool.query(`
+    SELECT publisher_id
+    FROM play_list_publishers
+    GROUP BY publisher_id
+    HAVING COUNT(*) > 1
+  `);
+  if (conflictRes.rows.length === 0) return { resolved: 0 };
+
+  let resolved = 0;
+  for (const { publisher_id: pubId } of conflictRes.rows) {
+    const candidatesRes = await pool.query(
+      `SELECT plp.list_id, plp.publisher_id, plp.added_at,
+              pl.name AS list_name, pl.competitor_id AS list_competitor_id,
+              p.publisher_name, a.competitor_id AS account_competitor_id
+       FROM play_list_publishers plp
+       JOIN play_lists pl ON pl.id = plp.list_id
+       JOIN play_publishers p ON p.id = plp.publisher_id
+       LEFT JOIN accounts a ON a.id = p.id
+       WHERE plp.publisher_id = $1
+       ORDER BY plp.list_id ASC`,
+      [pubId]
+    );
+    const rows = candidatesRes.rows || [];
+    if (rows.length <= 1) continue;
+
+    const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const pubNorm = norm(rows[0].publisher_name);
+
+    const scored = rows.map((r) => {
+      const listNorm = norm(r.list_name);
+      let score = 0;
+      if (pubNorm && listNorm) {
+        if (pubNorm === listNorm) score += 100;
+        else if (pubNorm.length >= 4 && listNorm.length >= 4 && (listNorm.includes(pubNorm) || pubNorm.includes(listNorm))) {
+          score += 50;
+        }
+      }
+      if (r.account_competitor_id && Number(r.list_competitor_id) === Number(r.account_competitor_id)) {
+        score += 20;
+      }
+      return { row: r, score };
+    });
+
+    scored.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      return Number(a.row.list_id) - Number(b.row.list_id);
+    });
+
+    const winner = scored[0].row;
+    const losers = scored.slice(1).map((s) => s.row);
+
+    for (const loser of losers) {
+      await pool
+        .query(
+          `INSERT INTO hierarchy_relationship_backup (backup_type, table_name, record_json, reason)
+           VALUES ('dedup_single_parent_migration', 'play_list_publishers', $1::jsonb, 'Resolved multi-competitor conflict deterministically')`,
+          [JSON.stringify({ list_id: loser.list_id, publisher_id: loser.publisher_id, added_at: loser.added_at })]
+        )
+        .catch(() => {});
+      await pool.query(
+        `DELETE FROM play_list_publishers WHERE list_id = $1 AND publisher_id = $2`,
+        [loser.list_id, pubId]
+      );
+    }
+
+    if (winner.list_competitor_id) {
+      await pool.query(`UPDATE accounts SET competitor_id = $2 WHERE id = $1`, [pubId, winner.list_competitor_id]).catch(() => {});
+    }
+    resolved += 1;
+  }
+  return { resolved };
+}
+
+async function recomputePublisherSuspensionStatus(pool, publisherId = null) {
+  const params = [];
+  const whereClause = publisherId ? 'WHERE p.id = $1' : '';
+  if (publisherId) params.push(Number(publisherId));
+
+  await pool.query(
+    `WITH counts AS (
+       SELECT
+         p.id AS pub_id,
+         COUNT(DISTINCT g.id)::int AS linked_total,
+         COUNT(DISTINCT g.id) FILTER (
+           WHERE COALESCE(g.is_suspended, false) = false
+             AND COALESCE(g.release_status, 'LIVE') <> 'SUSPENDED'
+         )::int AS linked_live
+       FROM play_publishers p
+       LEFT JOIN account_games ag ON ag.account_id = p.id
+       LEFT JOIN games g ON g.id = ag.game_id
+       ${whereClause}
+       GROUP BY p.id
+     )
+     UPDATE play_publishers p
+     SET is_suspended_account = CASE
+           WHEN c.linked_live > 0 THEN false
+           WHEN c.linked_total > 0 AND c.linked_live = 0 AND COALESCE(p.manual_unsuspended, false) = false THEN true
+           ELSE p.is_suspended_account
+         END,
+         account_suspended_at = CASE
+           WHEN c.linked_live > 0 THEN NULL
+           WHEN c.linked_total > 0 AND c.linked_live = 0 AND COALESCE(p.manual_unsuspended, false) = false
+             THEN COALESCE(p.account_suspended_at, now())
+           ELSE p.account_suspended_at
+         END
+     FROM counts c
+     WHERE p.id = c.pub_id`,
+    params
+  );
 }
 
 /**
@@ -2178,6 +2369,168 @@ function registerPlayStoreRoutes({ app, pool }) {
     });
   });
 
+  // 1b. Ephemeral On-Demand Package Lookup (no DB writes; accessible to both users & admin)
+  app.get('/api/play/lookup', async (req, res) => {
+    try {
+      const rawInput = String(req.query?.packageName || req.query?.q || '').trim();
+      if (!rawInput) {
+        return res.status(400).json({ error: 'Package name or Google Play URL is required.' });
+      }
+      const validated = validatePlayStoreUrl(rawInput);
+      const pkg = validated.valid && validated.type === 'game'
+        ? normalizePackageName(validated.packageName)
+        : normalizePackageName(rawInput);
+      if (!pkg) {
+        return res.status(400).json({ error: 'Invalid Android package name.' });
+      }
+
+      // Read-only check if already in Atlas
+      const existingRes = await pool.query(
+        `SELECT g.id, g.package_name, g.title, p.publisher_name,
+                (SELECT pl.name FROM play_list_publishers plp JOIN play_lists pl ON pl.id = plp.list_id WHERE plp.publisher_id = p.id LIMIT 1) AS competitor_name
+         FROM games g
+         LEFT JOIN account_games ag ON ag.game_id = g.id
+         LEFT JOIN play_publishers p ON p.id = ag.account_id
+         WHERE g.package_name = $1
+         LIMIT 1`,
+        [pkg]
+      );
+      const existingRow = existingRes.rows[0] || null;
+
+      // Live ephemeral fetch from Google Play (zero DB writes)
+      const [gplayRes, ds5Res] = await Promise.allSettled([
+        runWithTimeout(() => gplay.app({ appId: pkg, country: 'us', lang: 'en' }), 9000, `gplay.app(${pkg})`),
+        fetchPlayStoreDs5(pkg, { timeoutMs: 10000 })
+      ]);
+
+      const appData = gplayRes.status === 'fulfilled' ? gplayRes.value : null;
+      const ds5 = ds5Res.status === 'fulfilled' ? ds5Res.value : null;
+
+      if (!appData && !ds5) {
+        return res.status(404).json({ error: `App "${pkg}" not found on Google Play Store (404).` });
+      }
+
+      const offerInput = ds5 ? offerFromDs5(ds5) : offerFromGplayApp(appData);
+      const descTexts = [
+        ds5?.shortDescription || appData?.summary || '',
+        ds5?.longDescription || appData?.description || ''
+      ];
+      const cls = classifyPlayPrice(offerInput, descTexts, null);
+
+      const originalRelDate =
+        ds5?.originalReleaseDate ||
+        (appData?.released ? parseReleaseDateIso(appData.released) : null) ||
+        null;
+      const updMs = ds5?.updatedEpochMs || (Number(appData?.updated) || null);
+      const lastUpdDate =
+        ds5?.lastUpdatedDate ||
+        (Number.isFinite(updMs) && updMs > 1000000000000 ? new Date(updMs).toISOString().slice(0, 10) : null);
+
+      const devName = ds5?.developerName || appData?.developer || 'Unknown Developer';
+      const devId = appData?.developerId ? String(appData.developerId) : null;
+      const devUrl = devId
+        ? `https://play.google.com/store/apps/dev?id=${encodeURIComponent(devId)}`
+        : `https://play.google.com/store/apps/developer?id=${encodeURIComponent(devName)}`;
+
+      res.json({
+        ephemeral: true,
+        alreadyInAtlas: Boolean(existingRow),
+        existingContext: existingRow
+          ? {
+              publisherName: existingRow.publisher_name || null,
+              competitorName: existingRow.competitor_name || null
+            }
+          : null,
+        game: {
+          package_name: pkg,
+          title: ds5?.title || appData?.title || pkg,
+          icon: fixUrl(ds5?.icon || appData?.icon),
+          header_image: fixUrl(ds5?.headerImage || appData?.headerImage),
+          developer_name: devName,
+          developer_id: devId,
+          developer_url: devUrl,
+          developer_website: ds5?.developerWebsite || appData?.developerWebsite || null,
+          category: appData?.genre || 'Game',
+          subcategories: ds5?.subcategories || [],
+          release_status: cls.release_status,
+          pricing:
+            cls.price_status === PRICE_STATUS.PAID
+              ? 'paid'
+              : cls.price_status === PRICE_STATUS.PRICE_TBA
+              ? 'tba'
+              : 'free',
+          price_status: cls.price_status,
+          price: cls.price,
+          currency: cls.currency,
+          price_text: cls.price_text,
+          monetization_hint: cls.monetization_hint,
+          monetization_hint_evidence: cls.monetization_hint_evidence,
+          real_installs: ds5?.realInstalls ?? (Number(appData?.minInstalls) || null),
+          installs: ds5?.installsTier || appData?.installs || '0+',
+          min_installs: Number(appData?.minInstalls) || 0,
+          rating: ds5?.rating ?? (Number(appData?.score) || null),
+          review_count: ds5?.ratingsCount ?? (Number(appData?.ratings) || 0),
+          original_release_date: originalRelDate,
+          last_updated_date: lastUpdDate,
+          short_description: ds5?.shortDescription || appData?.summary || '',
+          description: ds5?.longDescription || appData?.description || '',
+          screenshots: Array.isArray(appData?.screenshots) ? appData.screenshots.slice(0, 6).map(fixUrl) : [],
+          content_rating: appData?.contentRating || null,
+          ad_supported: Boolean(appData?.adSupported),
+          offers_iap: Boolean(appData?.offersIAP),
+          store_url: `https://play.google.com/store/apps/details?id=${encodeURIComponent(pkg)}`
+        }
+      });
+    } catch (err) {
+      console.error('[Play Lookup Error]:', err);
+      res.status(500).json({ error: err.message || 'Failed to look up package on Google Play.' });
+    }
+  });
+
+  app.post('/api/play/lookup/save', async (req, res) => {
+    try {
+      const rawInput = String(req.body?.packageName || '').trim();
+      const pkg = normalizePackageName(rawInput);
+      if (!pkg) {
+        return res.status(400).json({ error: 'Valid package name is required.' });
+      }
+      const listId = req.body?.listId ? Number(req.body.listId) : null;
+
+      // Clear any deletion tombstone if this publisher is being deliberately saved
+      const result = await scanAndSavePlayGame(pool, pkg);
+      if (!result?.success) {
+        return res.status(404).json({ error: result?.error || 'Could not save game from Google Play.' });
+      }
+
+      if (result.publisherId && listId && Number.isInteger(listId) && listId > 0) {
+        await pool.query(
+          `INSERT INTO play_list_publishers (list_id, publisher_id)
+           VALUES ($1, $2)
+           ON CONFLICT (publisher_id) DO NOTHING`,
+          [listId, result.publisherId]
+        ).catch(() => {});
+        const compRes = await pool.query(`SELECT competitor_id FROM play_lists WHERE id = $1 LIMIT 1`, [listId]);
+        if (compRes.rows[0]?.competitor_id) {
+          await pool.query(`UPDATE accounts SET competitor_id = $2 WHERE id = $1`, [
+            result.publisherId,
+            compRes.rows[0].competitor_id
+          ]).catch(() => {});
+        }
+      }
+
+      invalidatePlayOverviewCache();
+      res.json({
+        status: 'saved',
+        packageName: pkg,
+        publisherId: result.publisherId,
+        publisherName: result.publisherName
+      });
+    } catch (err) {
+      console.error('[Play Lookup Save Error]:', err);
+      res.status(500).json({ error: err.message || 'Failed to save game to Atlas.' });
+    }
+  });
+
   // 2. Full Play Store Intelligence Overview
   app.get('/api/play/overview', async (req, res) => {
     try {
@@ -2229,6 +2582,8 @@ function registerPlayStoreRoutes({ app, pool }) {
             g.installs_delta_1d,
             g.released,
             g.release_date::text AS release_date,
+            g.original_release_date::text AS original_release_date,
+            g.last_updated_date::text AS last_updated_date,
             g.updated,
             g.is_paid,
             g.price,
@@ -2316,6 +2671,8 @@ function registerPlayStoreRoutes({ app, pool }) {
           total_reviews: Number(p.total_reviews) || 0,
           total_installs: Number(p.total_installs) || 0,
           daily_installs_delta: Number(p.daily_installs_delta) || 0,
+          is_suspended_account: Boolean(p.is_suspended_account),
+          manual_unsuspended: Boolean(p.manual_unsuspended),
           effective_name: p.display_name && p.display_name.trim() ? p.display_name.trim() : p.publisher_name,
           list_ids: lIds,
           competitor_names: compNames,
@@ -2347,6 +2704,11 @@ function registerPlayStoreRoutes({ app, pool }) {
         const relStatus = isSuspended
           ? 'SUSPENDED'
           : (g.release_status || (countrySummary?.preRegisterCount > 0 && countrySummary?.liveCount === 0 ? 'PRE_REGISTERED' : 'LIVE'));
+        const originalRelDate = g.original_release_date || (relStatus !== 'PRE_REGISTERED' ? parsedRel : null);
+        const updMs = Number(g.updated);
+        const lastUpdDate =
+          g.last_updated_date ||
+          (Number.isFinite(updMs) && updMs > 1000000000000 ? new Date(updMs).toISOString().slice(0, 10) : null);
         const pubEntry = pubById.get(g.publisher_id);
         const compNames = pubEntry?.competitor_names || [];
         const item = {
@@ -2368,6 +2730,8 @@ function registerPlayStoreRoutes({ app, pool }) {
           min_installs: Number(g.min_installs) || 0,
           installs_delta_1d: Number(g.installs_delta_1d) || 0,
           release_date: parsedRel,
+          original_release_date: originalRelDate,
+          last_updated_date: lastUpdDate,
           country_scan: countrySummary
         };
 
@@ -2917,7 +3281,7 @@ function registerPlayStoreRoutes({ app, pool }) {
           const linkRes = await pool.query(
             `INSERT INTO play_list_publishers (list_id, publisher_id)
              VALUES ($1, $2)
-             ON CONFLICT DO NOTHING
+             ON CONFLICT (publisher_id) DO NOTHING
              RETURNING list_id`,
             [listMeta.listId, pubId]
           );
@@ -3807,13 +4171,112 @@ function registerPlayStoreRoutes({ app, pool }) {
     }
   });
 
-  app.delete('/api/play/publishers/:id', async (req, res) => {
+  app.patch('/api/play/publishers/:id/suspension', async (req, res) => {
     try {
-      await pool.query(`DELETE FROM play_publishers WHERE id = $1`, [req.params.id]);
+      if (req.user?.role !== 'admin') {
+        return res.status(403).json({ error: 'Forbidden: Admin access required.' });
+      }
+      const pubId = Number(req.params.id);
+      if (!Number.isInteger(pubId) || pubId <= 0) {
+        return res.status(400).json({ error: 'Invalid publisher ID.' });
+      }
+      const action = String(req.body?.action || '').trim().toLowerCase();
+      if (action !== 'unsuspend' && action !== 'suspend') {
+        return res.status(400).json({ error: 'Action must be "unsuspend" or "suspend".' });
+      }
+
+      const result =
+        action === 'unsuspend'
+          ? await pool.query(
+              `UPDATE play_publishers
+               SET is_suspended_account = false,
+                   account_suspended_at = NULL,
+                   manual_unsuspended = true,
+                   manual_unsuspended_at = now(),
+                   manual_unsuspended_by = $2
+               WHERE id = $1
+               RETURNING *`,
+              [pubId, req.user?.username || 'admin']
+            )
+          : await pool.query(
+              `UPDATE play_publishers
+               SET is_suspended_account = true,
+                   account_suspended_at = COALESCE(account_suspended_at, now()),
+                   manual_unsuspended = false,
+                   manual_unsuspended_at = NULL,
+                   manual_unsuspended_by = NULL
+               WHERE id = $1
+               RETURNING *`,
+              [pubId]
+            );
+
+      if (result.rows.length === 0) {
+        return res.status(404).json({ error: 'Publisher not found.' });
+      }
+      invalidatePlayOverviewCache();
+      res.json({ status: 'updated', publisher: result.rows[0] });
+    } catch (err) {
+      console.error('[Play Publisher Suspension Error]:', err);
+      res.status(500).json({ error: 'Failed to update publisher suspension status.' });
+    }
+  });
+
+  app.delete('/api/play/publishers/:id', async (req, res) => {
+    const pubId = Number(req.params.id);
+    if (!Number.isInteger(pubId) || pubId <= 0) {
+      return res.status(400).json({ error: 'Invalid publisher ID.' });
+    }
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const pubRes = await client.query(
+        `SELECT id, publisher_name, normalized_name, developer_id
+         FROM play_publishers WHERE id = $1 LIMIT 1`,
+        [pubId]
+      );
+      const pub = pubRes.rows[0];
+      if (!pub) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: 'Publisher not found.' });
+      }
+
+      const normLower = String(pub.publisher_name || '').trim().toLowerCase();
+      const normAlpha = normLower.replace(/[^a-z0-9]/g, '');
+      for (const key of new Set([pub.normalized_name, normLower, normAlpha].filter(Boolean))) {
+        await client.query(
+          `INSERT INTO deleted_play_publishers (normalized_name, developer_id, original_name)
+           VALUES ($1, $2, $3)
+           ON CONFLICT (normalized_name) DO UPDATE SET
+             deleted_at = now(),
+             developer_id = COALESCE(EXCLUDED.developer_id, deleted_play_publishers.developer_id)`,
+          [key, pub.developer_id || null, pub.publisher_name]
+        );
+      }
+
+      await client.query(`DELETE FROM play_list_publishers WHERE publisher_id = $1`, [pubId]);
+      await client.query(
+        `DELETE FROM account_games
+         WHERE account_id = $1
+            OR account_id IN (SELECT id FROM accounts WHERE LOWER(TRIM(publisher_name)) = $2)`,
+        [pubId, normLower]
+      );
+      await client.query(`DELETE FROM play_publishers WHERE id = $1`, [pubId]);
+      await client.query(
+        `DELETE FROM accounts
+         WHERE id = $1
+            OR LOWER(TRIM(publisher_name)) = $2`,
+        [pubId, normLower]
+      );
+
+      await client.query('COMMIT');
       invalidatePlayOverviewCache();
       res.json({ status: 'deleted' });
     } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      console.error('[Play Delete Publisher Error]:', err);
       res.status(500).json({ error: 'Failed to delete publisher.' });
+    } finally {
+      client.release();
     }
   });
 
@@ -3876,9 +4339,12 @@ function registerPlayStoreRoutes({ app, pool }) {
         await pool.query(
           `INSERT INTO play_list_publishers (list_id, publisher_id)
            SELECT $1::int, unnest($2::int[])
-           ON CONFLICT DO NOTHING`,
+           ON CONFLICT (publisher_id) DO UPDATE SET list_id = EXCLUDED.list_id`,
           [list.id, pubIds]
         );
+        if (competitorId) {
+          await pool.query(`UPDATE accounts SET competitor_id = $2 WHERE id = ANY($1::int[])`, [pubIds, competitorId]).catch(() => {});
+        }
       }
 
       invalidatePlayOverviewCache();
@@ -3961,7 +4427,7 @@ function registerPlayStoreRoutes({ app, pool }) {
           await pool.query(
             `INSERT INTO play_list_publishers (list_id, publisher_id)
              SELECT $1::int, unnest($2::int[])
-             ON CONFLICT DO NOTHING`,
+             ON CONFLICT (publisher_id) DO UPDATE SET list_id = EXCLUDED.list_id`,
             [listId, pubIds]
           );
         }
@@ -3974,7 +4440,7 @@ function registerPlayStoreRoutes({ app, pool }) {
         await pool.query(
           `INSERT INTO play_list_publishers (list_id, publisher_id)
            SELECT $1::int, unnest($2::int[])
-           ON CONFLICT DO NOTHING`,
+           ON CONFLICT (publisher_id) DO UPDATE SET list_id = EXCLUDED.list_id`,
           [listId, pubIds]
         );
       }

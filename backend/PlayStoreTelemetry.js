@@ -239,14 +239,29 @@ function parsePlayStoreDs5Html(html, packageName = '') {
     ? Math.max(0, Math.trunc(Number(realInstallsRaw)))
     : (Number.isFinite(Number(minInstallsRaw)) ? Math.max(0, Math.trunc(Number(minInstallsRaw))) : null);
 
-  // Release date: standard path data[1][2][10][0], or fallback to compacted metadata container data[1][2][103]['146'][0][0] / data[1][2][112]['146'][0][0] / data[1][2][145][0][0]
-  const rawReleaseDate =
-    getAtPath(data, [1, 2, 10, 0]) ||
+  // Original release date: strictly Google Play "Released on" at data[1][2][10][0] (never fall back to Updated on)
+  const rawOriginalReleaseDate = getAtPath(data, [1, 2, 10, 0]) || null;
+  const originalReleaseDate = parseDateSafe(rawOriginalReleaseDate);
+  const releaseDate = originalReleaseDate;
+  const rawReleaseDate = rawOriginalReleaseDate;
+
+  // Last updated date: data[1][2][145][0][0] / [103]['146'][0][0] / [112]['146'][0][0] and epoch seconds at [145][1][0]
+  const rawUpdatedDate =
+    getAtPath(data, [1, 2, 145, 0, 0]) ||
     getAtPath(data, [1, 2, 103, '146', 0, 0]) ||
     getAtPath(data, [1, 2, 112, '146', 0, 0]) ||
-    getAtPath(data, [1, 2, 145, 0, 0]) ||
     null;
-  const releaseDate = parseDateSafe(rawReleaseDate);
+  const updatedEpochSec = Number(getAtPath(data, [1, 2, 145, 1, 0]));
+  const parsedUpdatedMs = rawUpdatedDate ? Date.parse(rawUpdatedDate) : NaN;
+  const updatedEpochMs =
+    Number.isFinite(updatedEpochSec) && updatedEpochSec > 0
+      ? Math.round(updatedEpochSec * 1000)
+      : (Number.isFinite(parsedUpdatedMs) ? parsedUpdatedMs : null);
+  const lastUpdatedDate =
+    parseDateSafe(rawUpdatedDate) ||
+    (Number.isFinite(updatedEpochMs) && updatedEpochMs > 0
+      ? new Date(updatedEpochMs).toISOString().slice(0, 10)
+      : null);
 
   const developerName = getAtPath(data, [1, 2, 68, 0]) || getAtPath(data, [1, 2, 37, 0]) || null;
   const developerWebsite =
@@ -288,6 +303,11 @@ function parsePlayStoreDs5Html(html, packageName = '') {
     realInstalls,
     releaseDate,
     rawReleaseDate,
+    originalReleaseDate,
+    rawOriginalReleaseDate,
+    lastUpdatedDate,
+    rawUpdatedDate,
+    updatedEpochMs,
     developerName,
     developerWebsite,
     subcategories,
@@ -358,6 +378,8 @@ async function initializePlayTelemetryStorage(pool) {
       ADD COLUMN IF NOT EXISTS rev_confidence TEXT,
       ADD COLUMN IF NOT EXISTS subcategories JSONB DEFAULT '[]'::jsonb,
       ADD COLUMN IF NOT EXISTS release_date DATE,
+      ADD COLUMN IF NOT EXISTS original_release_date DATE,
+      ADD COLUMN IF NOT EXISTS last_updated_date DATE,
       ADD COLUMN IF NOT EXISTS card_status TEXT DEFAULT 'unscanned',
       ADD COLUMN IF NOT EXISTS card_presentation_code INTEGER,
       ADD COLUMN IF NOT EXISTS card_status_source TEXT DEFAULT 'unverified',
@@ -427,6 +449,17 @@ async function initializePlayTelemetryStorage(pool) {
     DELETE FROM game_card_status_logs
     WHERE source IN ('play_store_ds5', 'ds5_presentation_code')
       AND new_status IN ('open', 'closed');
+
+    UPDATE games
+    SET original_release_date = COALESCE(
+          original_release_date,
+          CASE WHEN COALESCE(release_status, 'LIVE') <> 'PRE_REGISTERED' THEN release_date ELSE NULL END
+        ),
+        last_updated_date = COALESCE(
+          last_updated_date,
+          CASE WHEN updated > 1000000000000 THEN to_timestamp(updated / 1000.0)::date ELSE NULL END
+        )
+    WHERE original_release_date IS NULL OR last_updated_date IS NULL;
   `);
 }
 
@@ -574,6 +607,9 @@ async function runInstallVelocityPipeline(pool, packageName, prefetchedDs5 = nul
          installs_total_7d = $6,
          subcategories = CASE WHEN jsonb_array_length($7::jsonb) > 0 THEN $7::jsonb ELSE COALESCE(subcategories, '[]'::jsonb) END,
          release_date = COALESCE($8::date, release_date),
+         original_release_date = COALESCE($14::date, original_release_date),
+         last_updated_date = COALESCE($15::date, last_updated_date),
+         updated = COALESCE($16::bigint, updated),
          released = CASE
            WHEN (released IS NULL OR released = '' OR released = 'Unknown') AND $11::text IS NOT NULL THEN $11::text
            ELSE released
@@ -602,7 +638,10 @@ async function runInstallVelocityPipeline(pool, packageName, prefetchedDs5 = nul
       ds5.developerWebsite,
       ds5.rawReleaseDate || effectiveReleaseDate || null,
       ds5.shortDescription || null,
-      ds5.longDescription || null
+      ds5.longDescription || null,
+      ds5.originalReleaseDate || null,
+      ds5.lastUpdatedDate || null,
+      ds5.updatedEpochMs || null
     ]
   );
 

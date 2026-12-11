@@ -495,6 +495,12 @@ app.use("/api", (req, res, next) => {
     return next();
   }
 
+  // Allow view-only users to save a game from the Quick Game Lookup modal
+  if (req.method === "POST" && req.path === "/play/lookup/save") {
+    req.user = session;
+    return next();
+  }
+
   if (session.role !== "admin") {
     return res.status(403).json({
       error: "Forbidden: You do not have permission to modify records or execute scans."

@@ -3968,6 +3968,7 @@ function App() {
             <PlayStoreIntelligenceView
               onOpenCountryScan={(pkg) => handleViewSavedCountryScan(pkg)}
               initialSearchQuery={playStoreSearchQuery}
+              onConsumeInitialSearch={() => setPlayStoreSearchQuery("")}
               isAdmin={isAdmin}
             />
           )}

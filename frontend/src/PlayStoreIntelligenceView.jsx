@@ -5,6 +5,7 @@ import { API_BASE } from "./apiConfig";
 import AtlasSelect from "./AtlasSelect";
 import { KeywordPanel } from "./KeywordPanel.jsx";
 import UniversalGameDetailDrawer from "./UniversalGameDetailDrawer.jsx";
+import QuickGameLookupModal from "./QuickGameLookupModal.jsx";
 import {
   getCachedCatalogue,
   getMemoryCatalogue,
@@ -134,6 +135,7 @@ function getPublisherSyncState(pub) {
 function PlayStoreIntelligenceView({
   onOpenCountryScan,
   initialSearchQuery = "",
+  onConsumeInitialSearch,
   isAdmin = false
 }) {
   const fetcher = useCallback((url, options = {}) => {
@@ -191,8 +193,9 @@ function PlayStoreIntelligenceView({
   useEffect(() => {
     if (initialSearchQuery) {
       setSearchQuery(initialSearchQuery);
+      if (onConsumeInitialSearch) onConsumeInitialSearch();
     }
-  }, [initialSearchQuery]);
+  }, [initialSearchQuery, onConsumeInitialSearch]);
 
   // Launch Duration / Date Filter state (separating Play Store Launch Date vs. First Discovered in Atlas)
   const [dateBasis, setDateBasis] = useState(() => initialUi.dateBasis || "release_date"); // "release_date" | "first_seen_at"
@@ -208,6 +211,7 @@ function PlayStoreIntelligenceView({
   const [showScannerModal, setShowScannerModal] = useState(false);
   const [showSheetModal, setShowSheetModal] = useState(false);
   const [showCountryBatchModal, setShowCountryBatchModal] = useState(false);
+  const [showQuickLookupModal, setShowQuickLookupModal] = useState(false);
   const [listModal, setListModal] = useState(null); // { mode: 'create' | 'edit', listId: 'new' | number, name, description, publisherIds: number[] }
   const [groupModal, setGroupModal] = useState(null); // { mode: 'create' | 'edit', groupId: 'new' | number, name, description, competitorIds: number[] }
   const [editingPublisher, setEditingPublisher] = useState(null); // { id, publisher_name, display_name, list_ids: number[] }
@@ -874,8 +878,38 @@ function PlayStoreIntelligenceView({
   }, [overview.competitorGroups, selectedListId]);
 
   // Publishers visible under the active Competitor List or Competitor Group filter
+  const suspendedPublishers = useMemo(
+    () => (overview.publishers || []).filter((p) => Boolean(p.is_suspended_account)),
+    [overview.publishers]
+  );
+
+  const handleTogglePublisherSuspension = useCallback(
+    async (pubId, action = "unsuspend") => {
+      try {
+        const res = await fetch(`${API_BASE}/api/play/publishers/${pubId}/suspension`, {
+          method: "PATCH",
+          headers: buildHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ action })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Failed to update account suspension status.");
+        AtlasFeedback.toast(
+          action === "unsuspend"
+            ? "Account marked as unsuspended and restored to active catalog."
+            : "Account moved to Suspended Accounts.",
+          { tone: "success" }
+        );
+        await fetchOverview({ fresh: true });
+      } catch (err) {
+        AtlasFeedback.toast(err.message || "Failed to update suspension status.", { tone: "error" });
+      }
+    },
+    [buildHeaders, fetchOverview]
+  );
+
   const visiblePublishers = useMemo(() => {
     return (overview.publishers || []).filter((p) => {
+      if (Boolean(p.is_suspended_account)) return false;
       if (selectedListId === "all") return true;
       if (activeGroupObj) {
         const pubId = Number(p.id);
@@ -1117,6 +1151,19 @@ function PlayStoreIntelligenceView({
         if (sortBy === "release") return String(b.release_date || "").localeCompare(String(a.release_date || ""));
         if (sortBy === "first_seen") return String(b.first_seen_at || "").localeCompare(String(a.first_seen_at || ""));
         if (sortBy === "reviews") return (Number(b.review_count) || 0) - (Number(a.review_count) || 0);
+        if (sortBy === "original_release" || sortBy === "original_release_asc") {
+          const aTime = a.original_release_date ? new Date(a.original_release_date).getTime() : 0;
+          const bTime = b.original_release_date ? new Date(b.original_release_date).getTime() : 0;
+          if (!aTime && !bTime) return 0;
+          if (!aTime) return 1;
+          if (!bTime) return -1;
+          return sortBy === "original_release_asc" ? aTime - bTime : bTime - aTime;
+        }
+        if (sortBy === "last_updated") {
+          const aTime = a.last_updated_date ? new Date(a.last_updated_date).getTime() : 0;
+          const bTime = b.last_updated_date ? new Date(b.last_updated_date).getTime() : 0;
+          return bTime - aTime;
+        }
         if (sortBy === "rating") return (Number(b.rating) || 0) - (Number(a.rating) || 0);
         return (
           (Number(b.real_installs ?? b.min_installs) || 0) -
@@ -1241,7 +1288,10 @@ function PlayStoreIntelligenceView({
   const sortSelectOptions = useMemo(
     () => [
       { value: "installs", label: "Sort: Highest Installs", icon: "download" },
-      { value: "release", label: "Sort: Newest Play Launch Date", icon: "calendar_today" },
+      { value: "original_release", label: "Sort: Original Release Date (Newest)", icon: "calendar_today" },
+      { value: "original_release_asc", label: "Sort: Original Release Date (Oldest)", icon: "history" },
+      { value: "last_updated", label: "Sort: Recently Updated", icon: "update" },
+      { value: "release", label: "Sort: Newest Play Launch Date", icon: "event" },
       { value: "first_seen", label: "Sort: Newly Discovered in Atlas", icon: "visibility" },
       { value: "reviews", label: "Sort: Most Reviews", icon: "rate_review" },
       { value: "rating", label: "Sort: Highest Rating", icon: "star" }
@@ -2325,6 +2375,18 @@ function PlayStoreIntelligenceView({
           <AtlasIcon name="apps" size={15} />
           Apps ({appCounts.apps.toLocaleString()})
         </button>
+        <button
+          type="button"
+          onClick={() => setAppTypeFilter("suspended_accounts")}
+          className={`h-9 px-3.5 text-[13px] font-medium rounded-lg transition-colors relative flex items-center gap-1.5 tabular-nums ${
+            appTypeFilter === "suspended_accounts"
+              ? "text-text-main font-semibold after:absolute after:bottom-[-5px] after:left-0 after:right-0 after:h-[2px] after:rounded-full after:bg-btn-primary"
+              : "text-text-muted hover:text-text-main"
+          }`}
+        >
+          <AtlasIcon name="block" size={15} className="text-sem-danger" />
+          Suspended Accounts ({suspendedPublishers.length.toLocaleString()})
+        </button>
       </div>
 
       {/* HEADER */}
@@ -2422,6 +2484,16 @@ function PlayStoreIntelligenceView({
                 </button>
               </>
             )}
+
+            <button
+              type="button"
+              onClick={() => setShowQuickLookupModal(true)}
+              title="Look up any Google Play game by package name"
+              className="h-9 inline-flex items-center gap-1.5 px-3 rounded-lg bg-surface-solid border border-border-subtle text-text-main text-xs font-medium hover:border-border-strong hover:bg-input-bg transition"
+            >
+              <AtlasIcon name="search" size={15} className="text-link" />
+              Lookup Game
+            </button>
 
             <button
               type="button"
@@ -3380,7 +3452,85 @@ function PlayStoreIntelligenceView({
         </div>
       )}
 
+      {/* SUSPENDED ACCOUNTS TAB VIEW */}
+      {appTypeFilter === "suspended_accounts" ? (
+        <div className="bg-surface-solid border border-border-subtle rounded-xl p-5 flex flex-col gap-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-[15px] font-semibold text-text-main flex items-center gap-2">
+                <AtlasIcon name="block" size={17} className="text-sem-danger" />
+                <span>Suspended Accounts ({suspendedPublishers.length})</span>
+              </h2>
+              <p className="text-xs text-text-muted mt-0.5">
+                Accounts automatically moved here when all of their tracked games are unpublished/suspended on Google Play.
+                If an account is actually still live, click <strong>Mark as Unsuspended</strong> to restore it.
+              </p>
+            </div>
+          </div>
+
+          {suspendedPublishers.length === 0 ? (
+            <div className="py-12 text-center text-sm text-text-muted border border-dashed border-border-subtle rounded-xl">
+              No suspended publisher accounts detected.
+            </div>
+          ) : (
+            <div className="divide-y divide-border-subtle border border-border-subtle rounded-xl overflow-hidden">
+              {suspendedPublishers.map((pub) => {
+                const pubGames = gamesByPublisher.get(pub.publisher_name) || [];
+                const compNames = Array.isArray(pub.competitor_names) ? pub.competitor_names : [];
+                return (
+                  <div
+                    key={pub.id}
+                    className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-surface-solid hover:bg-input-bg/40 transition-colors"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-semibold text-text-main truncate">
+                          {getDisplayName(pub.publisher_name)}
+                        </span>
+                        {compNames[0] && <Badge tone="accent">{compNames[0]}</Badge>}
+                        <Badge tone="danger">Suspended ({pubGames.length} unpublished)</Badge>
+                      </div>
+                      <div className="text-xs text-text-muted mt-1 flex flex-wrap items-center gap-3">
+                        {pub.account_suspended_at && (
+                          <span>Detected: {String(pub.account_suspended_at).slice(0, 10)}</span>
+                        )}
+                        {pub.last_scan_detail && (
+                          <span className="truncate max-w-md">{pub.last_scan_detail}</span>
+                        )}
+                      </div>
+                    </div>
+
+                    {isAdmin && (
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleStartScan({ mode: "single", publisher: pub })}
+                          disabled={scanStatus.running}
+                          className="h-8 px-3 rounded-lg bg-input-bg border border-border-subtle text-text-main text-xs font-medium hover:border-border-strong transition disabled:opacity-40 inline-flex items-center gap-1.5"
+                        >
+                          <AtlasIcon name="refresh" size={13} />
+                          Rescan
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleTogglePublisherSuspension(pub.id, "unsuspend")}
+                          className="h-8 px-3 rounded-lg bg-btn-primary hover:bg-btn-primary-hover text-btn-primary-fg text-xs font-semibold transition inline-flex items-center gap-1.5"
+                        >
+                          <AtlasIcon name="restore" size={13} />
+                          Mark as Unsuspended
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      ) : null}
+
       {/* GAME DIRECTORY TABLE */}
+      {appTypeFilter !== "suspended_accounts" && (
       <div
         ref={catalogSectionRef}
         className="bg-surface-solid border border-border-subtle rounded-xl p-5 flex flex-col gap-4"
@@ -3452,14 +3602,25 @@ function PlayStoreIntelligenceView({
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search title, package, publisher..."
-                className="h-9 pl-8 pr-3 rounded-lg bg-input-bg border border-border-subtle text-xs font-medium text-text-main placeholder:text-text-muted focus:border-accent outline-none transition w-52 sm:w-64"
+                className="h-9 pl-8 pr-7 rounded-lg bg-input-bg border border-border-subtle text-xs font-medium text-text-main placeholder:text-text-muted focus:border-accent outline-none transition w-52 sm:w-64"
               />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery("")}
+                  title="Clear search"
+                  aria-label="Clear search"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-text-muted hover:text-text-main transition"
+                >
+                  <AtlasIcon name="close" size={14} />
+                </button>
+              )}
             </div>
           </div>
         </div>
 
         {loading ? (
-          <TableSkeleton rows={8} cols={isAdmin ? 9 : 8} />
+          <TableSkeleton rows={8} cols={isAdmin ? 10 : 9} />
         ) : (
           <>
             <div className="overflow-x-auto border border-border-subtle rounded-xl max-h-[540px] overflow-y-auto">
@@ -3498,13 +3659,28 @@ function PlayStoreIntelligenceView({
                     <th className="py-3 px-3 text-right font-semibold">
                       <button
                         type="button"
-                        onClick={() => setSortBy("release")}
+                        onClick={() => setSortBy(sortBy === "original_release" ? "original_release_asc" : "original_release")}
+                        title="Sort by Original Google Play Release Date"
                         className={`inline-flex items-center justify-end gap-1 uppercase hover:text-text-main transition-colors ${
-                          sortBy === "release" ? "text-link font-semibold" : ""
+                          sortBy === "original_release" || sortBy === "original_release_asc" ? "text-link font-semibold" : ""
                         }`}
                       >
-                        <span>Launch Date</span>
-                        {sortBy === "release" && <AtlasIcon name="arrow_downward" size={12} />}
+                        <span>Original Release</span>
+                        {sortBy === "original_release" && <AtlasIcon name="arrow_downward" size={12} />}
+                        {sortBy === "original_release_asc" && <AtlasIcon name="arrow_upward" size={12} />}
+                      </button>
+                    </th>
+                    <th className="py-3 px-3 text-right font-semibold">
+                      <button
+                        type="button"
+                        onClick={() => setSortBy("last_updated")}
+                        title="Sort by Last Updated Date on Google Play"
+                        className={`inline-flex items-center justify-end gap-1 uppercase hover:text-text-main transition-colors ${
+                          sortBy === "last_updated" ? "text-link font-semibold" : ""
+                        }`}
+                      >
+                        <span>Last Updated</span>
+                        {sortBy === "last_updated" && <AtlasIcon name="arrow_downward" size={12} />}
                       </button>
                     </th>
                     {isAdmin && <th className="py-3 px-3 text-right font-semibold">Actions</th>}
@@ -3539,22 +3715,18 @@ function PlayStoreIntelligenceView({
                                     Pre-Reg
                                   </Badge>
                                 )}
-                                {g.pricing === "paid" && (
+                                {g.pricing === "paid" && (g.is_manual_price || Number(g.price) > 0) && (
                                   <Badge
                                     tone="warning"
                                     className="font-mono tabular-nums"
                                     title={
                                       g.is_manual_price
                                         ? `Paid (Manual override by ${g.manual_price_by || "admin"})`
-                                        : Number(g.price || 0) > 0
-                                        ? `Paid app · $${Number(g.price).toFixed(2)}`
-                                        : `Paid app · ${g.price_text || "On Offer ($0.00)"}`
+                                        : `Paid app · $${Number(g.price).toFixed(2)}`
                                     }
                                   >
                                     {g.price != null && Number(g.price) > 0
                                       ? `$${Number(g.price).toFixed(2)}`
-                                      : g.price_text && g.price_text.includes("Offer")
-                                      ? "Offer"
                                       : "Paid"}
                                     {g.is_manual_price ? " · Manual" : ""}
                                   </Badge>
@@ -3723,8 +3895,18 @@ function PlayStoreIntelligenceView({
                           )}
                         </td>
 
-                        <td className="py-2.5 px-3 text-right font-mono text-text-muted tabular-nums">
-                          {g.release_date ? String(g.release_date).slice(0, 10) : "Unknown"}
+                        <td
+                          className="py-2.5 px-3 text-right font-mono text-text-muted tabular-nums"
+                          title="Original Google Play release date (unavailable for unreleased / pre-reg titles)"
+                        >
+                          {g.original_release_date ? String(g.original_release_date).slice(0, 10) : "—"}
+                        </td>
+
+                        <td
+                          className="py-2.5 px-3 text-right font-mono text-text-muted tabular-nums"
+                          title="Last updated date on Google Play"
+                        >
+                          {g.last_updated_date ? String(g.last_updated_date).slice(0, 10) : "—"}
                         </td>
 
                         {isAdmin && (
@@ -3777,6 +3959,7 @@ function PlayStoreIntelligenceView({
           </>
         )}
       </div>
+      )}
 
       {/* ===================================================================== */}
       {/* PORTAL MODALS & DRAWERS (Rendered at document.body above header z-50) */}
@@ -5606,6 +5789,13 @@ function PlayStoreIntelligenceView({
           />
         )}
       </AnimatePresence>
+
+      <QuickGameLookupModal
+        isOpen={showQuickLookupModal}
+        onClose={() => setShowQuickLookupModal(false)}
+        lists={overview.lists}
+        onSaved={() => fetchOverview({ fresh: true })}
+      />
     </div>
   );
 }
