@@ -1,4 +1,5 @@
 const { resolveEffectivePricing } = require('./PriceClassification');
+const { detectPackageTitleMismatch } = require('./ReskinDetector');
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
 const RAW_SNAPSHOT_TTL_MS = 5 * 60 * 1000;
@@ -107,7 +108,9 @@ const BOILERPLATE_SINGLE_WORDS = new Set([
   'identifier', 'recovery', 'manager', 'studio', 'hero', 'king', 'legend',
   'master', 'hide', 'seek', 'tap', 'loop', 'art', 'cloud', 'series', 'shorts',
   'virtual', 'family', 'party', 'club', 'quest', 'land', 'town', 'village',
-  'solve', 'solving'
+  'solve', 'solving', 'check', 'body', 'ring', 'rotate', 'logic', 'dig',
+  'giant', 'scary', 'snow', 'aura', 'rich', 'tag', 'multiplayer', 'chase',
+  'horror', 'crazy', 'super'
 ]);
 
 // Allow distinctive viral framing stems like "i am <X>" or "be a <X>"
@@ -200,6 +203,27 @@ function resolveGameClassification(game = {}) {
     APP_CATEGORIES.has(rawCategory.toLowerCase()) ||
     meaningfulTags.some((t) => APP_CATEGORIES.has(t.toLowerCase()));
 
+  const reskins = scopedGames
+    .map((g) => {
+      const eff = getEffectiveDate(g, dateBasis);
+      const check = detectPackageTitleMismatch(g.package_name, g.title);
+      return { g, eff, check };
+    })
+    .filter(({ g, eff, check }) => {
+      if (g.is_suspended || !check.isLikelyReskin) return false;
+      if (!eff) return false;
+      return eff >= windowStart && eff <= todayKey;
+    })
+    .sort((a, b) => b.eff.localeCompare(a.eff) || Number(b.g.real_installs || 0) - Number(a.g.real_installs || 0))
+    .slice(0, 150)
+    .map(({ g, eff, check }) => ({
+      ...toCompactGameSummary(g, historyByPkg, windowDays),
+      effectiveDate: eff,
+      is_likely_reskin: true,
+      reskin_reason: check.reason,
+      package_tokens: check.packageTokens
+    }));
+
   return {
     primaryGenre,
     subGenres,
@@ -230,6 +254,15 @@ function deduplicateGames(rows = []) {
         ? 'SUSPENDED'
         : (row.release_status || 'LIVE');
       const releaseDate = parseDateKey(row.release_date) || parseDateKey(row.released);
+      const originalReleaseDate =
+        parseDateKey(row.original_release_date) ||
+        (relStatus !== 'PRE_REGISTERED' ? releaseDate : null);
+      const updMs = Number(row.updated);
+      const lastUpdatedDate =
+        parseDateKey(row.last_updated_date) ||
+        (Number.isFinite(updMs) && updMs > 1000000000000
+          ? new Date(updMs).toISOString().slice(0, 10)
+          : null);
       const firstSeenDate = parseDateKey(row.first_seen_at);
 
       entry = {
@@ -253,6 +286,8 @@ function deduplicateGames(rows = []) {
         installs_avg_daily_7d: Number(row.installs_avg_daily_7d) || 0,
         installs_total_7d: Number(row.installs_total_7d) || 0,
         release_date: releaseDate,
+        original_release_date: originalReleaseDate,
+        last_updated_date: lastUpdatedDate,
         first_seen_date: firstSeenDate,
         first_seen_at: row.first_seen_at || firstSeenDate,
         first_campaign_date: parseDateKey(row.first_campaign_seen_at),
@@ -330,10 +365,10 @@ function deduplicateGames(rows = []) {
   return [...byPkg.values()];
 }
 
-function getEffectiveDate(game, dateBasis = 'release_date') {
-  return dateBasis === 'first_seen_at'
-    ? (game.first_seen_date || null)
-    : (game.release_date || null);
+function getEffectiveDate(game, dateBasis = 'last_updated_date') {
+  if (dateBasis === 'first_seen_at') return game.first_seen_date || null;
+  if (dateBasis === 'release_date') return game.original_release_date || game.release_date || null;
+  return game.last_updated_date || game.release_date || null;
 }
 
 function median(values) {
@@ -462,6 +497,27 @@ function toCompactGameSummary(g, historyByPkg = new Map(), windowDays = 30) {
     ? Math.round(hist.curDailyRate)
     : Math.max(0, Number(g.installs_delta_1d || g.installs_avg_daily_7d || 0));
 
+  const reskins = scopedGames
+    .map((g) => {
+      const eff = getEffectiveDate(g, dateBasis);
+      const check = detectPackageTitleMismatch(g.package_name, g.title);
+      return { g, eff, check };
+    })
+    .filter(({ g, eff, check }) => {
+      if (g.is_suspended || !check.isLikelyReskin) return false;
+      if (!eff) return false;
+      return eff >= windowStart && eff <= todayKey;
+    })
+    .sort((a, b) => b.eff.localeCompare(a.eff) || Number(b.g.real_installs || 0) - Number(a.g.real_installs || 0))
+    .slice(0, 150)
+    .map(({ g, eff, check }) => ({
+      ...toCompactGameSummary(g, historyByPkg, windowDays),
+      effectiveDate: eff,
+      is_likely_reskin: true,
+      reskin_reason: check.reason,
+      package_tokens: check.packageTokens
+    }));
+
   return {
     id: g.id,
     package_name: g.package_name,
@@ -473,6 +529,8 @@ function toCompactGameSummary(g, historyByPkg = new Map(), windowDays = 30) {
     competitor_name: g.competitor_name || g.competitor_names?.[0] || null,
     competitor_names: g.competitor_names || [],
     release_date: g.release_date,
+    original_release_date: g.original_release_date || null,
+    last_updated_date: g.last_updated_date || null,
     first_seen_at: g.first_seen_at,
     real_installs: g.real_installs != null ? Number(g.real_installs) : Number(g.min_installs || 0),
     installs_delta_1d: dailyVelocity,
@@ -667,52 +725,73 @@ function detectTitleTrends({
       combinedDailyDelta,
       competitorBreakdown,
       matchingGames: matchingGames.slice(0, 12),
-      baselineExamples
+      baselineExamples,
+      _pkgSet: new Set(b.pkgSet)
     });
   }
 
-  // Collapse sub-terms (e.g. "gugu", "gaga") under longer phrases ("gugu gaga")
-  // when >= 75% of recent matched packages overlap and longer phrase has >= competitor spread.
-  const byLengthDesc = [...scored].sort(
-    (a, b) => b.wordCount - a.wordCount || b.distinctCompetitors - a.distinctCompetitors || b.burstScore - a.burstScore
-  );
+  // Bidirectional Trend Family Clustering:
+  // Sort by competitor breadth + burst score (preferring crisp 2-word core phrases on ties),
+  // then fold overlapping variants (e.g. "Bhai", "Sheru Bhai Life", "Sheru Bhai Game") into `relatedPhrases`.
+  const candidates = [...scored].sort((a, b) => {
+    if (b.distinctCompetitors !== a.distinctCompetitors) {
+      return b.distinctCompetitors - a.distinctCompetitors;
+    }
+    if (Math.abs(b.burstScore - a.burstScore) > 5) {
+      return b.burstScore - a.burstScore;
+    }
+    const aCore = a.wordCount === 2 ? 1 : 0;
+    const bCore = b.wordCount === 2 ? 1 : 0;
+    if (bCore !== aCore) return bCore - aCore;
+    return b.matchingGamesCount - a.matchingGamesCount;
+  });
 
   const kept = [];
-  const keptPkgSets = [];
+  for (const item of candidates) {
+    const itemTokens = item.phrase.split(' ').filter((t) => !isAnyBoilerplateToken(t));
+    let parentMatch = null;
 
-  for (const item of byLengthDesc) {
-    const pkgs = new Set(item.matchingGames.map((g) => g.package_name));
-    let subsumed = false;
-
-    for (let i = 0; i < kept.length; i += 1) {
-      const parent = kept[i];
-      if (parent.wordCount <= item.wordCount) continue;
-      if (!parent.phrase.includes(item.phrase)) continue;
-
-      const parentPkgs = keptPkgSets[i];
+    for (const parent of kept) {
       let overlap = 0;
-      for (const p of pkgs) {
-        if (parentPkgs.has(p)) overlap += 1;
+      for (const p of item._pkgSet) {
+        if (parent._pkgSet.has(p)) overlap += 1;
       }
-      const overlapRatio = pkgs.size > 0 ? overlap / pkgs.size : 0;
-      const threshold = parent.wordCount >= 2 && item.wordCount === 1 ? 0.66 : 0.75;
-      if (overlapRatio >= threshold && parent.distinctCompetitors >= item.distinctCompetitors) {
-        subsumed = true;
+      const minSize = Math.min(item._pkgSet.size, parent._pkgSet.size);
+      const itemCoverage = item._pkgSet.size > 0 ? overlap / item._pkgSet.size : 0;
+      const symmetricOverlap = minSize > 0 ? overlap / minSize : 0;
+      const sharesDistinctive = itemTokens.some((t) => parent._distinctiveTokens.has(t));
+      const phraseContains = parent.phrase.includes(item.phrase) || item.phrase.includes(parent.phrase);
+
+      if (
+        itemCoverage >= 0.6 ||
+        ((phraseContains || sharesDistinctive) && (itemCoverage >= 0.45 || symmetricOverlap >= 0.5))
+      ) {
+        parentMatch = parent;
         break;
       }
     }
 
-    if (!subsumed) {
+    if (parentMatch) {
+      if (!parentMatch.relatedPhrases.includes(item.displayPhrase) && parentMatch.relatedPhrases.length < 8) {
+        parentMatch.relatedPhrases.push(item.displayPhrase);
+      }
+    } else {
+      item.relatedPhrases = [];
+      item._distinctiveTokens = new Set(itemTokens);
       kept.push(item);
-      keptPkgSets.push(pkgs);
     }
+  }
+
+  for (const item of kept) {
+    delete item._pkgSet;
+    delete item._distinctiveTokens;
   }
 
   const multiCompetitor = kept.filter((t) => t.distinctCompetitors >= 2);
   const singleCompetitor = kept
     .filter((t) => t.distinctCompetitors < 2 && t.distinctiveCount > 0)
     .sort((a, b) => b.matchingGamesCount - a.matchingGamesCount || b.combinedDailyDelta - a.combinedDailyDelta)
-    .slice(0, 15);
+    .slice(0, 40);
 
   const emerging = [...multiCompetitor]
     .sort((a, b) => {
@@ -724,7 +803,7 @@ function detectTitleTrends({
         b.matchingGamesCount - a.matchingGamesCount
       );
     })
-    .slice(0, 25);
+    .slice(0, 100);
 
   const repeated = [...multiCompetitor]
     .sort(
@@ -733,7 +812,28 @@ function detectTitleTrends({
         b.matchingGamesCount - a.matchingGamesCount ||
         b.combinedDailyDelta - a.combinedDailyDelta
     )
-    .slice(0, 25);
+    .slice(0, 100);
+
+  const reskins = scopedGames
+    .map((g) => {
+      const eff = getEffectiveDate(g, dateBasis);
+      const check = detectPackageTitleMismatch(g.package_name, g.title);
+      return { g, eff, check };
+    })
+    .filter(({ g, eff, check }) => {
+      if (g.is_suspended || !check.isLikelyReskin) return false;
+      if (!eff) return false;
+      return eff >= windowStart && eff <= todayKey;
+    })
+    .sort((a, b) => b.eff.localeCompare(a.eff) || Number(b.g.real_installs || 0) - Number(a.g.real_installs || 0))
+    .slice(0, 150)
+    .map(({ g, eff, check }) => ({
+      ...toCompactGameSummary(g, historyByPkg, windowDays),
+      effectiveDate: eff,
+      is_likely_reskin: true,
+      reskin_reason: check.reason,
+      package_tokens: check.packageTokens
+    }));
 
   return {
     recentTitlesAnalyzed: recentGames.length,
@@ -804,6 +904,27 @@ function computeHistoricalCoverage(covRow, windowDays, verifiedBothCount = 0) {
     comparisonStatus = 'partial';
     comparisonNote = `Partial baseline: ${verifiedBothCount} titles have multi-day scans in both windows (${prevDaysCovered}/${windowDays} prior scrape days since ${minDate}).`;
   }
+
+  const reskins = scopedGames
+    .map((g) => {
+      const eff = getEffectiveDate(g, dateBasis);
+      const check = detectPackageTitleMismatch(g.package_name, g.title);
+      return { g, eff, check };
+    })
+    .filter(({ g, eff, check }) => {
+      if (g.is_suspended || !check.isLikelyReskin) return false;
+      if (!eff) return false;
+      return eff >= windowStart && eff <= todayKey;
+    })
+    .sort((a, b) => b.eff.localeCompare(a.eff) || Number(b.g.real_installs || 0) - Number(a.g.real_installs || 0))
+    .slice(0, 150)
+    .map(({ g, eff, check }) => ({
+      ...toCompactGameSummary(g, historyByPkg, windowDays),
+      effectiveDate: eff,
+      is_likely_reskin: true,
+      reskin_reason: check.reason,
+      package_tokens: check.packageTokens
+    }));
 
   return {
     totalSnapshotDays: totalDays,
@@ -1043,6 +1164,27 @@ function analyzeGenreGrowth({
     todayKey,
     mode: 'subgenre'
   });
+  const reskins = scopedGames
+    .map((g) => {
+      const eff = getEffectiveDate(g, dateBasis);
+      const check = detectPackageTitleMismatch(g.package_name, g.title);
+      return { g, eff, check };
+    })
+    .filter(({ g, eff, check }) => {
+      if (g.is_suspended || !check.isLikelyReskin) return false;
+      if (!eff) return false;
+      return eff >= windowStart && eff <= todayKey;
+    })
+    .sort((a, b) => b.eff.localeCompare(a.eff) || Number(b.g.real_installs || 0) - Number(a.g.real_installs || 0))
+    .slice(0, 150)
+    .map(({ g, eff, check }) => ({
+      ...toCompactGameSummary(g, historyByPkg, windowDays),
+      effectiveDate: eff,
+      is_likely_reskin: true,
+      reskin_reason: check.reason,
+      package_tokens: check.packageTokens
+    }));
+
   return { primary, subgenres: subgenres.slice(0, 25) };
 }
 
@@ -1275,6 +1417,27 @@ function analyzeCompetitorActivity({
     return (prio[b.type] || 0) - (prio[a.type] || 0) || b.count - a.count;
   });
 
+  const reskins = scopedGames
+    .map((g) => {
+      const eff = getEffectiveDate(g, dateBasis);
+      const check = detectPackageTitleMismatch(g.package_name, g.title);
+      return { g, eff, check };
+    })
+    .filter(({ g, eff, check }) => {
+      if (g.is_suspended || !check.isLikelyReskin) return false;
+      if (!eff) return false;
+      return eff >= windowStart && eff <= todayKey;
+    })
+    .sort((a, b) => b.eff.localeCompare(a.eff) || Number(b.g.real_installs || 0) - Number(a.g.real_installs || 0))
+    .slice(0, 150)
+    .map(({ g, eff, check }) => ({
+      ...toCompactGameSummary(g, historyByPkg, windowDays),
+      effectiveDate: eff,
+      is_likely_reskin: true,
+      reskin_reason: check.reason,
+      package_tokens: check.packageTokens
+    }));
+
   return {
     activeCompetitorsCount: activeCompetitors.length,
     activeCompetitors,
@@ -1451,7 +1614,12 @@ function analyzeDataset({
   const windowKey = VALID_WINDOWS.has(options.window) ? options.window : '30d';
   const windowDays = VALID_WINDOWS.get(windowKey);
   const appType = ['all', 'game', 'app'].includes(options.appType) ? options.appType : 'all';
-  const dateBasis = options.dateBasis === 'first_seen_at' ? 'first_seen_at' : 'release_date';
+  const dateBasis =
+    options.dateBasis === 'first_seen_at'
+      ? 'first_seen_at'
+      : options.dateBasis === 'release_date'
+      ? 'release_date'
+      : 'last_updated_date';
   const competitorFilter = String(options.competitorId || 'all').trim();
   const now = options.now instanceof Date ? options.now : new Date();
   const todayKey = parseDateKey(now);
@@ -1572,6 +1740,27 @@ function analyzeDataset({
     .slice(0, 400)
     .map((item) => toCompactGameSummary(item.g, historyByPkg, windowDays));
 
+  const reskins = scopedGames
+    .map((g) => {
+      const eff = getEffectiveDate(g, dateBasis);
+      const check = detectPackageTitleMismatch(g.package_name, g.title);
+      return { g, eff, check };
+    })
+    .filter(({ g, eff, check }) => {
+      if (g.is_suspended || !check.isLikelyReskin) return false;
+      if (!eff) return false;
+      return eff >= windowStart && eff <= todayKey;
+    })
+    .sort((a, b) => b.eff.localeCompare(a.eff) || Number(b.g.real_installs || 0) - Number(a.g.real_installs || 0))
+    .slice(0, 150)
+    .map(({ g, eff, check }) => ({
+      ...toCompactGameSummary(g, historyByPkg, windowDays),
+      effectiveDate: eff,
+      is_likely_reskin: true,
+      reskin_reason: check.reason,
+      package_tokens: check.packageTokens
+    }));
+
   return {
     meta: {
       window: windowKey,
@@ -1603,6 +1792,7 @@ function analyzeDataset({
     genreGrowth,
     competitorActivity,
     newcomers,
+    reskins,
     recentTitles,
     filterOptions
   };
@@ -1642,6 +1832,9 @@ async function fetchRawBaseSnapshot(pool, forceFresh = false) {
             g.installs_total_7d,
             g.released,
             g.release_date::text AS release_date,
+            g.original_release_date::text AS original_release_date,
+            g.last_updated_date::text AS last_updated_date,
+            g.updated,
             g.first_seen_at,
             g.first_campaign_seen_at,
             g.developer_id,
@@ -1823,7 +2016,12 @@ async function fetchSummaryFromDb(pool, options = {}) {
 async function computeMarketSummary(pool, options = {}) {
   const windowKey = VALID_WINDOWS.has(options.window) ? options.window : '30d';
   const appType = ['all', 'game', 'app'].includes(options.appType) ? options.appType : 'all';
-  const dateBasis = options.dateBasis === 'first_seen_at' ? 'first_seen_at' : 'release_date';
+  const dateBasis =
+    options.dateBasis === 'first_seen_at'
+      ? 'first_seen_at'
+      : options.dateBasis === 'release_date'
+      ? 'release_date'
+      : 'last_updated_date';
   const competitorId = String(options.competitorId || 'all').trim();
   const forceFresh = options.fresh === true;
 

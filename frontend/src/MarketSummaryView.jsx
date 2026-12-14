@@ -55,6 +55,7 @@ const SEGMENT_OPTIONS = [
 ];
 
 const DATE_BASIS_OPTIONS = [
+  { value: "last_updated_date", label: "Updated Date" },
   { value: "release_date", label: "Launch Date" },
   { value: "first_seen_at", label: "Discovered in Atlas" }
 ];
@@ -64,7 +65,8 @@ const SUMMARY_TABS = [
   { id: "trends", label: "Title Trends" },
   { id: "genres", label: "Genre Growth" },
   { id: "competitors", label: "Competitors" },
-  { id: "newcomers", label: "Newcomers" }
+  { id: "newcomers", label: "Newcomers" },
+  { id: "reskins", label: "Reskins" }
 ];
 
 const GENRE_SIGNAL_OPTIONS = [
@@ -258,7 +260,7 @@ export default function MarketSummaryView({
     const ui = getViewUiState(SUMMARY_UI_STATE_KEY, {
       windowRange: "30d",
       appType: "all",
-      dateBasis: "release_date",
+      dateBasisV2: "last_updated_date",
       competitorId: "all",
       activeSubTab: "overview",
       trendMode: "emerging",
@@ -269,7 +271,7 @@ export default function MarketSummaryView({
     const initialKey = makeSummaryCacheKey(
       ui.windowRange,
       ui.appType,
-      ui.dateBasis,
+      ui.dateBasisV2 || "last_updated_date",
       ui.competitorId
     );
     const mem = getMemoryCatalogue(initialKey);
@@ -278,7 +280,7 @@ export default function MarketSummaryView({
 
   const [windowRange, setWindowRange] = useState(() => initialSnap.ui.windowRange);
   const [appType, setAppType] = useState(() => initialSnap.ui.appType);
-  const [dateBasis, setDateBasis] = useState(() => initialSnap.ui.dateBasis);
+  const [dateBasis, setDateBasis] = useState(() => initialSnap.ui.dateBasisV2 || "last_updated_date");
   const [competitorId, setCompetitorId] = useState(() => initialSnap.ui.competitorId);
 
   const [data, setData] = useState(() => initialSnap.mem?.data || null);
@@ -730,7 +732,7 @@ export default function MarketSummaryView({
   }, []);
 
   const secondaryFilterCount =
-    (dateBasis !== "release_date" ? 1 : 0) + (competitorId !== "all" ? 1 : 0);
+    (dateBasis !== "last_updated_date" ? 1 : 0) + (competitorId !== "all" ? 1 : 0);
   const anyNonDefaultFilter =
     secondaryFilterCount > 0 || windowRange !== "30d" || appType !== "all";
 
@@ -747,7 +749,8 @@ export default function MarketSummaryView({
     trends: filteredTrends.length,
     genres: filteredGenres.length,
     competitors: data?.competitorActivity?.activeCompetitorsCount ?? 0,
-    newcomers: data?.newcomers?.length ?? 0
+    newcomers: data?.newcomers?.length ?? 0,
+    reskins: data?.reskins?.length ?? 0
   };
 
   const updatedLabel = formatUpdatedLabel(lastUpdatedAt);
@@ -2086,6 +2089,90 @@ export default function MarketSummaryView({
                             </tr>
                           );
                         })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* SUB-TAB 5: RESKINS & REBRANDS */}
+          {activeSubTab === "reskins" && (
+            <div className="flex flex-col gap-4">
+              <div className="bg-surface-solid border border-border-subtle rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-sm font-semibold text-text-main flex items-center gap-2">
+                    <AtlasIcon name="auto_fix_high" size={16} className="text-sem-warning" />
+                    <span>Reskin &amp; Rebrand Radar ({(data?.reskins || []).length})</span>
+                  </h2>
+                  <p className="text-xs text-text-muted mt-0.5">
+                    Titles active in this window whose package ID tokens do not match their current store title — a strong signal of competitor reskins/rebrands.
+                  </p>
+                </div>
+              </div>
+
+              {(data?.reskins || []).length === 0 ? (
+                <EmptyState
+                  icon="auto_fix_high"
+                  title="No reskins detected in this window"
+                  description="Try expanding the date window (e.g. 30d or 90d) to see more rebranded titles."
+                />
+              ) : (
+                <div className="bg-surface-solid border border-border-subtle rounded-xl overflow-hidden">
+                  <div className="overflow-x-auto custom-scrollbar">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead className="border-b border-border-subtle bg-input-bg/35 text-text-muted uppercase tracking-wider text-[11px]">
+                        <tr>
+                          <th className="py-3 px-4 font-semibold">Game</th>
+                          <th className="py-3 px-3 font-semibold">Competitor</th>
+                          <th className="py-3 px-3 font-semibold">Mismatch Signal</th>
+                          <th className="py-3 px-3 text-right font-semibold">Real Installs</th>
+                          <th className="py-3 px-4 text-right font-semibold">Updated</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border-subtle">
+                        {(data.reskins || []).map((item) => (
+                          <tr
+                            key={item.package_name}
+                            onClick={() => setSelectedGame(item)}
+                            className="hover:bg-input-bg/45 cursor-pointer transition-colors"
+                          >
+                            <td className="py-3 px-4">
+                              <div className="flex items-center gap-2.5 min-w-0 max-w-[300px]">
+                                {item.icon && (
+                                  <img
+                                    src={item.icon}
+                                    alt=""
+                                    loading="lazy"
+                                    className="w-8 h-8 rounded-lg object-cover border border-border-subtle shrink-0"
+                                  />
+                                )}
+                                <div className="min-w-0">
+                                  <div className="font-semibold text-text-main truncate">{item.title}</div>
+                                  <div className="text-[11px] font-mono text-text-muted truncate">{item.package_name}</div>
+                                </div>
+                              </div>
+                            </td>
+                            <td className="py-3 px-3 text-text-muted">
+                              {item.competitor_name ? (
+                                <Badge tone="accent">{item.competitor_name}</Badge>
+                              ) : (
+                                item.publisher_name || "—"
+                              )}
+                            </td>
+                            <td className="py-3 px-3 text-text-muted max-w-[260px] truncate" title={item.reskin_reason}>
+                              <Badge tone="warning">Reskin</Badge>{" "}
+                              <span className="ml-1 text-[11px]">{item.reskin_reason}</span>
+                            </td>
+                            <td className="py-3 px-3 text-right font-mono tabular-nums font-medium text-text-main">
+                              {formatCompact(item.real_installs)}
+                            </td>
+                            <td className="py-3 px-4 text-right font-mono tabular-nums text-text-muted">
+                              {item.last_updated_date || item.effectiveDate || "—"}
+                            </td>
+                          </tr>
+                        ))}
                       </tbody>
                     </table>
                   </div>

@@ -197,8 +197,8 @@ function PlayStoreIntelligenceView({
     }
   }, [initialSearchQuery, onConsumeInitialSearch]);
 
-  // Launch Duration / Date Filter state (separating Play Store Launch Date vs. First Discovered in Atlas)
-  const [dateBasis, setDateBasis] = useState(() => initialUi.dateBasis || "release_date"); // "release_date" | "first_seen_at"
+  // Launch Duration / Date Filter state (defaulting to Last Updated Date so updated/reskinned games appear)
+  const [dateBasis, setDateBasis] = useState(() => initialUi.dateBasisV2 || "last_updated_date"); // "last_updated_date" | "release_date" | "first_seen_at"
   const [durationPreset, setDurationPreset] = useState(() => initialUi.durationPreset || "all"); // "all" | "today" | "7d" | "14d" | "30d" | "90d" | "6m" | "1y" | "custom"
   const [customStartDate, setCustomStartDate] = useState("");
   const [customEndDate, setCustomEndDate] = useState("");
@@ -332,7 +332,7 @@ function PlayStoreIntelligenceView({
       selectedStatus,
       searchQuery,
       sortBy,
-      dateBasis,
+      dateBasisV2: dateBasis,
       durationPreset,
       showAllPublishers
     });
@@ -883,6 +883,34 @@ function PlayStoreIntelligenceView({
     [overview.publishers]
   );
 
+  const [suspendedCompetitorFilter, setSuspendedCompetitorFilter] = useState("all");
+  const [suspendedSearch, setSuspendedSearch] = useState("");
+
+  const suspendedByCompetitor = useMemo(() => {
+    const map = new Map();
+    for (const pub of suspendedPublishers) {
+      const compName = (Array.isArray(pub.competitor_names) && pub.competitor_names[0]) || pub.competitor_name || "Ungrouped";
+      if (!map.has(compName)) {
+        map.set(compName, { name: compName, count: 0 });
+      }
+      map.get(compName).count += 1;
+    }
+    return [...map.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  }, [suspendedPublishers]);
+
+  const filteredSuspendedPublishers = useMemo(() => {
+    const q = suspendedSearch.trim().toLowerCase();
+    return suspendedPublishers.filter((pub) => {
+      const compName = (Array.isArray(pub.competitor_names) && pub.competitor_names[0]) || pub.competitor_name || "Ungrouped";
+      if (suspendedCompetitorFilter !== "all" && compName !== suspendedCompetitorFilter) return false;
+      if (q) {
+        const hay = `${pub.publisher_name || ""} ${pub.display_name || ""} ${compName}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [suspendedPublishers, suspendedCompetitorFilter, suspendedSearch]);
+
   const handleTogglePublisherSuspension = useCallback(
     async (pubId, action = "unsuspend") => {
       try {
@@ -997,7 +1025,12 @@ function PlayStoreIntelligenceView({
   // Helper to evaluate whether a game matches the selected date filter
   const evaluateGameDate = useCallback(
     (g) => {
-      const rawDate = dateBasis === "first_seen_at" ? g.first_seen_at : g.release_date;
+      const rawDate =
+        dateBasis === "first_seen_at"
+          ? g.first_seen_at
+          : dateBasis === "release_date"
+          ? (g.original_release_date || g.release_date)
+          : (g.last_updated_date || g.release_date || g.original_release_date);
       if (!rawDate) {
         return { known: false, inRange: !dateWindow.active || includeUnknownDates };
       }
@@ -1135,6 +1168,7 @@ function PlayStoreIntelligenceView({
         if (selectedStatus === "live" && getAppReleaseStatus(g) !== "LIVE") return false;
         if (selectedStatus === "early_access" && getAppReleaseStatus(g) !== "EARLY_ACCESS") return false;
         if (selectedStatus === "suspended" && getAppReleaseStatus(g) !== "SUSPENDED") return false;
+        if (selectedStatus === "reskins" && !g.reskin_confirmed && !g.is_likely_reskin) return false;
         const dEval = evaluateGameDate(g);
         if (!dEval.inRange) return false;
         if (q) {
@@ -1279,7 +1313,8 @@ function PlayStoreIntelligenceView({
       { value: "live", label: "Live Only", icon: "sensors" },
       { value: "prereg", label: "Pre-Register Only", icon: "app_registration" },
       { value: "early_access", label: "Early Access Only", icon: "schedule" },
-      { value: "suspended", label: "Unpublished / Suspended", icon: "block" }
+      { value: "suspended", label: "Unpublished / Suspended", icon: "block" },
+      { value: "reskins", label: "Reskins / Rebrands Only", icon: "auto_fix_high" }
     ],
     []
   );
@@ -2488,9 +2523,13 @@ function PlayStoreIntelligenceView({
               type="button"
               onClick={() => setShowQuickLookupModal(true)}
               title="Look up any Google Play game by package name"
-              className="h-9 inline-flex items-center gap-1.5 px-3 rounded-lg bg-surface-solid border border-border-subtle text-text-main text-xs font-medium hover:border-border-strong hover:bg-input-bg transition"
+              className={`h-9 inline-flex items-center gap-1.5 px-3 rounded-lg text-xs transition ${
+                !isAdmin
+                  ? "bg-btn-primary hover:bg-btn-primary-hover text-btn-primary-fg font-semibold"
+                  : "bg-surface-solid border border-border-subtle text-text-main font-medium hover:border-border-strong hover:bg-input-bg"
+              }`}
             >
-              <AtlasIcon name="search" size={15} className="text-link" />
+              <AtlasIcon name="search" size={15} className={!isAdmin ? "" : "text-link"} />
               Lookup Game
             </button>
 
@@ -2757,7 +2796,8 @@ function PlayStoreIntelligenceView({
                         onChange={(e) => setDateBasis(e.target.value)}
                         className="h-9 rounded-lg bg-input-bg border border-border-subtle px-3 text-xs font-medium text-text-main focus:outline-none focus:border-accent cursor-pointer"
                       >
-                        <option value="release_date">Play Store Launch Date</option>
+                        <option value="last_updated_date">Last Updated Date (Default)</option>
+                        <option value="release_date">Original Release / Launch Date</option>
                         <option value="first_seen_at">First Discovered in Atlas</option>
                       </select>
                     </div>
@@ -3454,26 +3494,70 @@ function PlayStoreIntelligenceView({
       {/* SUSPENDED ACCOUNTS TAB VIEW */}
       {appTypeFilter === "suspended_accounts" ? (
         <div className="bg-surface-solid border border-border-subtle rounded-xl p-5 flex flex-col gap-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div>
               <h2 className="text-[15px] font-semibold text-text-main flex items-center gap-2">
                 <AtlasIcon name="block" size={17} className="text-sem-danger" />
-                <span>Suspended Accounts ({suspendedPublishers.length})</span>
+                <span>Suspended Accounts ({filteredSuspendedPublishers.length} of {suspendedPublishers.length})</span>
               </h2>
               <p className="text-xs text-text-muted mt-0.5">
                 Accounts automatically moved here when all of their tracked games are unpublished/suspended on Google Play.
-                If an account is actually still live, click <strong>Mark as Unsuspended</strong> to restore it.
               </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <AtlasSelect
+                value={suspendedCompetitorFilter}
+                onChange={(val) => setSuspendedCompetitorFilter(val)}
+                options={[
+                  { value: "all", label: `All Competitors (${suspendedPublishers.length})`, icon: "public" },
+                  ...suspendedByCompetitor.map((c) => ({
+                    value: c.name,
+                    label: `${c.name} (${c.count})`,
+                    icon: "folder"
+                  }))
+                ]}
+                ariaLabel="Filter suspended accounts by competitor"
+                placeholder="All Competitors"
+              />
+              <input
+                type="text"
+                value={suspendedSearch}
+                onChange={(e) => setSuspendedSearch(e.target.value)}
+                placeholder="Search account or competitor..."
+                className="h-9 px-3 rounded-lg bg-input-bg border border-border-subtle text-xs text-text-main placeholder:text-text-muted focus:border-accent outline-none w-52"
+              />
             </div>
           </div>
 
-          {suspendedPublishers.length === 0 ? (
+          {suspendedByCompetitor.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {suspendedByCompetitor.slice(0, 12).map((c) => {
+                const active = suspendedCompetitorFilter === c.name;
+                return (
+                  <button
+                    key={c.name}
+                    type="button"
+                    onClick={() => setSuspendedCompetitorFilter(active ? "all" : c.name)}
+                    className={`px-2.5 py-1 rounded-md text-xs font-medium border transition ${
+                      active
+                        ? "bg-btn-primary text-btn-primary-fg border-btn-primary"
+                        : "bg-input-bg text-text-muted border-border-subtle hover:text-text-main"
+                    }`}
+                  >
+                    {c.name} · <strong className="tabular-nums">{c.count}</strong>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {filteredSuspendedPublishers.length === 0 ? (
             <div className="py-12 text-center text-sm text-text-muted border border-dashed border-border-subtle rounded-xl">
-              No suspended publisher accounts detected.
+              No suspended publisher accounts match the selected filter.
             </div>
           ) : (
             <div className="divide-y divide-border-subtle border border-border-subtle rounded-xl overflow-hidden">
-              {suspendedPublishers.map((pub) => {
+              {filteredSuspendedPublishers.map((pub) => {
                 const pubGames = gamesByPublisher.get(pub.publisher_name) || [];
                 const compNames = Array.isArray(pub.competitor_names) ? pub.competitor_names : [];
                 return (
@@ -3742,6 +3826,19 @@ function PlayStoreIntelligenceView({
                                     title={g.monetization_hint_evidence ? `Likely Paid: "${g.monetization_hint_evidence}"` : "Likely Paid based on developer metadata"}
                                   >
                                     Likely Paid
+                                  </Badge>
+                                )}
+                                {(g.reskin_confirmed || g.is_likely_reskin) && (
+                                  <Badge
+                                    tone="warning"
+                                    className="cursor-help"
+                                    title={
+                                      g.previous_title
+                                        ? `Rebranded from "${g.previous_title}"${g.title_changed_at ? ` (${String(g.title_changed_at).slice(0, 10)})` : ""}`
+                                        : g.reskin_reason || "Package ID does not match current title"
+                                    }
+                                  >
+                                    Reskin
                                   </Badge>
                                 )}
                                 {(g.has_campaign || g.campaign_active) && releaseStatus !== "SUSPENDED" && !g.is_suspended && (

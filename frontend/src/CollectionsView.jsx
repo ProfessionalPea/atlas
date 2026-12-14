@@ -253,7 +253,7 @@ export default function CollectionsView({ isAdmin = false, onOpenCountryScan = n
     const q = detailSearch.trim().toLowerCase();
     const filtered = q
       ? items.filter((item) =>
-          `${item.title || ""} ${item.package_name || ""} ${item.asin || ""} ${item.publisher_name || ""} ${item.category || ""}`
+          `${item.title || ""} ${item.package_name || ""} ${item.asin || ""} ${item.publisher_name || ""} ${item.competitor_name || ""} ${item.category || ""}`
             .toLowerCase()
             .includes(q)
         )
@@ -550,6 +550,407 @@ export default function CollectionsView({ isAdmin = false, onOpenCountryScan = n
     );
   };
 
+  useEffect(() => {
+    if (!collectionModal) return;
+    const onKeyDown = (e) => {
+      if (e.key === "Escape" && !isSavingModal) setCollectionModal(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [collectionModal, isSavingModal]);
+
+  const collectionModalPortal = createPortal(
+    <AnimatePresence>
+      {isAdmin && collectionModal && (
+        <div
+          key="collection-modal-backdrop"
+          className="fixed inset-0 z-[120] bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-4"
+          onClick={() => !isSavingModal && setCollectionModal(null)}
+        >
+          <motion.form
+            key="collection-modal-form"
+            initial={{ opacity: 0, scale: 0.985, y: 8 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.985, y: 8 }}
+            transition={{ duration: 0.16 }}
+            onSubmit={handleSaveCollectionModal}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl max-h-[90vh] overflow-y-auto custom-scrollbar bg-surface-solid border border-border-subtle rounded-xl p-6 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-semibold text-text-main">
+                  {collectionModal.mode === "create" ? "Create a Collection" : "Edit Collection"}
+                </h3>
+                <p className="text-xs text-text-muted mt-0.5">
+                  Build a dynamic rule-based collection or manually curate titles.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCollectionModal(null)}
+                className="p-1 rounded-lg hover:bg-input-bg text-text-muted"
+              >
+                <AtlasIcon name="close" size={18} />
+              </button>
+            </div>
+
+            {collectionModal.mode === "create" && (
+              <div className="grid grid-cols-2 gap-2 p-1 rounded-lg bg-input-bg border border-border-subtle">
+                {[
+                  { id: "smart_rule", label: "Smart Rule (Auto-updating)" },
+                  { id: "manual", label: "Manual (Hand-picked)" }
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() =>
+                      setCollectionModal((prev) => (prev ? { ...prev, kind: opt.id } : null))
+                    }
+                    className={`h-8 rounded-md text-xs font-medium transition-colors ${
+                      collectionModal.kind === opt.id
+                        ? "bg-surface-solid text-text-main shadow-sm border border-border-subtle"
+                        : "text-text-muted hover:text-text-main"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="sm:col-span-2">
+                <label className="text-xs font-medium text-text-muted block mb-1">
+                  Collection Name
+                </label>
+                <input
+                  autoFocus
+                  type="text"
+                  value={collectionModal.name}
+                  onChange={(e) =>
+                    setCollectionModal((prev) =>
+                      prev ? { ...prev, name: e.target.value, error: null } : null
+                    )
+                  }
+                  placeholder="e.g. Fast-Growing Simulation Games"
+                  className="w-full h-9 rounded-lg bg-input-bg border border-border-subtle px-3 text-[13px] text-text-main outline-none focus:border-accent"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-medium text-text-muted block mb-1">Icon</label>
+                <select
+                  value={collectionModal.icon}
+                  onChange={(e) =>
+                    setCollectionModal((prev) => (prev ? { ...prev, icon: e.target.value } : null))
+                  }
+                  className="w-full h-9 rounded-lg bg-input-bg border border-border-subtle px-2.5 text-xs text-text-main outline-none focus:border-accent"
+                >
+                  {ICON_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="text-xs font-medium text-text-muted block mb-1">
+                Description (optional)
+              </label>
+              <input
+                type="text"
+                value={collectionModal.description}
+                onChange={(e) =>
+                  setCollectionModal((prev) =>
+                    prev ? { ...prev, description: e.target.value } : null
+                  )
+                }
+                placeholder="What makes titles belong in this collection?"
+                className="w-full h-9 rounded-lg bg-input-bg border border-border-subtle px-3 text-[13px] text-text-main outline-none focus:border-accent"
+              />
+            </div>
+
+            {collectionModal.kind === "smart_rule" ? (
+              <div className="border border-border-subtle rounded-xl p-4 bg-input-bg/35 space-y-3">
+                <div className="text-xs font-semibold text-text-main flex items-center gap-1.5">
+                  <AtlasIcon name="tune" size={14} className="text-text-muted" />
+                  Matching Rules
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                  <div>
+                    <label className="text-[11px] text-text-muted block mb-1">Store</label>
+                    <select
+                      value={collectionModal.rules.store}
+                      onChange={(e) =>
+                        setCollectionModal((prev) => ({
+                          ...prev,
+                          rules: { ...prev.rules, store: e.target.value }
+                        }))
+                      }
+                      className="w-full h-8 rounded-lg bg-surface-solid border border-border-subtle px-2.5 text-text-main"
+                    >
+                      <option value="all">All Stores</option>
+                      <option value="play">Google Play Only</option>
+                      <option value="amazon">Amazon Only</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-text-muted block mb-1">Segment</label>
+                    <select
+                      value={collectionModal.rules.appType}
+                      onChange={(e) =>
+                        setCollectionModal((prev) => ({
+                          ...prev,
+                          rules: { ...prev.rules, appType: e.target.value }
+                        }))
+                      }
+                      className="w-full h-8 rounded-lg bg-surface-solid border border-border-subtle px-2.5 text-text-main"
+                    >
+                      <option value="all">All</option>
+                      <option value="game">Games</option>
+                      <option value="app">Apps</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-text-muted block mb-1">Pricing</label>
+                    <select
+                      value={collectionModal.rules.pricing}
+                      onChange={(e) =>
+                        setCollectionModal((prev) => ({
+                          ...prev,
+                          rules: { ...prev.rules, pricing: e.target.value }
+                        }))
+                      }
+                      className="w-full h-8 rounded-lg bg-surface-solid border border-border-subtle px-2.5 text-text-main"
+                    >
+                      <option value="all">All</option>
+                      <option value="free">Free</option>
+                      <option value="paid">Paid</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-text-muted block mb-1">Category</label>
+                    <select
+                      value={collectionModal.rules.category}
+                      onChange={(e) =>
+                        setCollectionModal((prev) => ({
+                          ...prev,
+                          rules: { ...prev.rules, category: e.target.value }
+                        }))
+                      }
+                      className="w-full h-8 rounded-lg bg-surface-solid border border-border-subtle px-2.5 text-text-main"
+                    >
+                      <option value="">Any Category</option>
+                      {(filterOptions.categories || []).map((cat) => (
+                        <option key={cat} value={cat}>
+                          {cat}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-text-muted block mb-1">Competitor / Batch</label>
+                    <select
+                      value={collectionModal.rules.competitorId}
+                      onChange={(e) =>
+                        setCollectionModal((prev) => ({
+                          ...prev,
+                          rules: { ...prev.rules, competitorId: e.target.value }
+                        }))
+                      }
+                      className="w-full h-8 rounded-lg bg-surface-solid border border-border-subtle px-2.5 text-text-main"
+                    >
+                      <option value="all">All Competitors</option>
+                      {(filterOptions.competitors || []).map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-text-muted block mb-1">Status</label>
+                    <select
+                      value={collectionModal.rules.status}
+                      onChange={(e) =>
+                        setCollectionModal((prev) => ({
+                          ...prev,
+                          rules: { ...prev.rules, status: e.target.value }
+                        }))
+                      }
+                      className="w-full h-8 rounded-lg bg-surface-solid border border-border-subtle px-2.5 text-text-main"
+                    >
+                      <option value="all">All</option>
+                      <option value="active">Published Only</option>
+                      <option value="suspended">Removed / Suspended Only</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-text-muted block mb-1">Min Total Installs</label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={collectionModal.rules.minInstalls}
+                      onChange={(e) =>
+                        setCollectionModal((prev) => ({
+                          ...prev,
+                          rules: { ...prev.rules, minInstalls: e.target.value }
+                        }))
+                      }
+                      placeholder="e.g. 10000"
+                      className="w-full h-8 rounded-lg bg-surface-solid border border-border-subtle px-2.5 text-text-main"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-text-muted block mb-1">Min Daily Installs</label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={collectionModal.rules.minDailyVelocity}
+                      onChange={(e) =>
+                        setCollectionModal((prev) => ({
+                          ...prev,
+                          rules: { ...prev.rules, minDailyVelocity: e.target.value }
+                        }))
+                      }
+                      placeholder="e.g. 1000"
+                      className="w-full h-8 rounded-lg bg-surface-solid border border-border-subtle px-2.5 text-text-main"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-text-muted block mb-1">Released Within (days)</label>
+                    <input
+                      type="number"
+                      min="1"
+                      value={collectionModal.rules.releasedWithinDays}
+                      onChange={(e) =>
+                        setCollectionModal((prev) => ({
+                          ...prev,
+                          rules: { ...prev.rules, releasedWithinDays: e.target.value }
+                        }))
+                      }
+                      placeholder="e.g. 30"
+                      className="w-full h-8 rounded-lg bg-surface-solid border border-border-subtle px-2.5 text-text-main"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-text-muted block mb-1">Title / Keyword</label>
+                    <input
+                      type="text"
+                      value={collectionModal.rules.titleQuery}
+                      onChange={(e) =>
+                        setCollectionModal((prev) => ({
+                          ...prev,
+                          rules: { ...prev.rules, titleQuery: e.target.value }
+                        }))
+                      }
+                      placeholder="e.g. Simulator"
+                      className="w-full h-8 rounded-lg bg-surface-solid border border-border-subtle px-2.5 text-text-main"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-text-muted block mb-1">Unavailable in Country</label>
+                    <input
+                      type="text"
+                      maxLength={2}
+                      value={collectionModal.rules.unavailableCountry}
+                      onChange={(e) =>
+                        setCollectionModal((prev) => ({
+                          ...prev,
+                          rules: { ...prev.rules, unavailableCountry: e.target.value.toUpperCase() }
+                        }))
+                      }
+                      placeholder="e.g. IN or US"
+                      className="w-full h-8 rounded-lg bg-surface-solid border border-border-subtle px-2.5 font-mono uppercase text-text-main"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-text-muted block mb-1">Live in Country</label>
+                    <input
+                      type="text"
+                      maxLength={2}
+                      value={collectionModal.rules.liveCountry}
+                      onChange={(e) =>
+                        setCollectionModal((prev) => ({
+                          ...prev,
+                          rules: { ...prev.rules, liveCountry: e.target.value.toUpperCase() }
+                        }))
+                      }
+                      placeholder="e.g. US"
+                      className="w-full h-8 rounded-lg bg-surface-solid border border-border-subtle px-2.5 font-mono uppercase text-text-main"
+                    />
+                  </div>
+                </div>
+                <label className="inline-flex items-center gap-2 text-xs text-text-main cursor-pointer pt-1">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(collectionModal.rules.activeAdsOnly)}
+                    onChange={(e) =>
+                      setCollectionModal((prev) => ({
+                        ...prev,
+                        rules: { ...prev.rules, activeAdsOnly: e.target.checked }
+                      }))
+                    }
+                  />
+                  <span>Only titles with active tracked ad campaigns</span>
+                </label>
+              </div>
+            ) : (
+              collectionModal.mode === "create" && (
+                <div>
+                  <label className="text-xs font-medium text-text-muted block mb-1">
+                    Initial Package Names or ASINs (optional)
+                  </label>
+                  <textarea
+                    rows={4}
+                    value={collectionModal.manualItemsText}
+                    onChange={(e) =>
+                      setCollectionModal((prev) =>
+                        prev ? { ...prev, manualItemsText: e.target.value } : null
+                      )
+                    }
+                    placeholder={"com.example.game\nYou can also add games directly from any game detail drawer."}
+                    className="w-full rounded-lg bg-input-bg border border-border-subtle p-3 font-mono text-xs text-text-main outline-none focus:border-accent"
+                  />
+                </div>
+              )
+            )}
+
+            {collectionModal.error && (
+              <div className="text-xs text-sem-danger bg-sem-danger/10 border border-sem-danger/25 rounded-lg px-3 py-2">
+                {collectionModal.error}
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={isSavingModal}
+                onClick={() => setCollectionModal(null)}
+                className="h-9 px-3.5 rounded-lg border border-border-subtle bg-surface-solid hover:bg-input-bg text-xs font-medium text-text-main"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isSavingModal}
+                className="h-9 px-4 rounded-lg bg-btn-primary hover:bg-btn-primary-hover text-btn-primary-fg text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
+              >
+                {isSavingModal && (
+                  <AtlasIcon name="progress_activity" size={14} className="animate-spin" />
+                )}
+                {isSavingModal ? "Saving..." : collectionModal.mode === "create" ? "Create Collection" : "Save Changes"}
+              </button>
+            </div>
+          </motion.form>
+        </div>
+      )}
+    </AnimatePresence>,
+    document.body
+  );
+
   /* -------------------------------------------------------------------------- */
   /* DETAIL VIEW                                                                 */
   /* -------------------------------------------------------------------------- */
@@ -703,7 +1104,7 @@ export default function CollectionsView({ isAdmin = false, onOpenCountryScan = n
         </div>
 
         {detailLoading ? (
-          <TableSkeleton rows={8} cols={6} />
+          <TableSkeleton rows={8} cols={7} />
         ) : detailItemsFiltered.length === 0 ? (
           <EmptyState
             icon="search_off"
@@ -724,6 +1125,9 @@ export default function CollectionsView({ isAdmin = false, onOpenCountryScan = n
                     </th>
                     <th className="px-3 py-2.5 text-[11px] font-medium uppercase tracking-wider text-text-muted">
                       Publisher
+                    </th>
+                    <th className="px-3 py-2.5 text-[11px] font-medium uppercase tracking-wider text-text-muted">
+                      Competitor
                     </th>
                     <th className="px-3 py-2.5 text-[11px] font-medium uppercase tracking-wider text-text-muted text-right">
                       Daily Installs
@@ -790,6 +1194,13 @@ export default function CollectionsView({ isAdmin = false, onOpenCountryScan = n
                       </td>
                       <td className="px-3 py-3 text-text-muted max-w-[200px] truncate">
                         {item.publisher_name}
+                      </td>
+                      <td className="px-3 py-3 max-w-[180px] truncate">
+                        {item.competitor_name ? (
+                          <Badge tone="accent">{item.competitor_name}</Badge>
+                        ) : (
+                          <span className="text-text-muted">—</span>
+                        )}
                       </td>
                       <td className="px-3 py-3 text-right font-mono tabular-nums text-sem-success">
                         {item.installs_delta_1d > 0 ? `+${formatCompact(item.installs_delta_1d)}` : "0"}
@@ -906,6 +1317,7 @@ export default function CollectionsView({ isAdmin = false, onOpenCountryScan = n
             </div>,
             document.body
           )}
+        {collectionModalPortal}
       </div>
     );
   }
@@ -1184,405 +1596,7 @@ export default function CollectionsView({ isAdmin = false, onOpenCountryScan = n
         </div>
       )}
 
-      {/* CREATE / EDIT COLLECTION MODAL */}
-      <AnimatePresence>
-        {isAdmin && collectionModal &&
-          createPortal(
-            <div
-              className="fixed inset-0 z-[120] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
-              onClick={() => !isSavingModal && setCollectionModal(null)}
-            >
-              <motion.form
-                initial={{ opacity: 0, scale: 0.985, y: 8 }}
-                animate={{ opacity: 1, scale: 1, y: 0 }}
-                exit={{ opacity: 0, scale: 0.985, y: 8 }}
-                transition={{ duration: 0.16 }}
-                onSubmit={handleSaveCollectionModal}
-                onClick={(e) => e.stopPropagation()}
-                className="w-full max-w-2xl max-h-[90vh] overflow-y-auto custom-scrollbar bg-surface-solid border border-border-subtle rounded-xl p-6 space-y-4 shadow-2xl"
-              >
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <h3 className="text-base font-semibold text-text-main">
-                      {collectionModal.mode === "create" ? "Create a Collection" : "Edit Collection"}
-                    </h3>
-                    <p className="text-xs text-text-muted mt-0.5">
-                      Build a dynamic rule-based collection or manually curate titles.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setCollectionModal(null)}
-                    className="p-1 rounded-lg hover:bg-input-bg text-text-muted"
-                  >
-                    <AtlasIcon name="close" size={18} />
-                  </button>
-                </div>
-
-                {collectionModal.mode === "create" && (
-                  <div className="grid grid-cols-2 gap-2 p-1 rounded-lg bg-input-bg border border-border-subtle">
-                    {[
-                      { id: "smart_rule", label: "Smart Rule (Auto-updating)" },
-                      { id: "manual", label: "Manual (Hand-picked)" }
-                    ].map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() =>
-                          setCollectionModal((prev) => (prev ? { ...prev, kind: opt.id } : null))
-                        }
-                        className={`h-8 rounded-md text-xs font-medium transition-colors ${
-                          collectionModal.kind === opt.id
-                            ? "bg-surface-solid text-text-main shadow-sm border border-border-subtle"
-                            : "text-text-muted hover:text-text-main"
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div className="sm:col-span-2">
-                    <label className="text-xs font-medium text-text-muted block mb-1">
-                      Collection Name
-                    </label>
-                    <input
-                      autoFocus
-                      type="text"
-                      value={collectionModal.name}
-                      onChange={(e) =>
-                        setCollectionModal((prev) =>
-                          prev ? { ...prev, name: e.target.value, error: null } : null
-                        )
-                      }
-                      placeholder="e.g. Fast-Growing Simulation Games"
-                      className="w-full h-9 rounded-lg bg-input-bg border border-border-subtle px-3 text-[13px] text-text-main outline-none focus:border-accent"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-xs font-medium text-text-muted block mb-1">Icon</label>
-                    <select
-                      value={collectionModal.icon}
-                      onChange={(e) =>
-                        setCollectionModal((prev) => (prev ? { ...prev, icon: e.target.value } : null))
-                      }
-                      className="w-full h-9 rounded-lg bg-input-bg border border-border-subtle px-2.5 text-xs text-text-main outline-none focus:border-accent"
-                    >
-                      {ICON_OPTIONS.map((opt) => (
-                        <option key={opt.id} value={opt.id}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="text-xs font-medium text-text-muted block mb-1">
-                    Description (optional)
-                  </label>
-                  <input
-                    type="text"
-                    value={collectionModal.description}
-                    onChange={(e) =>
-                      setCollectionModal((prev) =>
-                        prev ? { ...prev, description: e.target.value } : null
-                      )
-                    }
-                    placeholder="What makes titles belong in this collection?"
-                    className="w-full h-9 rounded-lg bg-input-bg border border-border-subtle px-3 text-[13px] text-text-main outline-none focus:border-accent"
-                  />
-                </div>
-
-                {collectionModal.kind === "smart_rule" ? (
-                  <div className="border border-border-subtle rounded-xl p-4 bg-input-bg/35 space-y-3">
-                    <div className="text-xs font-semibold text-text-main flex items-center gap-1.5">
-                      <AtlasIcon name="tune" size={14} className="text-text-muted" />
-                      Matching Rules
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-                      <div>
-                        <label className="text-[11px] text-text-muted block mb-1">Store</label>
-                        <select
-                          value={collectionModal.rules.store}
-                          onChange={(e) =>
-                            setCollectionModal((prev) => ({
-                              ...prev,
-                              rules: { ...prev.rules, store: e.target.value }
-                            }))
-                          }
-                          className="w-full h-8 rounded-lg bg-surface-solid border border-border-subtle px-2.5 text-text-main"
-                        >
-                          <option value="all">All Stores</option>
-                          <option value="play">Google Play Only</option>
-                          <option value="amazon">Amazon Only</option>
-                        </select>
-                      </div>
-                      <div>
-                        <label className="text-[11px] text-text-muted block mb-1">Segment</label>
-                        <select
-                          value={collectionModal.rules.appType}
-                          onChange={(e) =>
-                            setCollectionModal((prev) => ({
-                              ...prev,
-                              rules: { ...prev.rules, appType: e.target.value }
-                            }))
-                          }
-                          className="w-full h-8 rounded-lg bg-surface-solid border border-border-subtle px-2.5 text-text-main"
-                        >
-                          <option value="all">All</option>
-                          <option value="game">Games</option>
-                          <option value="app">Apps</option>
-                        </select>
-                      </div>
-                      <div>
-                        <label className="text-[11px] text-text-muted block mb-1">Pricing</label>
-                        <select
-                          value={collectionModal.rules.pricing}
-                          onChange={(e) =>
-                            setCollectionModal((prev) => ({
-                              ...prev,
-                              rules: { ...prev.rules, pricing: e.target.value }
-                            }))
-                          }
-                          className="w-full h-8 rounded-lg bg-surface-solid border border-border-subtle px-2.5 text-text-main"
-                        >
-                          <option value="all">All</option>
-                          <option value="free">Free</option>
-                          <option value="paid">Paid</option>
-                        </select>
-                      </div>
-
-                      <div>
-                        <label className="text-[11px] text-text-muted block mb-1">Category</label>
-                        <select
-                          value={collectionModal.rules.category}
-                          onChange={(e) =>
-                            setCollectionModal((prev) => ({
-                              ...prev,
-                              rules: { ...prev.rules, category: e.target.value }
-                            }))
-                          }
-                          className="w-full h-8 rounded-lg bg-surface-solid border border-border-subtle px-2.5 text-text-main"
-                        >
-                          <option value="">Any Category</option>
-                          {(filterOptions.categories || []).map((cat) => (
-                            <option key={cat} value={cat}>
-                              {cat}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-
-                      <div>
-                        <label className="text-[11px] text-text-muted block mb-1">Competitor / Batch</label>
-                        <select
-                          value={collectionModal.rules.competitorId}
-                          onChange={(e) =>
-                            setCollectionModal((prev) => ({
-                              ...prev,
-                              rules: { ...prev.rules, competitorId: e.target.value }
-                            }))
-                          }
-                          className="w-full h-8 rounded-lg bg-surface-solid border border-border-subtle px-2.5 text-text-main"
-                        >
-                          <option value="all">All Competitors</option>
-                          {(filterOptions.competitors || []).map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {c.name}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-
-                      <div>
-                        <label className="text-[11px] text-text-muted block mb-1">Status</label>
-                        <select
-                          value={collectionModal.rules.status}
-                          onChange={(e) =>
-                            setCollectionModal((prev) => ({
-                              ...prev,
-                              rules: { ...prev.rules, status: e.target.value }
-                            }))
-                          }
-                          className="w-full h-8 rounded-lg bg-surface-solid border border-border-subtle px-2.5 text-text-main"
-                        >
-                          <option value="all">All</option>
-                          <option value="active">Published Only</option>
-                          <option value="suspended">Removed / Suspended Only</option>
-                        </select>
-                      </div>
-
-                      <div>
-                        <label className="text-[11px] text-text-muted block mb-1">Min Total Installs</label>
-                        <input
-                          type="number"
-                          min="0"
-                          value={collectionModal.rules.minInstalls}
-                          onChange={(e) =>
-                            setCollectionModal((prev) => ({
-                              ...prev,
-                              rules: { ...prev.rules, minInstalls: e.target.value }
-                            }))
-                          }
-                          placeholder="e.g. 10000"
-                          className="w-full h-8 rounded-lg bg-surface-solid border border-border-subtle px-2.5 text-text-main"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="text-[11px] text-text-muted block mb-1">Min Daily Installs</label>
-                        <input
-                          type="number"
-                          min="0"
-                          value={collectionModal.rules.minDailyVelocity}
-                          onChange={(e) =>
-                            setCollectionModal((prev) => ({
-                              ...prev,
-                              rules: { ...prev.rules, minDailyVelocity: e.target.value }
-                            }))
-                          }
-                          placeholder="e.g. 1000"
-                          className="w-full h-8 rounded-lg bg-surface-solid border border-border-subtle px-2.5 text-text-main"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="text-[11px] text-text-muted block mb-1">Released Within (days)</label>
-                        <input
-                          type="number"
-                          min="1"
-                          value={collectionModal.rules.releasedWithinDays}
-                          onChange={(e) =>
-                            setCollectionModal((prev) => ({
-                              ...prev,
-                              rules: { ...prev.rules, releasedWithinDays: e.target.value }
-                            }))
-                          }
-                          placeholder="e.g. 30"
-                          className="w-full h-8 rounded-lg bg-surface-solid border border-border-subtle px-2.5 text-text-main"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="text-[11px] text-text-muted block mb-1">Title / Keyword</label>
-                        <input
-                          type="text"
-                          value={collectionModal.rules.titleQuery}
-                          onChange={(e) =>
-                            setCollectionModal((prev) => ({
-                              ...prev,
-                              rules: { ...prev.rules, titleQuery: e.target.value }
-                            }))
-                          }
-                          placeholder="e.g. Simulator"
-                          className="w-full h-8 rounded-lg bg-surface-solid border border-border-subtle px-2.5 text-text-main"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="text-[11px] text-text-muted block mb-1">Unavailable in Country</label>
-                        <input
-                          type="text"
-                          maxLength={2}
-                          value={collectionModal.rules.unavailableCountry}
-                          onChange={(e) =>
-                            setCollectionModal((prev) => ({
-                              ...prev,
-                              rules: { ...prev.rules, unavailableCountry: e.target.value.toUpperCase() }
-                            }))
-                          }
-                          placeholder="e.g. IN or US"
-                          className="w-full h-8 rounded-lg bg-surface-solid border border-border-subtle px-2.5 font-mono uppercase text-text-main"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="text-[11px] text-text-muted block mb-1">Live in Country</label>
-                        <input
-                          type="text"
-                          maxLength={2}
-                          value={collectionModal.rules.liveCountry}
-                          onChange={(e) =>
-                            setCollectionModal((prev) => ({
-                              ...prev,
-                              rules: { ...prev.rules, liveCountry: e.target.value.toUpperCase() }
-                            }))
-                          }
-                          placeholder="e.g. US"
-                          className="w-full h-8 rounded-lg bg-surface-solid border border-border-subtle px-2.5 font-mono uppercase text-text-main"
-                        />
-                      </div>
-                    </div>
-
-                    <label className="inline-flex items-center gap-2 text-xs text-text-main cursor-pointer pt-1">
-                      <input
-                        type="checkbox"
-                        checked={Boolean(collectionModal.rules.activeAdsOnly)}
-                        onChange={(e) =>
-                          setCollectionModal((prev) => ({
-                            ...prev,
-                            rules: { ...prev.rules, activeAdsOnly: e.target.checked }
-                          }))
-                        }
-                      />
-                      <span>Only titles with active tracked ad campaigns</span>
-                    </label>
-                  </div>
-                ) : (
-                  collectionModal.mode === "create" && (
-                    <div>
-                      <label className="text-xs font-medium text-text-muted block mb-1">
-                        Initial Package Names or ASINs (optional)
-                      </label>
-                      <textarea
-                        rows={4}
-                        value={collectionModal.manualItemsText}
-                        onChange={(e) =>
-                          setCollectionModal((prev) =>
-                            prev ? { ...prev, manualItemsText: e.target.value } : null
-                          )
-                        }
-                        placeholder={"com.example.game\nYou can also add games directly from any game detail drawer."}
-                        className="w-full rounded-lg bg-input-bg border border-border-subtle p-3 font-mono text-xs text-text-main outline-none focus:border-accent"
-                      />
-                    </div>
-                  )
-                )}
-
-                {collectionModal.error && (
-                  <div className="text-xs text-sem-danger bg-sem-danger/10 border border-sem-danger/25 rounded-lg px-3 py-2">
-                    {collectionModal.error}
-                  </div>
-                )}
-
-                <div className="flex items-center justify-end gap-2 pt-1">
-                  <button
-                    type="button"
-                    disabled={isSavingModal}
-                    onClick={() => setCollectionModal(null)}
-                    className="h-9 px-3.5 rounded-lg border border-border-subtle bg-surface-solid hover:bg-input-bg text-xs font-medium text-text-main"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={isSavingModal}
-                    className="h-9 px-4 rounded-lg bg-btn-primary hover:bg-btn-primary-hover text-btn-primary-fg text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
-                  >
-                    {isSavingModal && (
-                      <AtlasIcon name="progress_activity" size={14} className="animate-spin" />
-                    )}
-                    {isSavingModal ? "Saving..." : collectionModal.mode === "create" ? "Create Collection" : "Save Changes"}
-                  </button>
-                </div>
-              </motion.form>
-            </div>,
-            document.body
-          )}
-      </AnimatePresence>
+      {collectionModalPortal}
     </div>
   );
 }

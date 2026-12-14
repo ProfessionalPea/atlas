@@ -35,6 +35,7 @@ const {
   reconcileCompetitorsByAdsId,
   isPlaceholderCompetitorName
 } = require('./CompetitorReconciliation');
+const { detectPackageTitleMismatch } = require('./ReskinDetector');
 
 function resolveAppPricing(appItem, existing = null) {
   const priceNum = Number(appItem?.price);
@@ -1214,10 +1215,11 @@ async function scanAndSavePlayGame(pool, targetInput, options = {}) {
   }
 
   const curGameRes = await pool.query(
-    `SELECT is_paid, price, currency, price_status FROM games WHERE package_name = $1 LIMIT 1`,
+    `SELECT is_paid, price, currency, price_status, title, icon FROM games WHERE package_name = $1 LIMIT 1`,
     [pkg]
   );
-  const { isPaid, price: priceNum, currency, priceText, isPreRegister } = resolveAppPricing(appData, curGameRes.rows[0]);
+  const prevGameRow = curGameRes.rows[0] || null;
+  const { isPaid, price: priceNum, currency, priceText, isPreRegister } = resolveAppPricing(appData, prevGameRow);
   const pubName = appData.developer || 'Unknown Publisher';
   const normalizedPub = pubName.toLowerCase().replace(/[^a-z0-9]/g, '');
   const devId = appData.developerId ? String(appData.developerId) : null;
@@ -1355,6 +1357,11 @@ async function scanAndSavePlayGame(pool, targetInput, options = {}) {
       reason: 'single_game_import'
     });
   }
+
+  await recordGameChanges(pool, pkg, prevGameRow, {
+    title: appData.title || pkg,
+    icon: fixUrl(appData.icon)
+  });
 
   try {
     await runFullTelemetryForPackage(pool, pkg, { forceRefresh: true });
@@ -1522,6 +1529,19 @@ async function initializePlayStoreStorage(pool) {
       original_name TEXT,
       deleted_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
+
+    CREATE TABLE IF NOT EXISTS game_change_logs (
+      id BIGSERIAL PRIMARY KEY,
+      package_name TEXT NOT NULL,
+      field_name TEXT NOT NULL,
+      old_value TEXT,
+      new_value TEXT,
+      changed_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS idx_game_change_logs_pkg_date
+      ON game_change_logs(package_name, changed_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_game_change_logs_changed_at
+      ON game_change_logs(changed_at DESC);
   `);
 
   await syncLegacyAccountsAndCompetitors(pool);
@@ -2340,6 +2360,40 @@ function invalidatePlayOverviewCache(options = {}) {
   }
 }
 
+async function recordGameChanges(pool, packageName, prevRow, nextValues = {}) {
+  if (!packageName || !prevRow) return;
+  try {
+    const prevTitle = String(prevRow.title || '').trim();
+    const nextTitle = String(nextValues.title || '').trim();
+    if (
+      prevTitle &&
+      nextTitle &&
+      prevTitle !== packageName &&
+      nextTitle !== packageName &&
+      prevTitle.toLowerCase() !== nextTitle.toLowerCase()
+    ) {
+      await pool.query(
+        `INSERT INTO game_change_logs (package_name, field_name, old_value, new_value)
+         VALUES ($1, 'title', $2, $3)`,
+        [packageName, prevTitle, nextTitle]
+      );
+    }
+
+    const normIcon = (u) => String(u || '').trim().replace(/=[sw]\d+.*$/i, '');
+    const prevIcon = normIcon(prevRow.icon);
+    const nextIcon = normIcon(nextValues.icon);
+    if (prevIcon && nextIcon && prevIcon !== nextIcon) {
+      await pool.query(
+        `INSERT INTO game_change_logs (package_name, field_name, old_value, new_value)
+         VALUES ($1, 'icon', $2, $3)`,
+        [packageName, prevRow.icon, nextValues.icon]
+      );
+    }
+  } catch (err) {
+    console.warn('[GameChangeLog] record error:', err?.message || err);
+  }
+}
+
 function registerPlayStoreRoutes({ app, pool }) {
   // Invalidate overview cache automatically whenever any Play Store mutation runs
   app.use('/api/play', (req, res, next) => {
@@ -2548,7 +2602,7 @@ function registerPlayStoreRoutes({ app, pool }) {
         return res.json(playOverviewCache.payload);
       }
 
-      const [pubsRes, listsRes, membershipsRes, gamesRes, snapsRes, countryLatestRes] = await Promise.all([
+      const [pubsRes, listsRes, membershipsRes, gamesRes, snapsRes, countryLatestRes, titleChangesRes] = await Promise.all([
         pool.query(`
           SELECT *
           FROM play_publishers
@@ -2630,8 +2684,21 @@ function registerPlayStoreRoutes({ app, pool }) {
           FROM package_country_scans
           WHERE status = 'complete'
           ORDER BY package_name, id DESC
-        `)
+        `),
+        pool.query(`
+          SELECT DISTINCT ON (package_name)
+            package_name,
+            old_value AS previous_title,
+            changed_at
+          FROM game_change_logs
+          WHERE field_name = 'title'
+          ORDER BY package_name, changed_at DESC
+        `).catch(() => ({ rows: [] }))
       ]);
+
+      const titleChangeByPkg = new Map(
+        (titleChangesRes?.rows || []).map((r) => [r.package_name, r])
+      );
 
       const countryByPkg = new Map(
         countryLatestRes.rows.map((c) => [
@@ -2709,6 +2776,8 @@ function registerPlayStoreRoutes({ app, pool }) {
         const lastUpdDate =
           g.last_updated_date ||
           (Number.isFinite(updMs) && updMs > 1000000000000 ? new Date(updMs).toISOString().slice(0, 10) : null);
+        const titleChange = titleChangeByPkg.get(g.package_name) || null;
+        const reskinCheck = detectPackageTitleMismatch(g.package_name, g.title);
         const pubEntry = pubById.get(g.publisher_id);
         const compNames = pubEntry?.competitor_names || [];
         const item = {
@@ -2732,7 +2801,14 @@ function registerPlayStoreRoutes({ app, pool }) {
           release_date: parsedRel,
           original_release_date: originalRelDate,
           last_updated_date: lastUpdDate,
-          country_scan: countrySummary
+          country_scan: countrySummary,
+          is_likely_reskin: Boolean(titleChange) || reskinCheck.isLikelyReskin,
+          reskin_confirmed: Boolean(titleChange),
+          reskin_reason: titleChange
+            ? `Rebranded from "${titleChange.previous_title}"`
+            : reskinCheck.reason,
+          previous_title: titleChange?.previous_title || null,
+          title_changed_at: titleChange?.changed_at || null
         };
 
         if (compNames.length > 1) {
@@ -4454,6 +4530,24 @@ function registerPlayStoreRoutes({ app, pool }) {
   });
 
   // 9. Play Store Cards Open / Closed History & Manual / Live Verification Routes
+  app.get('/api/play/games/:packageName/changes', async (req, res) => {
+    try {
+      const pkg = normalizePackageName(req.params.packageName);
+      if (!pkg) return res.status(400).json({ error: 'Invalid package name.' });
+      const result = await pool.query(
+        `SELECT id, field_name, old_value, new_value, changed_at
+         FROM game_change_logs
+         WHERE package_name = $1
+         ORDER BY changed_at DESC
+         LIMIT 30`,
+        [pkg]
+      );
+      res.json({ changes: result.rows || [] });
+    } catch (err) {
+      res.status(500).json({ error: 'Failed to load game change history.' });
+    }
+  });
+
   app.get('/api/play/games/:packageName/card-history', async (req, res) => {
     try {
       const pkg = normalizePackageName(req.params.packageName);
