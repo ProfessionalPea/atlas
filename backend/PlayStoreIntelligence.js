@@ -3546,13 +3546,57 @@ function registerPlayStoreRoutes({ app, pool }) {
       const pubsRes = await pool.query(
         `SELECT id, publisher_name, source_url, developer_id
          FROM play_publishers
-         WHERE id = ANY($1::int[])`,
+         WHERE id = ANY($1::int[])
+         ORDER BY COALESCE(last_successful_scan_at, '1970-01-01'::timestamptz) ASC, id ASC`,
         [ids]
       );
       validTargets = pubsRes.rows
         .map((p) => {
           const v = validatePlayStoreUrl(p.source_url || p.publisher_name);
-          if (v.valid) v.publisherId = p.id;
+          if (v.valid) {
+            v.publisherId = p.id;
+            if (!v.developerId && p.developer_id) v.developerId = p.developer_id;
+          }
+          return v;
+        })
+        .filter((v) => v.valid);
+    } else if (mode === 'list' && Number.isInteger(Number(req.body?.listId)) && Number(req.body.listId) > 0) {
+      const pubsRes = await pool.query(
+        `SELECT p.id, p.publisher_name, p.source_url, p.developer_id
+         FROM play_publishers p
+         JOIN play_list_publishers plp ON plp.publisher_id = p.id
+         WHERE plp.list_id = $1
+         ORDER BY COALESCE(p.last_successful_scan_at, '1970-01-01'::timestamptz) ASC, p.id ASC`,
+        [Number(req.body.listId)]
+      );
+      validTargets = pubsRes.rows
+        .map((p) => {
+          const v = validatePlayStoreUrl(p.source_url || p.publisher_name);
+          if (v.valid) {
+            v.publisherId = p.id;
+            if (!v.developerId && p.developer_id) v.developerId = p.developer_id;
+          }
+          return v;
+        })
+        .filter((v) => v.valid);
+    } else if (mode === 'group' && Number.isInteger(Number(req.body?.groupId)) && Number(req.body.groupId) > 0) {
+      const pubsRes = await pool.query(
+        `SELECT DISTINCT p.id, p.publisher_name, p.source_url, p.developer_id, p.last_successful_scan_at
+         FROM play_publishers p
+         JOIN play_list_publishers plp ON plp.publisher_id = p.id
+         JOIN play_lists pl ON pl.id = plp.list_id
+         JOIN competitor_group_members cgm ON cgm.competitor_id = pl.competitor_id
+         WHERE cgm.group_id = $1
+         ORDER BY COALESCE(p.last_successful_scan_at, '1970-01-01'::timestamptz) ASC, p.id ASC`,
+        [Number(req.body.groupId)]
+      );
+      validTargets = pubsRes.rows
+        .map((p) => {
+          const v = validatePlayStoreUrl(p.source_url || p.publisher_name);
+          if (v.valid) {
+            v.publisherId = p.id;
+            if (!v.developerId && p.developer_id) v.developerId = p.developer_id;
+          }
           return v;
         })
         .filter((v) => v.valid);

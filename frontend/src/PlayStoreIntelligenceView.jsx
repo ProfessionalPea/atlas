@@ -212,6 +212,9 @@ function PlayStoreIntelligenceView({
   const [showSheetModal, setShowSheetModal] = useState(false);
   const [showCountryBatchModal, setShowCountryBatchModal] = useState(false);
   const [showQuickLookupModal, setShowQuickLookupModal] = useState(false);
+  const [showUpdateMenu, setShowUpdateMenu] = useState(false);
+  const [updateMenuSearch, setUpdateMenuSearch] = useState("");
+  const updateMenuRef = useRef(null);
   const [listModal, setListModal] = useState(null); // { mode: 'create' | 'edit', listId: 'new' | number, name, description, publisherIds: number[] }
   const [groupModal, setGroupModal] = useState(null); // { mode: 'create' | 'edit', groupId: 'new' | number, name, description, competitorIds: number[] }
   const [editingPublisher, setEditingPublisher] = useState(null); // { id, publisher_name, display_name, list_ids: number[] }
@@ -1656,6 +1659,24 @@ function PlayStoreIntelligenceView({
     if (countryQueueStatus.running) clearDismissedCountryQueueBanner();
   }, [countryQueueStatus.running, clearDismissedCountryQueueBanner]);
 
+  useEffect(() => {
+    if (!showUpdateMenu) return;
+    const onDocClick = (e) => {
+      if (updateMenuRef.current && !updateMenuRef.current.contains(e.target)) {
+        setShowUpdateMenu(false);
+      }
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") setShowUpdateMenu(false);
+    };
+    document.addEventListener("mousedown", onDocClick);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDocClick);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [showUpdateMenu]);
+
   const handleStartScan = async (overridePayload = null) => {
     if (!isAdmin) return;
     clearDismissedPlayScanBanner();
@@ -1673,7 +1694,14 @@ function PlayStoreIntelligenceView({
         state: "scanning",
         phase: "starting",
         completedPublishers: 0,
-        totalPublishers: payload.mode === "update_all" ? overview.publishers.length : (Array.isArray(payload.links) ? payload.links.length : prev.totalPublishers || 1),
+        totalPublishers:
+          Array.isArray(payload.publisherIds) && payload.publisherIds.length > 0
+            ? payload.publisherIds.length
+            : payload.mode === "update_all"
+            ? overview.publishers.length
+            : Array.isArray(payload.links)
+            ? payload.links.length
+            : prev.totalPublishers || 1,
         startedAt: new Date().toISOString(),
         finishedAt: null,
         log: "Starting Play Store catalogue scan..."
@@ -2438,16 +2466,157 @@ function PlayStoreIntelligenceView({
           <>
             {isAdmin && (
               <>
-                <button
-                  type="button"
-                  disabled={scanStatus.running}
-                  onClick={() => handleStartScan({ mode: "update_all" })}
-                  title={`Refresh all ${overview.publishers.length} Play Store publisher accounts`}
-                  className="h-9 inline-flex items-center gap-1.5 px-3 rounded-lg bg-surface-solid border border-border-subtle text-text-main text-xs font-medium hover:border-border-strong hover:bg-input-bg transition disabled:opacity-50"
-                >
-                  <AtlasIcon name="sync" size={15} className="text-sem-success" />
-                  Update all ({overview.publishers.length})
-                </button>
+                <div className="relative inline-flex" ref={updateMenuRef}>
+                  <button
+                    type="button"
+                    disabled={scanStatus.running}
+                    onClick={() => {
+                      if (activeGroupObj) {
+                        const pubIds = Array.isArray(activeGroupObj.publisher_ids) ? activeGroupObj.publisher_ids : [];
+                        handleStartScan({
+                          mode: "group",
+                          groupId: activeGroupObj.id,
+                          publisherIds: pubIds.length > 0 ? pubIds : undefined
+                        });
+                      } else if (activeListObj) {
+                        const pubIds = Array.isArray(activeListObj.publisher_ids) ? activeListObj.publisher_ids : [];
+                        handleStartScan({
+                          mode: "list",
+                          listId: activeListObj.id,
+                          publisherIds: pubIds.length > 0 ? pubIds : undefined
+                        });
+                      } else {
+                        handleStartScan({ mode: "update_all" });
+                      }
+                    }}
+                    title={
+                      activeGroupObj
+                        ? `Refresh all accounts in batch "${activeGroupObj.name}"`
+                        : activeListObj
+                        ? `Refresh all accounts in "${activeListObj.name}"`
+                        : `Refresh all ${overview.publishers.length} Play Store publisher accounts`
+                    }
+                    className="h-9 inline-flex items-center gap-1.5 pl-3 pr-2.5 rounded-l-lg bg-surface-solid border border-border-subtle text-text-main text-xs font-medium hover:border-border-strong hover:bg-input-bg transition disabled:opacity-50"
+                  >
+                    <AtlasIcon name="sync" size={15} className="text-sem-success" />
+                    <span>
+                      {activeGroupObj
+                        ? `Update Batch (${activeGroupObj.account_count || (activeGroupObj.publisher_ids || []).length || 0})`
+                        : activeListObj
+                        ? `Update ${activeListObj.name} (${activeListObj.account_count || (activeListObj.publisher_ids || []).length || 0})`
+                        : `Update all (${overview.publishers.length})`}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={scanStatus.running}
+                    onClick={() => {
+                      setUpdateMenuSearch("");
+                      setShowUpdateMenu((v) => !v);
+                    }}
+                    title="Choose a specific competitor or batch to update"
+                    aria-label="Choose competitor or batch to update"
+                    className="h-9 px-1.5 rounded-r-lg bg-surface-solid border border-l-0 border-border-subtle text-text-muted hover:text-text-main hover:border-border-strong hover:bg-input-bg transition disabled:opacity-50 inline-flex items-center justify-center"
+                  >
+                    <AtlasIcon name="expand_more" size={15} />
+                  </button>
+
+                  {showUpdateMenu && (
+                    <div className="absolute right-0 top-full mt-1.5 w-72 bg-surface-solid border border-border-subtle rounded-xl shadow-xl z-50 p-2 flex flex-col gap-1.5">
+                      <input
+                        type="text"
+                        value={updateMenuSearch}
+                        onChange={(e) => setUpdateMenuSearch(e.target.value)}
+                        placeholder="Search batches or competitors..."
+                        autoFocus
+                        className="w-full h-8 px-2.5 rounded-lg bg-input-bg border border-border-subtle text-xs text-text-main placeholder:text-text-muted focus:border-accent outline-none"
+                      />
+                      <div className="max-h-72 overflow-y-auto custom-scrollbar flex flex-col gap-0.5 text-xs">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowUpdateMenu(false);
+                            handleStartScan({ mode: "update_all" });
+                          }}
+                          className="w-full px-2.5 py-1.5 rounded-lg hover:bg-input-bg text-left flex items-center justify-between text-text-main font-medium"
+                        >
+                          <span className="inline-flex items-center gap-1.5">
+                            <AtlasIcon name="sync" size={14} className="text-sem-success" />
+                            Update All Accounts
+                          </span>
+                          <span className="text-text-muted tabular-nums">{overview.publishers.length}</span>
+                        </button>
+
+                        {(overview.competitorGroups || []).filter((g) =>
+                          !updateMenuSearch.trim() || String(g.name || "").toLowerCase().includes(updateMenuSearch.trim().toLowerCase())
+                        ).length > 0 && (
+                          <div className="pt-1.5 pb-0.5 px-2 text-[10px] font-semibold uppercase tracking-wider text-text-muted">
+                            Competitor Batches
+                          </div>
+                        )}
+                        {(overview.competitorGroups || [])
+                          .filter((g) => !updateMenuSearch.trim() || String(g.name || "").toLowerCase().includes(updateMenuSearch.trim().toLowerCase()))
+                          .map((grp) => {
+                            const cnt = grp.account_count || (grp.publisher_ids || []).length || 0;
+                            return (
+                              <button
+                                key={`upd-grp-${grp.id}`}
+                                type="button"
+                                disabled={cnt === 0}
+                                onClick={() => {
+                                  setShowUpdateMenu(false);
+                                  const pubIds = Array.isArray(grp.publisher_ids) ? grp.publisher_ids : [];
+                                  handleStartScan({
+                                    mode: "group",
+                                    groupId: grp.id,
+                                    publisherIds: pubIds.length > 0 ? pubIds : undefined
+                                  });
+                                }}
+                                className="w-full px-2.5 py-1.5 rounded-lg hover:bg-input-bg text-left flex items-center justify-between text-text-main disabled:opacity-40"
+                              >
+                                <span className="inline-flex items-center gap-1.5 truncate">
+                                  <AtlasIcon name="folder_special" size={13} className="text-link shrink-0" />
+                                  <span className="truncate">{grp.name}</span>
+                                </span>
+                                <span className="text-text-muted tabular-nums shrink-0 ml-2">{cnt}</span>
+                              </button>
+                            );
+                          })}
+
+                        {(overview.lists || []).filter((l) =>
+                          !updateMenuSearch.trim() || String(l.name || "").toLowerCase().includes(updateMenuSearch.trim().toLowerCase())
+                        ).length > 0 && (
+                          <div className="pt-1.5 pb-0.5 px-2 text-[10px] font-semibold uppercase tracking-wider text-text-muted">
+                            Individual Competitors
+                          </div>
+                        )}
+                        {(overview.lists || [])
+                          .filter((l) => !updateMenuSearch.trim() || String(l.name || "").toLowerCase().includes(updateMenuSearch.trim().toLowerCase()))
+                          .map((list) => {
+                            const cnt = list.account_count || (list.publisher_ids || []).length || 0;
+                            return (
+                              <button
+                                key={`upd-list-${list.id}`}
+                                type="button"
+                                disabled={cnt === 0}
+                                onClick={() => {
+                                  setShowUpdateMenu(false);
+                                  handleRescanList(list);
+                                }}
+                                className="w-full px-2.5 py-1.5 rounded-lg hover:bg-input-bg text-left flex items-center justify-between text-text-main disabled:opacity-40"
+                              >
+                                <span className="inline-flex items-center gap-1.5 truncate">
+                                  <AtlasIcon name="folder" size={13} className="text-text-muted shrink-0" />
+                                  <span className="truncate">{list.name}</span>
+                                </span>
+                                <span className="text-text-muted tabular-nums shrink-0 ml-2">{cnt}</span>
+                              </button>
+                            );
+                          })}
+                      </div>
+                    </div>
+                  )}
+                </div>
 
                 {unscannedPublisherCount > 0 && (
                   <button
@@ -2983,14 +3152,32 @@ function PlayStoreIntelligenceView({
               )}
             </div>
             {isAdmin && (
-              <button
-                type="button"
-                onClick={() => openBatchManager(activeGroupObj)}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface-solid border border-border-subtle hover:border-border-strong text-text-main text-xs font-medium transition shrink-0"
-              >
-                <AtlasIcon name="edit" size={13} />
-                Manage Batch Members
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={scanStatus.running}
+                  onClick={() => {
+                    const pubIds = Array.isArray(activeGroupObj.publisher_ids) ? activeGroupObj.publisher_ids : [];
+                    handleStartScan({
+                      mode: "group",
+                      groupId: activeGroupObj.id,
+                      publisherIds: pubIds.length > 0 ? pubIds : undefined
+                    });
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg atlas-badge-success border text-xs font-medium hover:opacity-90 disabled:opacity-50 transition shrink-0"
+                >
+                  <AtlasIcon name="refresh" size={13} />
+                  Update Batch ({activeGroupObj.account_count || (activeGroupObj.publisher_ids || []).length || 0})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openBatchManager(activeGroupObj)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface-solid border border-border-subtle hover:border-border-strong text-text-main text-xs font-medium transition shrink-0"
+                >
+                  <AtlasIcon name="edit" size={13} />
+                  Manage Batch Members
+                </button>
+              </div>
             )}
           </div>
         )}
