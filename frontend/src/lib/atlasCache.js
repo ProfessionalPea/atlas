@@ -2,6 +2,7 @@
 const DB_NAME = "atlas_intelligence_cache";
 const DB_VERSION = 1;
 const STORE_NAME = "catalogues";
+export const CACHE_SCHEMA_VERSION = 2;
 
 const memoryCatalogueCache = new Map();
 const viewUiStateCache = new Map();
@@ -68,6 +69,9 @@ export async function getCachedCatalogue(key) {
       const req = store.get(key);
       req.onsuccess = () => {
         const res = req.result || null;
+        if (res && res.schemaVersion !== CACHE_SCHEMA_VERSION) {
+          return resolve(null);
+        }
         if (res && !memoryCatalogueCache.has(key)) {
           memoryCatalogueCache.set(key, { ...res, lastValidatedAt: 0 });
         }
@@ -86,6 +90,7 @@ export async function setCachedCatalogue(key, data, etag) {
     key,
     data,
     etag: etag ?? memoryCatalogueCache.get(key)?.etag ?? null,
+    schemaVersion: CACHE_SCHEMA_VERSION,
     updatedAt: Date.now(),
     lastValidatedAt: Date.now()
   };
@@ -96,13 +101,37 @@ export async function setCachedCatalogue(key, data, etag) {
     return new Promise((resolve) => {
       const tx = db.transaction(STORE_NAME, "readwrite");
       const store = tx.objectStore(STORE_NAME);
-      const req = store.put({ key, data, etag: entry.etag, updatedAt: entry.updatedAt });
+      const req = store.put({
+        key,
+        data,
+        etag: entry.etag,
+        schemaVersion: CACHE_SCHEMA_VERSION,
+        updatedAt: entry.updatedAt
+      });
       req.onsuccess = () => resolve(true);
       req.onerror = () => resolve(false);
     });
   } catch (err) {
     console.warn(`[AtlasCache] Failed to write ${key} to IndexedDB:`, err);
     return false;
+  }
+}
+
+export async function clearCachedCatalogue(key) {
+  if (!key) return;
+  memoryCatalogueCache.delete(key);
+  try {
+    const db = await getDB();
+    if (!db) return;
+    await new Promise((resolve) => {
+      const tx = db.transaction(STORE_NAME, "readwrite");
+      tx.objectStore(STORE_NAME).delete(key);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+      tx.onabort = () => resolve(false);
+    });
+  } catch {
+    // Ignore IndexedDB delete errors
   }
 }
 

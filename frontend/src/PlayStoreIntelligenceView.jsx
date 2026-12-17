@@ -7,6 +7,7 @@ import { KeywordPanel } from "./KeywordPanel.jsx";
 import UniversalGameDetailDrawer from "./UniversalGameDetailDrawer.jsx";
 import QuickGameLookupModal from "./QuickGameLookupModal.jsx";
 import {
+  clearCachedCatalogue,
   getCachedCatalogue,
   getMemoryCatalogue,
   getViewUiState,
@@ -358,6 +359,8 @@ function PlayStoreIntelligenceView({
   const [removingPublisherId, setRemovingPublisherId] = useState(null);
   const [copiedPkg, setCopiedPkg] = useState(null);
   const [isRefreshingOverview, setIsRefreshingOverview] = useState(false);
+  const [syncError, setSyncError] = useState(null);
+  const lastSyncedAtRef = useRef(initialMem?.updatedAt || 0);
   const [isDeletingList, setIsDeletingList] = useState(false);
   const [isDeletingPub, setIsDeletingPub] = useState(false);
   const [keywordTarget, setKeywordTarget] = useState(null);
@@ -388,22 +391,39 @@ function PlayStoreIntelligenceView({
     }
   }, []);
 
-  const loadOverview = useCallback(async (_options = {}) => {
+  const loadOverview = useCallback(async (options = {}) => {
+    const forceFresh = options?.fresh === true;
     const hasExistingData = overviewLengthRef.current > 0;
     if (hasExistingData) setIsRefreshingOverview(true);
     try {
       const headers = {};
-      if (cachedEtagRef.current) {
+      if (!forceFresh && cachedEtagRef.current) {
         headers["If-None-Match"] = cachedEtagRef.current;
       }
 
-      const res = await fetcher(`${API_BASE}/api/play/overview`, {
-        headers
+      const res = await fetcher(`${API_BASE}/api/play/overview${forceFresh ? "?fresh=1" : ""}`, {
+        headers,
+        ...(forceFresh ? { cache: "no-store" } : {})
       });
 
       // 304 Not Modified: Cache is 100% up to date! 0 byte body transferred
       if (res.status === 304) {
+        setSyncError(null);
+        lastSyncedAtRef.current = Date.now();
         markCatalogueValidated("play_overview");
+        setLoading(false);
+        return;
+      }
+
+      if (res.status === 401) {
+        void clearCachedCatalogue("play_overview");
+        setSyncError("Session expired. Please sign in again to load live data.");
+        setLoading(false);
+        return;
+      }
+
+      if (!res.ok) {
+        setSyncError(`Live sync failed (HTTP ${res.status}). Showing cached data.`);
         setLoading(false);
         return;
       }
@@ -434,6 +454,8 @@ function PlayStoreIntelligenceView({
           snapshots: data.snapshots || []
         };
 
+        setSyncError(null);
+        lastSyncedAtRef.current = Date.now();
         setOverview(normalized);
         setActiveGameDrawer((prev) => {
           if (!prev?.package_name) return prev;
@@ -445,6 +467,7 @@ function PlayStoreIntelligenceView({
       }
     } catch (err) {
       console.error("Failed to load Play Store overview:", err);
+      setSyncError(`Could not reach Atlas server (${err?.message || "network error"}). Showing cached data.`);
     } finally {
       setLoading(false);
       setIsRefreshingOverview(false);
@@ -489,9 +512,17 @@ function PlayStoreIntelligenceView({
       }
     });
 
+    const onVisibility = () => {
+      if (document.visibilityState === "visible" && Date.now() - (lastSyncedAtRef.current || 0) > 60000) {
+        void loadOverview();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+
     return () => {
       isMounted = false;
       unsubscribe();
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [loadOverview]);
 
@@ -888,6 +919,108 @@ function PlayStoreIntelligenceView({
 
   const [suspendedCompetitorFilter, setSuspendedCompetitorFilter] = useState("all");
   const [suspendedSearch, setSuspendedSearch] = useState("");
+
+  const [suspendedGamesTimeFilter, setSuspendedGamesTimeFilter] = useState("all");
+  const [suspendedGamesCompFilter, setSuspendedGamesCompFilter] = useState("all");
+  const [suspendedGamesSearch, setSuspendedGamesSearch] = useState("");
+  const [republishedTimeFilter, setRepublishedTimeFilter] = useState("all");
+  const [republishedCompFilter, setRepublishedCompFilter] = useState("all");
+  const [republishedSearch, setRepublishedSearch] = useState("");
+  const [checkingAvailability, setCheckingAvailability] = useState(false);
+
+  const suspendedGames = useMemo(
+    () => (overview.games || []).filter((g) => Boolean(g.is_suspended) || g.release_status === "SUSPENDED"),
+    [overview.games]
+  );
+
+  const republishedGames = useMemo(
+    () =>
+      (overview.games || []).filter(
+        (g) =>
+          !g.is_suspended &&
+          g.release_status !== "SUSPENDED" &&
+          (Boolean(g.was_previously_suspended) || Boolean(g.republished_at) || Number(g.republish_count) > 0)
+      ),
+    [overview.games]
+  );
+
+  const matchesTimeWindow = useCallback((isoDate, preset) => {
+    if (!preset || preset === "all") return true;
+    if (!isoDate) return false;
+    const ms = new Date(isoDate).getTime();
+    if (Number.isNaN(ms)) return false;
+    const days = preset === "today" ? 1 : preset === "7d" ? 7 : preset === "14d" ? 14 : preset === "30d" ? 30 : 90;
+    return ms >= Date.now() - days * 86400 * 1000;
+  }, []);
+
+  const suspendedGamesByComp = useMemo(() => {
+    const map = new Map();
+    for (const g of suspendedGames) {
+      const c = g.competitor_name || "Ungrouped";
+      map.set(c, (map.get(c) || 0) + 1);
+    }
+    return [...map.entries()]
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  }, [suspendedGames]);
+
+  const filteredSuspendedGames = useMemo(() => {
+    const q = suspendedGamesSearch.trim().toLowerCase();
+    return suspendedGames
+      .filter((g) => {
+        const comp = g.competitor_name || "Ungrouped";
+        if (suspendedGamesCompFilter !== "all" && comp !== suspendedGamesCompFilter) return false;
+        if (!matchesTimeWindow(g.suspended_at || g.last_suspended_at, suspendedGamesTimeFilter)) return false;
+        if (q) {
+          const hay = `${g.title || ""} ${g.package_name || ""} ${g.publisher_name || ""} ${comp}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => String(b.suspended_at || "").localeCompare(String(a.suspended_at || "")));
+  }, [suspendedGames, suspendedGamesCompFilter, suspendedGamesTimeFilter, suspendedGamesSearch, matchesTimeWindow]);
+
+  const republishedByComp = useMemo(() => {
+    const map = new Map();
+    for (const g of republishedGames) {
+      const c = g.competitor_name || "Ungrouped";
+      map.set(c, (map.get(c) || 0) + 1);
+    }
+    return [...map.entries()]
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  }, [republishedGames]);
+
+  const filteredRepublishedGames = useMemo(() => {
+    const q = republishedSearch.trim().toLowerCase();
+    return republishedGames
+      .filter((g) => {
+        const comp = g.competitor_name || "Ungrouped";
+        if (republishedCompFilter !== "all" && comp !== republishedCompFilter) return false;
+        if (!matchesTimeWindow(g.republished_at, republishedTimeFilter)) return false;
+        if (q) {
+          const hay = `${g.title || ""} ${g.package_name || ""} ${g.publisher_name || ""} ${comp}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => String(b.republished_at || "").localeCompare(String(a.republished_at || "")));
+  }, [republishedGames, republishedCompFilter, republishedTimeFilter, republishedSearch, matchesTimeWindow]);
+
+  const handleRunAvailabilityCheck = useCallback(async () => {
+    if (!isAdmin || checkingAvailability) return;
+    setCheckingAvailability(true);
+    try {
+      const res = await fetcher(`${API_BASE}/api/play/availability-check`, { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Failed to start availability check.");
+      AtlasFeedback.toast("Daily suspension & republish check started in background.", { tone: "success" });
+    } catch (err) {
+      AtlasFeedback.toast(err.message || "Failed to start availability check.", { tone: "error" });
+    } finally {
+      setCheckingAvailability(false);
+    }
+  }, [isAdmin, checkingAvailability, fetcher]);
 
   const suspendedByCompetitor = useMemo(() => {
     const map = new Map();
@@ -2449,9 +2582,48 @@ function PlayStoreIntelligenceView({
           <AtlasIcon name="block" size={15} className="text-sem-danger" />
           Suspended Accounts ({suspendedPublishers.length.toLocaleString()})
         </button>
+        <button
+          type="button"
+          onClick={() => setAppTypeFilter("suspended_games")}
+          className={`h-9 px-3.5 text-[13px] font-medium rounded-lg transition-colors relative flex items-center gap-1.5 tabular-nums ${
+            appTypeFilter === "suspended_games"
+              ? "text-text-main font-semibold after:absolute after:bottom-[-5px] after:left-0 after:right-0 after:h-[2px] after:rounded-full after:bg-btn-primary"
+              : "text-text-muted hover:text-text-main"
+          }`}
+        >
+          <AtlasIcon name="unpublished" size={15} className="text-sem-warning" />
+          Suspended Games ({suspendedGames.length.toLocaleString()})
+        </button>
+        <button
+          type="button"
+          onClick={() => setAppTypeFilter("republished_games")}
+          className={`h-9 px-3.5 text-[13px] font-medium rounded-lg transition-colors relative flex items-center gap-1.5 tabular-nums ${
+            appTypeFilter === "republished_games"
+              ? "text-text-main font-semibold after:absolute after:bottom-[-5px] after:left-0 after:right-0 after:h-[2px] after:rounded-full after:bg-btn-primary"
+              : "text-text-muted hover:text-text-main"
+          }`}
+        >
+          <AtlasIcon name="restore" size={15} className="text-sem-success" />
+          Republished ({republishedGames.length.toLocaleString()})
+        </button>
       </div>
 
       {/* HEADER */}
+      {syncError && (
+        <div className="rounded-xl border border-sem-warning/40 bg-sem-warning/10 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-text-main">
+          <div className="flex items-center gap-2 min-w-0">
+            <AtlasIcon name="warning" size={15} className="text-sem-warning shrink-0" />
+            <span className="truncate">{syncError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void loadOverview({ fresh: true })}
+            className="h-7 px-3 rounded-lg bg-surface-solid border border-border-subtle hover:border-border-strong text-xs font-medium shrink-0"
+          >
+            Retry Sync
+          </button>
+        </div>
+      )}
       <PageHeader
         title="Play Store Intelligence"
         badge={
@@ -3799,8 +3971,219 @@ function PlayStoreIntelligenceView({
         </div>
       ) : null}
 
+      {/* SUSPENDED GAMES TAB VIEW */}
+      {appTypeFilter === "suspended_games" && (
+        <div className="bg-surface-solid border border-border-subtle rounded-xl p-5 flex flex-col gap-4">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-[15px] font-semibold text-text-main flex items-center gap-2">
+                <AtlasIcon name="unpublished" size={17} className="text-sem-warning" />
+                <span>Suspended / Unpublished Games ({filteredSuspendedGames.length} of {suspendedGames.length})</span>
+              </h2>
+              <p className="text-xs text-text-muted mt-0.5">
+                Games detected as unpublished/404 on Google Play. Atlas checks daily for newly suspended titles and republishes.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {isAdmin && (
+                <button
+                  type="button"
+                  disabled={checkingAvailability}
+                  onClick={handleRunAvailabilityCheck}
+                  className="h-9 px-3 rounded-lg bg-btn-primary hover:bg-btn-primary-hover text-btn-primary-fg text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <AtlasIcon name={checkingAvailability ? "progress_activity" : "sync"} size={14} className={checkingAvailability ? "animate-spin" : ""} />
+                  {checkingAvailability ? "Starting..." : "Check Now"}
+                </button>
+              )}
+              <select
+                value={suspendedGamesTimeFilter}
+                onChange={(e) => setSuspendedGamesTimeFilter(e.target.value)}
+                className="h-9 px-2.5 rounded-lg bg-input-bg border border-border-subtle text-xs text-text-main outline-none"
+              >
+                <option value="all">All Time</option>
+                <option value="today">Last 24h</option>
+                <option value="7d">Last 7 Days</option>
+                <option value="14d">Last 14 Days</option>
+                <option value="30d">Last 30 Days</option>
+                <option value="90d">Last 90 Days</option>
+              </select>
+              <AtlasSelect
+                value={suspendedGamesCompFilter}
+                onChange={(val) => setSuspendedGamesCompFilter(val)}
+                options={[
+                  { value: "all", label: `All Competitors (${suspendedGames.length})`, icon: "public" },
+                  ...suspendedGamesByComp.map((c) => ({ value: c.name, label: `${c.name} (${c.count})`, icon: "folder" }))
+                ]}
+                ariaLabel="Filter suspended games by competitor"
+                placeholder="All Competitors"
+              />
+              <input
+                type="text"
+                value={suspendedGamesSearch}
+                onChange={(e) => setSuspendedGamesSearch(e.target.value)}
+                placeholder="Search title, package, competitor..."
+                className="h-9 px-3 rounded-lg bg-input-bg border border-border-subtle text-xs text-text-main placeholder:text-text-muted focus:border-accent outline-none w-52"
+              />
+            </div>
+          </div>
+
+          {filteredSuspendedGames.length === 0 ? (
+            <div className="py-12 text-center text-sm text-text-muted border border-dashed border-border-subtle rounded-xl">
+              No suspended games match the selected filters.
+            </div>
+          ) : (
+            <div className="overflow-x-auto border border-border-subtle rounded-xl max-h-[540px] overflow-y-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-input-bg text-text-muted uppercase tracking-wider text-[11px] sticky top-0 z-10 border-b border-border-subtle">
+                  <tr>
+                    <th className="py-3 px-4 font-semibold">Game</th>
+                    <th className="py-3 px-3 font-semibold">Account</th>
+                    <th className="py-3 px-3 font-semibold">Competitor</th>
+                    <th className="py-3 px-3 text-right font-semibold">Real Installs</th>
+                    <th className="py-3 px-3 text-right font-semibold">Original Release</th>
+                    <th className="py-3 px-4 text-right font-semibold">Suspended On</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border-subtle">
+                  {filteredSuspendedGames.slice(0, 200).map((g) => (
+                    <tr
+                      key={`susp-${g.package_name}-${g.publisher_id || g.publisher_name}`}
+                      onClick={() => setActiveGameDrawer(g)}
+                      className="hover:bg-input-bg/50 cursor-pointer transition-colors"
+                    >
+                      <td className="py-2.5 px-4">
+                        <div className="flex items-center gap-2.5 min-w-0 max-w-xs">
+                          {g.icon && <img src={g.icon} alt="" className="w-8 h-8 rounded-lg object-cover border border-border-subtle shrink-0" loading="lazy" />}
+                          <div className="min-w-0">
+                            <div className="font-semibold text-text-main truncate">{g.title}</div>
+                            <div className="text-[11px] font-mono text-text-muted truncate">{g.package_name}</div>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3 text-text-muted">{getDisplayName(g.publisher_name)}</td>
+                      <td className="py-2.5 px-3">{g.competitor_name ? <Badge tone="accent">{g.competitor_name}</Badge> : "—"}</td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-text-main">
+                        {g.real_installs != null ? Number(g.real_installs).toLocaleString() : g.installs || "0"}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono text-text-muted tabular-nums">
+                        {g.original_release_date ? String(g.original_release_date).slice(0, 10) : "—"}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono text-sem-danger tabular-nums">
+                        {g.suspended_at ? String(g.suspended_at).slice(0, 10) : "—"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* REPUBLISHED GAMES TAB VIEW */}
+      {appTypeFilter === "republished_games" && (
+        <div className="bg-surface-solid border border-border-subtle rounded-xl p-5 flex flex-col gap-4">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-[15px] font-semibold text-text-main flex items-center gap-2">
+                <AtlasIcon name="restore" size={17} className="text-sem-success" />
+                <span>Republished Games ({filteredRepublishedGames.length} of {republishedGames.length})</span>
+              </h2>
+              <p className="text-xs text-text-muted mt-0.5">
+                Games that were previously unpublished/suspended on Google Play and later came back live.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={republishedTimeFilter}
+                onChange={(e) => setRepublishedTimeFilter(e.target.value)}
+                className="h-9 px-2.5 rounded-lg bg-input-bg border border-border-subtle text-xs text-text-main outline-none"
+              >
+                <option value="all">All Time</option>
+                <option value="7d">Last 7 Days</option>
+                <option value="14d">Last 14 Days</option>
+                <option value="30d">Last 30 Days</option>
+                <option value="90d">Last 90 Days</option>
+              </select>
+              <AtlasSelect
+                value={republishedCompFilter}
+                onChange={(val) => setRepublishedCompFilter(val)}
+                options={[
+                  { value: "all", label: `All Competitors (${republishedGames.length})`, icon: "public" },
+                  ...republishedByComp.map((c) => ({ value: c.name, label: `${c.name} (${c.count})`, icon: "folder" }))
+                ]}
+                ariaLabel="Filter republished games by competitor"
+                placeholder="All Competitors"
+              />
+              <input
+                type="text"
+                value={republishedSearch}
+                onChange={(e) => setRepublishedSearch(e.target.value)}
+                placeholder="Search title, package, competitor..."
+                className="h-9 px-3 rounded-lg bg-input-bg border border-border-subtle text-xs text-text-main placeholder:text-text-muted focus:border-accent outline-none w-52"
+              />
+            </div>
+          </div>
+
+          {filteredRepublishedGames.length === 0 ? (
+            <div className="py-12 text-center text-sm text-text-muted border border-dashed border-border-subtle rounded-xl">
+              No republished games detected yet.
+            </div>
+          ) : (
+            <div className="overflow-x-auto border border-border-subtle rounded-xl max-h-[540px] overflow-y-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-input-bg text-text-muted uppercase tracking-wider text-[11px] sticky top-0 z-10 border-b border-border-subtle">
+                  <tr>
+                    <th className="py-3 px-4 font-semibold">Game</th>
+                    <th className="py-3 px-3 font-semibold">Account</th>
+                    <th className="py-3 px-3 font-semibold">Competitor</th>
+                    <th className="py-3 px-3 text-right font-semibold">Real Installs</th>
+                    <th className="py-3 px-3 text-right font-semibold">Previously Suspended</th>
+                    <th className="py-3 px-4 text-right font-semibold">Republished On</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border-subtle">
+                  {filteredRepublishedGames.slice(0, 200).map((g) => (
+                    <tr
+                      key={`repub-${g.package_name}-${g.publisher_id || g.publisher_name}`}
+                      onClick={() => setActiveGameDrawer(g)}
+                      className="hover:bg-input-bg/50 cursor-pointer transition-colors"
+                    >
+                      <td className="py-2.5 px-4">
+                        <div className="flex items-center gap-2.5 min-w-0 max-w-xs">
+                          {g.icon && <img src={g.icon} alt="" className="w-8 h-8 rounded-lg object-cover border border-border-subtle shrink-0" loading="lazy" />}
+                          <div className="min-w-0">
+                            <div className="font-semibold text-text-main truncate flex items-center gap-1.5">
+                              <span className="truncate">{g.title}</span>
+                              <Badge tone="success">Republished</Badge>
+                            </div>
+                            <div className="text-[11px] font-mono text-text-muted truncate">{g.package_name}</div>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3 text-text-muted">{getDisplayName(g.publisher_name)}</td>
+                      <td className="py-2.5 px-3">{g.competitor_name ? <Badge tone="accent">{g.competitor_name}</Badge> : "—"}</td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-text-main">
+                        {g.real_installs != null ? Number(g.real_installs).toLocaleString() : g.installs || "0"}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono text-text-muted tabular-nums">
+                        {g.last_suspended_at ? String(g.last_suspended_at).slice(0, 10) : "—"}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono text-sem-success tabular-nums">
+                        {g.republished_at ? String(g.republished_at).slice(0, 10) : "—"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* GAME DIRECTORY TABLE */}
-      {appTypeFilter !== "suspended_accounts" && (
+      {appTypeFilter !== "suspended_accounts" && appTypeFilter !== "suspended_games" && appTypeFilter !== "republished_games" && (
       <div
         ref={catalogSectionRef}
         className="bg-surface-solid border border-border-subtle rounded-xl p-5 flex flex-col gap-4"
@@ -4013,6 +4396,15 @@ function PlayStoreIntelligenceView({
                                     title={g.monetization_hint_evidence ? `Likely Paid: "${g.monetization_hint_evidence}"` : "Likely Paid based on developer metadata"}
                                   >
                                     Likely Paid
+                                  </Badge>
+                                )}
+                                {(g.was_previously_suspended || g.republished_at || Number(g.republish_count) > 0) && (
+                                  <Badge
+                                    tone="success"
+                                    className="cursor-help"
+                                    title={`Previously suspended${g.last_suspended_at ? ` on ${String(g.last_suspended_at).slice(0, 10)}` : ""} → Republished${g.republished_at ? ` on ${String(g.republished_at).slice(0, 10)}` : ""}`}
+                                  >
+                                    Republished
                                   </Badge>
                                 )}
                                 {(g.reskin_confirmed || g.is_likely_reskin) && (

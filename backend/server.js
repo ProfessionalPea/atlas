@@ -369,10 +369,17 @@ const allowedCorsOrigins = new Set(
     .filter(Boolean)
 );
 
+function isAllowedVercelPreviewOrigin(origin) {
+  const norm = normalizeOrigin(origin);
+  if (!norm) return false;
+  return /^https:\/\/atlas(?:-[a-z0-9-]+)?\.vercel\.app$/i.test(norm);
+}
+
 const corsOptions = {
   origin(origin, callback) {
     if (!origin) return callback(null, true);
-    return callback(null, allowedCorsOrigins.has(normalizeOrigin(origin)));
+    const norm = normalizeOrigin(origin);
+    return callback(null, allowedCorsOrigins.has(norm) || isAllowedVercelPreviewOrigin(norm));
   },
   credentials: true,
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],

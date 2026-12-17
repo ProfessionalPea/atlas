@@ -241,6 +241,11 @@ export default function QuickGameLookupModal({
                   <div className="text-sm font-bold font-mono text-text-main mt-0.5">
                     {g.rating ? `${Number(g.rating).toFixed(1)} ★` : "—"} ({Number(g.review_count || 0).toLocaleString()})
                   </div>
+                  {Number(g.written_reviews_count || 0) > 0 && (
+                    <div className="text-[10px] text-text-muted mt-0.5">
+                      {Number(g.written_reviews_count).toLocaleString()} written reviews
+                    </div>
+                  )}
                 </div>
                 <div className="p-3 rounded-xl bg-input-bg/60 border border-border-subtle">
                   <div className="text-[11px] text-text-muted uppercase">Original Release</div>
@@ -291,6 +296,48 @@ export default function QuickGameLookupModal({
                       </button>
                     </>
                   )}
+                </div>
+              )}
+
+              {/* Rating Histogram & Top Reviews */}
+              {g.rating_histogram && (
+                <div className="p-3.5 rounded-xl bg-input-bg/40 border border-border-subtle space-y-1.5">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-text-muted">Rating Breakdown</div>
+                  {[5, 4, 3, 2, 1].map((star) => {
+                    const count = Number(g.rating_histogram[star] || 0);
+                    const total = [5, 4, 3, 2, 1].reduce((s, k) => s + Number(g.rating_histogram[k] || 0), 0);
+                    const pct = total > 0 ? Math.round((count / total) * 100) : 0;
+                    return (
+                      <div key={star} className="flex items-center gap-2 text-[11px]">
+                        <span className="w-6 font-mono text-text-muted shrink-0">{star}★</span>
+                        <div className="flex-1 h-1.5 rounded-full bg-surface-solid overflow-hidden border border-border-subtle">
+                          <div className="h-full bg-sem-warning" style={{ width: `${pct}%` }} />
+                        </div>
+                        <span className="w-12 text-right font-mono text-text-muted tabular-nums">{count.toLocaleString()}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {Array.isArray(g.sample_reviews) && g.sample_reviews.length > 0 && (
+                <div className="p-3.5 rounded-xl bg-input-bg/40 border border-border-subtle space-y-2.5">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-text-muted">
+                    Top Play Store Reviews ({g.sample_reviews.length})
+                  </div>
+                  <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                    {g.sample_reviews.map((rev, idx) => (
+                      <div key={rev.id || idx} className="p-2.5 rounded-lg bg-surface-solid border border-border-subtle text-xs space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-text-main truncate">{rev.userName}</span>
+                          <span className="font-mono text-[11px] text-sem-warning shrink-0">
+                            {rev.score}★{rev.date ? ` · ${String(rev.date).slice(0, 10)}` : ""}
+                          </span>
+                        </div>
+                        <p className="text-text-muted leading-relaxed">{rev.text}</p>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
 

@@ -274,7 +274,15 @@ function parsePlayStoreDs5Html(html, packageName = '') {
   const icon = getAtPath(data, [1, 2, 95, 0, 3, 2]) || null;
   const headerImage = getAtPath(data, [1, 2, 96, 0, 3, 2]) || null;
   const ratingRaw = getAtPath(data, [1, 2, 51, 0, 1]);
-  const ratingsCountRaw = getAtPath(data, [1, 2, 51, 2, 1]);
+  const ratingsCountRaw = getAtPath(data, [1, 2, 51, 2, 1]) ?? getAtPath(data, [1, 2, 51, 3, 1]);
+  const parsedRating =
+    ratingRaw != null && ratingRaw !== '' && Number.isFinite(Number(ratingRaw)) && Number(ratingRaw) > 0
+      ? Number(ratingRaw)
+      : null;
+  const parsedRatingsCount =
+    ratingsCountRaw != null && ratingsCountRaw !== '' && Number.isFinite(Number(ratingsCountRaw))
+      ? Math.max(0, Math.trunc(Number(ratingsCountRaw)))
+      : null;
 
   const subcategories = extractSubcategoriesFromDs5(data, title || packageName, `${shortDescription} ${longDescription}`);
 
@@ -315,8 +323,8 @@ function parsePlayStoreDs5Html(html, packageName = '') {
     longDescription,
     icon,
     headerImage,
-    rating: Number.isFinite(Number(ratingRaw)) ? Number(ratingRaw) : null,
-    ratingsCount: Number.isFinite(Number(ratingsCountRaw)) ? Math.trunc(Number(ratingsCountRaw)) : null,
+    rating: parsedRating,
+    ratingsCount: parsedRatingsCount,
     preregister,
     offerMicros,
     originalPriceMicros,
