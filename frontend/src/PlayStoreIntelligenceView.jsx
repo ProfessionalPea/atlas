@@ -2542,14 +2542,14 @@ function PlayStoreIntelligenceView({
   return (
     <div className="flex flex-col w-full gap-5 atlas-page-enter">
       {/* ALL / GAMES / APPS SEGMENT SWITCHER */}
-      <div className="flex items-center gap-1 overflow-x-auto whitespace-nowrap custom-scrollbar border-b border-border-subtle pb-1 -mt-1">
+      <div className="flex items-center gap-1 overflow-x-auto overflow-y-hidden whitespace-nowrap custom-scrollbar border-b border-border-subtle -mt-1">
         <button
           type="button"
           onClick={() => setAppTypeFilter("all")}
-          className={`h-9 px-3.5 text-[13px] font-medium rounded-lg transition-colors relative tabular-nums ${
+          className={`h-9 px-3.5 text-[13px] font-medium rounded-t-lg transition-colors border-b-2 tabular-nums ${
             appTypeFilter === "all"
-              ? "text-text-main font-semibold after:absolute after:bottom-[-5px] after:left-0 after:right-0 after:h-[2px] after:rounded-full after:bg-btn-primary"
-              : "text-text-muted hover:text-text-main"
+              ? "text-text-main font-semibold border-btn-primary"
+              : "text-text-muted hover:text-text-main border-transparent"
           }`}
         >
           All ({overview.games.length.toLocaleString()})
@@ -2557,10 +2557,10 @@ function PlayStoreIntelligenceView({
         <button
           type="button"
           onClick={() => setAppTypeFilter("game")}
-          className={`h-9 px-3.5 text-[13px] font-medium rounded-lg transition-colors relative flex items-center gap-1.5 tabular-nums ${
+          className={`h-9 px-3.5 text-[13px] font-medium rounded-t-lg transition-colors border-b-2 flex items-center gap-1.5 tabular-nums ${
             appTypeFilter === "game"
-              ? "text-text-main font-semibold after:absolute after:bottom-[-5px] after:left-0 after:right-0 after:h-[2px] after:rounded-full after:bg-btn-primary"
-              : "text-text-muted hover:text-text-main"
+              ? "text-text-main font-semibold border-btn-primary"
+              : "text-text-muted hover:text-text-main border-transparent"
           }`}
         >
           <AtlasIcon name="sports_esports" size={15} />
@@ -2569,10 +2569,10 @@ function PlayStoreIntelligenceView({
         <button
           type="button"
           onClick={() => setAppTypeFilter("app")}
-          className={`h-9 px-3.5 text-[13px] font-medium rounded-lg transition-colors relative flex items-center gap-1.5 tabular-nums ${
+          className={`h-9 px-3.5 text-[13px] font-medium rounded-t-lg transition-colors border-b-2 flex items-center gap-1.5 tabular-nums ${
             appTypeFilter === "app"
-              ? "text-text-main font-semibold after:absolute after:bottom-[-5px] after:left-0 after:right-0 after:h-[2px] after:rounded-full after:bg-btn-primary"
-              : "text-text-muted hover:text-text-main"
+              ? "text-text-main font-semibold border-btn-primary"
+              : "text-text-muted hover:text-text-main border-transparent"
           }`}
         >
           <AtlasIcon name="apps" size={15} />
@@ -2581,10 +2581,10 @@ function PlayStoreIntelligenceView({
         <button
           type="button"
           onClick={() => setAppTypeFilter("suspended_accounts")}
-          className={`h-9 px-3.5 text-[13px] font-medium rounded-lg transition-colors relative flex items-center gap-1.5 tabular-nums ${
+          className={`h-9 px-3.5 text-[13px] font-medium rounded-t-lg transition-colors border-b-2 flex items-center gap-1.5 tabular-nums ${
             appTypeFilter === "suspended_accounts"
-              ? "text-text-main font-semibold after:absolute after:bottom-[-5px] after:left-0 after:right-0 after:h-[2px] after:rounded-full after:bg-btn-primary"
-              : "text-text-muted hover:text-text-main"
+              ? "text-text-main font-semibold border-btn-primary"
+              : "text-text-muted hover:text-text-main border-transparent"
           }`}
         >
           <AtlasIcon name="block" size={15} className="text-sem-danger" />
@@ -2593,10 +2593,10 @@ function PlayStoreIntelligenceView({
         <button
           type="button"
           onClick={() => setAppTypeFilter("suspended_games")}
-          className={`h-9 px-3.5 text-[13px] font-medium rounded-lg transition-colors relative flex items-center gap-1.5 tabular-nums ${
+          className={`h-9 px-3.5 text-[13px] font-medium rounded-t-lg transition-colors border-b-2 flex items-center gap-1.5 tabular-nums ${
             appTypeFilter === "suspended_games"
-              ? "text-text-main font-semibold after:absolute after:bottom-[-5px] after:left-0 after:right-0 after:h-[2px] after:rounded-full after:bg-btn-primary"
-              : "text-text-muted hover:text-text-main"
+              ? "text-text-main font-semibold border-btn-primary"
+              : "text-text-muted hover:text-text-main border-transparent"
           }`}
         >
           <AtlasIcon name="unpublished" size={15} className="text-sem-warning" />
@@ -2605,10 +2605,10 @@ function PlayStoreIntelligenceView({
         <button
           type="button"
           onClick={() => setAppTypeFilter("republished_games")}
-          className={`h-9 px-3.5 text-[13px] font-medium rounded-lg transition-colors relative flex items-center gap-1.5 tabular-nums ${
+          className={`h-9 px-3.5 text-[13px] font-medium rounded-t-lg transition-colors border-b-2 flex items-center gap-1.5 tabular-nums ${
             appTypeFilter === "republished_games"
-              ? "text-text-main font-semibold after:absolute after:bottom-[-5px] after:left-0 after:right-0 after:h-[2px] after:rounded-full after:bg-btn-primary"
-              : "text-text-muted hover:text-text-main"
+              ? "text-text-main font-semibold border-btn-primary"
+              : "text-text-muted hover:text-text-main border-transparent"
           }`}
         >
           <AtlasIcon name="restore" size={15} className="text-sem-success" />
@@ -3068,6 +3068,8 @@ function PlayStoreIntelligenceView({
           />
         )}
 
+      {!["suspended_accounts", "suspended_games", "republished_games"].includes(appTypeFilter) && (
+        <>
       {/* INLINE FILTER & SCOPE TOOLBAR (Borderless top strip + hairline dividers) */}
       <div className="flex flex-col gap-3 border-y border-border-subtle py-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -3270,17 +3272,6 @@ function PlayStoreIntelligenceView({
             {/* Admin Shortcuts: Competitor Batches + Lists */}
             {isAdmin && (
               <div className="flex items-center gap-1.5">
-                {activeGroupObj && (
-                  <button
-                    type="button"
-                    onClick={() => openBatchManager(activeGroupObj)}
-                    title={`Edit competitor batch "${activeGroupObj.name}"`}
-                    className="h-9 px-2.5 rounded-lg bg-surface-solid border border-border-subtle hover:border-border-strong text-text-main text-xs font-medium transition flex items-center gap-1"
-                  >
-                    <AtlasIcon name="edit" size={14} />
-                    Edit Batch
-                  </button>
-                )}
                 <button
                   type="button"
                   onClick={() => openBatchManager(null)}
@@ -3348,22 +3339,6 @@ function PlayStoreIntelligenceView({
               <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
-                  disabled={scanStatus.running}
-                  onClick={() => {
-                    const pubIds = Array.isArray(activeGroupObj.publisher_ids) ? activeGroupObj.publisher_ids : [];
-                    handleStartScan({
-                      mode: "group",
-                      groupId: activeGroupObj.id,
-                      publisherIds: pubIds.length > 0 ? pubIds : undefined
-                    });
-                  }}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg atlas-badge-success border text-xs font-medium hover:opacity-90 disabled:opacity-50 transition shrink-0"
-                >
-                  <AtlasIcon name="refresh" size={13} />
-                  Update Batch ({activeGroupObj.account_count || (activeGroupObj.publisher_ids || []).length || 0})
-                </button>
-                <button
-                  type="button"
                   onClick={() => openBatchManager(activeGroupObj)}
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface-solid border border-border-subtle hover:border-border-strong text-text-main text-xs font-medium transition shrink-0"
                 >
@@ -3388,15 +3363,6 @@ function PlayStoreIntelligenceView({
             >
               <AtlasIcon name="add_link" size={13} />
               Add Accounts
-            </button>
-            <button
-              type="button"
-              disabled={scanStatus.running || !activeListObj.account_count}
-              onClick={() => handleRescanList(activeListObj)}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg atlas-badge-success border text-xs font-medium hover:opacity-90 disabled:opacity-50"
-            >
-              <AtlasIcon name="refresh" size={13} />
-              Re-scan ({activeListObj.account_count})
             </button>
             <button
               type="button"
@@ -3846,20 +3812,6 @@ function PlayStoreIntelligenceView({
             </div>
           </div>
           <div className="flex items-center gap-2">
-            {["all", "free", "paid"].map((mode) => (
-              <button
-                key={mode}
-                type="button"
-                onClick={() => setSelectedPricing(mode)}
-                className={`h-8 px-3 rounded-lg text-xs font-medium capitalize transition ${
-                  selectedPricing === mode
-                    ? "bg-btn-primary text-btn-primary-fg font-semibold"
-                    : "bg-input-bg text-text-muted border border-border-subtle hover:text-text-main"
-                }`}
-              >
-                {mode}
-              </button>
-            ))}
             <button
               type="button"
               onClick={() => setSelectedPublisher("all")}
@@ -3869,6 +3821,8 @@ function PlayStoreIntelligenceView({
             </button>
           </div>
         </div>
+      )}
+        </>
       )}
 
       {/* SUSPENDED ACCOUNTS TAB VIEW */}
@@ -4058,25 +4012,6 @@ function PlayStoreIntelligenceView({
               <table className="w-full text-left text-xs">
                 <thead className="bg-input-bg text-text-muted uppercase tracking-wider text-[11px] sticky top-0 z-10 border-b border-border-subtle">
                   <tr>
-                    <th className="py-3 pl-3 pr-1 w-8">
-                      <input
-                        type="checkbox"
-                        aria-label="Select all visible games"
-                        checked={
-                          filteredGames.slice(0, visibleRowCount).length > 0 &&
-                          filteredGames.slice(0, visibleRowCount).every((g) => selectedPkgSet.has(g.package_name))
-                        }
-                        onChange={(e) => {
-                          const visible = filteredGames.slice(0, visibleRowCount);
-                          setSelectedPkgSet((prev) => {
-                            const next = new Set(prev);
-                            if (e.target.checked) visible.forEach((g) => next.add(g.package_name));
-                            else visible.forEach((g) => next.delete(g.package_name));
-                            return next;
-                          });
-                        }}
-                      />
-                    </th>
                     <th className="py-3 px-4 font-semibold">Game</th>
                     <th className="py-3 px-3 font-semibold">Account</th>
                     <th className="py-3 px-3 font-semibold">Competitor</th>
@@ -4175,25 +4110,6 @@ function PlayStoreIntelligenceView({
               <table className="w-full text-left text-xs">
                 <thead className="bg-input-bg text-text-muted uppercase tracking-wider text-[11px] sticky top-0 z-10 border-b border-border-subtle">
                   <tr>
-                    <th className="py-3 pl-3 pr-1 w-8">
-                      <input
-                        type="checkbox"
-                        aria-label="Select all visible games"
-                        checked={
-                          filteredGames.slice(0, visibleRowCount).length > 0 &&
-                          filteredGames.slice(0, visibleRowCount).every((g) => selectedPkgSet.has(g.package_name))
-                        }
-                        onChange={(e) => {
-                          const visible = filteredGames.slice(0, visibleRowCount);
-                          setSelectedPkgSet((prev) => {
-                            const next = new Set(prev);
-                            if (e.target.checked) visible.forEach((g) => next.add(g.package_name));
-                            else visible.forEach((g) => next.delete(g.package_name));
-                            return next;
-                          });
-                        }}
-                      />
-                    </th>
                     <th className="py-3 px-4 font-semibold">Game</th>
                     <th className="py-3 px-3 font-semibold">Account</th>
                     <th className="py-3 px-3 font-semibold">Competitor</th>

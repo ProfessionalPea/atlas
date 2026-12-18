@@ -953,6 +953,11 @@ export default function MarketSummaryView({
               Discovered in Atlas
             </span>
           )}
+          {dateBasis === "release_date" && (
+            <span className="px-2 py-0.5 rounded-md bg-input-bg border border-border-subtle text-text-main">
+              Launch Date
+            </span>
+          )}
           {selectedCompetitorLabel && (
             <span className="px-2 py-0.5 rounded-md bg-input-bg border border-border-subtle text-text-main">
               {selectedCompetitorLabel}
@@ -1029,7 +1034,13 @@ export default function MarketSummaryView({
                 <div className="bg-surface-solid border border-border-subtle rounded-xl overflow-hidden">
                   <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 sm:divide-x divide-border-subtle">
                     <div className="px-4 py-3 flex flex-col justify-between min-w-0">
-                      <span className="text-xs text-text-muted">New releases</span>
+                      <span className="text-xs text-text-muted">
+                        {dateBasis === "release_date"
+                          ? "New launches"
+                          : dateBasis === "first_seen_at"
+                            ? "Discovered titles"
+                            : "Updated titles"}
+                      </span>
                       <div className="mt-1 flex items-baseline gap-2 min-w-0">
                         <span className="text-lg sm:text-[20px] font-semibold tracking-[-0.02em] text-text-main tabular-nums">
                           {Number(k.newReleasesCount || 0).toLocaleString()}

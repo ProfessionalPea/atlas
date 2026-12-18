@@ -1874,17 +1874,6 @@ function AmazonIntelligenceView({ isAdmin = false }) {
             {/* Admin Shortcuts: Competitor Batches + Lists */}
             {isAdmin && (
               <div className="flex items-center gap-1.5">
-                {activeGroupObj && (
-                  <button
-                    type="button"
-                    onClick={() => openBatchManager(activeGroupObj)}
-                    title={`Edit competitor batch "${activeGroupObj.name}"`}
-                    className="h-9 px-2.5 rounded-lg bg-surface-solid border border-border-subtle hover:border-border-strong text-text-main text-xs font-medium transition flex items-center gap-1"
-                  >
-                    <AtlasIcon name="edit" size={14} />
-                    Edit Batch
-                  </button>
-                )}
                 <button
                   type="button"
                   onClick={() => openBatchManager(null)}
@@ -2398,20 +2387,6 @@ function AmazonIntelligenceView({ isAdmin = false }) {
             </div>
           </div>
           <div className="flex items-center gap-2">
-            {["all", "free", "paid"].map((mode) => (
-              <button
-                key={mode}
-                type="button"
-                onClick={() => setSelectedPricing(mode)}
-                className={`h-8 px-3 rounded-lg text-xs font-medium capitalize transition ${
-                  selectedPricing === mode
-                    ? "bg-btn-primary text-btn-primary-fg font-semibold"
-                    : "bg-input-bg text-text-muted border border-border-subtle hover:text-text-main"
-                }`}
-              >
-                {mode}
-              </button>
-            ))}
             <button
               type="button"
               onClick={() => setSelectedPublisher("all")}
