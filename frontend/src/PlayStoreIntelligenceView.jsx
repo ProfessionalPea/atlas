@@ -18,6 +18,12 @@ import {
   broadcastCatalogueUpdate,
   onCatalogueUpdate
 } from "./lib/atlasCache.js";
+import {
+  PLAY_SUBTAB_TO_PATH,
+  resolvePlayStoreSubTab,
+  isPlainLeftClick,
+  pushAtlasPath
+} from "./lib/atlasRouting.js";
 import { AtlasFeedback } from "./AtlasFeedback.jsx";
 import AtlasIcon from "./components/ui/AtlasIcon.jsx";
 import {
@@ -184,31 +190,29 @@ function PlayStoreIntelligenceView({
   // App vs Game Top-Level Category Filter state (synced with /playstore/* URLs)
   const [appTypeFilter, setAppTypeFilter] = useState(() => {
     if (typeof window !== "undefined") {
-      const p = window.location.pathname.toLowerCase();
-      if (p === "/playstore/games") return "game";
-      if (p === "/playstore/apps") return "app";
-      if (p === "/playstore/suspended-accounts") return "suspended_accounts";
-      if (p === "/playstore/suspended-games") return "suspended_games";
-      if (p === "/playstore/republished") return "republished_games";
+      const fromUrl = resolvePlayStoreSubTab(window.location.pathname);
+      if (fromUrl) return fromUrl;
     }
     return initialUi.appTypeFilter || "all";
   });
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const map = {
-      all: "/playstore",
-      game: "/playstore/games",
-      app: "/playstore/apps",
-      suspended_accounts: "/playstore/suspended-accounts",
-      suspended_games: "/playstore/suspended-games",
-      republished_games: "/playstore/republished"
-    };
-    const target = map[appTypeFilter] || "/playstore";
-    if (window.location.pathname.toLowerCase() !== target) {
-      window.history.replaceState({ tab: "playStore", sub: appTypeFilter }, "", target);
+    const target = PLAY_SUBTAB_TO_PATH[appTypeFilter] || "/playstore";
+    if (resolvePlayStoreSubTab(window.location.pathname) !== null) {
+      pushAtlasPath(target, { tab: "playStore", sub: appTypeFilter });
     }
   }, [appTypeFilter]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onPopState = () => {
+      const next = resolvePlayStoreSubTab(window.location.pathname);
+      if (next) setAppTypeFilter(next);
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
 
   const [selectedPkgSet, setSelectedPkgSet] = useState(() => new Set());
   const togglePkgSelect = useCallback((pkg, e) => {
@@ -2543,20 +2547,28 @@ function PlayStoreIntelligenceView({
     <div className="flex flex-col w-full gap-5 atlas-page-enter">
       {/* ALL / GAMES / APPS SEGMENT SWITCHER */}
       <div className="flex items-center gap-1 overflow-x-auto overflow-y-hidden whitespace-nowrap custom-scrollbar border-b border-border-subtle -mt-1">
-        <button
-          type="button"
-          onClick={() => setAppTypeFilter("all")}
-          className={`h-9 px-3.5 text-[13px] font-medium rounded-t-lg transition-colors border-b-2 tabular-nums ${
+        <a
+          href={PLAY_SUBTAB_TO_PATH.all}
+          onClick={(e) => {
+            if (!isPlainLeftClick(e)) return;
+            e.preventDefault();
+            setAppTypeFilter("all");
+          }}
+          className={`h-9 px-3.5 text-[13px] font-medium rounded-t-lg transition-colors border-b-2 inline-flex items-center tabular-nums ${
             appTypeFilter === "all"
               ? "text-text-main font-semibold border-btn-primary"
               : "text-text-muted hover:text-text-main border-transparent"
           }`}
         >
           All ({overview.games.length.toLocaleString()})
-        </button>
-        <button
-          type="button"
-          onClick={() => setAppTypeFilter("game")}
+        </a>
+        <a
+          href={PLAY_SUBTAB_TO_PATH.game}
+          onClick={(e) => {
+            if (!isPlainLeftClick(e)) return;
+            e.preventDefault();
+            setAppTypeFilter("game");
+          }}
           className={`h-9 px-3.5 text-[13px] font-medium rounded-t-lg transition-colors border-b-2 flex items-center gap-1.5 tabular-nums ${
             appTypeFilter === "game"
               ? "text-text-main font-semibold border-btn-primary"
@@ -2565,10 +2577,14 @@ function PlayStoreIntelligenceView({
         >
           <AtlasIcon name="sports_esports" size={15} />
           Games ({appCounts.games.toLocaleString()})
-        </button>
-        <button
-          type="button"
-          onClick={() => setAppTypeFilter("app")}
+        </a>
+        <a
+          href={PLAY_SUBTAB_TO_PATH.app}
+          onClick={(e) => {
+            if (!isPlainLeftClick(e)) return;
+            e.preventDefault();
+            setAppTypeFilter("app");
+          }}
           className={`h-9 px-3.5 text-[13px] font-medium rounded-t-lg transition-colors border-b-2 flex items-center gap-1.5 tabular-nums ${
             appTypeFilter === "app"
               ? "text-text-main font-semibold border-btn-primary"
@@ -2577,10 +2593,14 @@ function PlayStoreIntelligenceView({
         >
           <AtlasIcon name="apps" size={15} />
           Apps ({appCounts.apps.toLocaleString()})
-        </button>
-        <button
-          type="button"
-          onClick={() => setAppTypeFilter("suspended_accounts")}
+        </a>
+        <a
+          href={PLAY_SUBTAB_TO_PATH.suspended_accounts}
+          onClick={(e) => {
+            if (!isPlainLeftClick(e)) return;
+            e.preventDefault();
+            setAppTypeFilter("suspended_accounts");
+          }}
           className={`h-9 px-3.5 text-[13px] font-medium rounded-t-lg transition-colors border-b-2 flex items-center gap-1.5 tabular-nums ${
             appTypeFilter === "suspended_accounts"
               ? "text-text-main font-semibold border-btn-primary"
@@ -2589,10 +2609,14 @@ function PlayStoreIntelligenceView({
         >
           <AtlasIcon name="block" size={15} className="text-sem-danger" />
           Suspended Accounts ({suspendedPublishers.length.toLocaleString()})
-        </button>
-        <button
-          type="button"
-          onClick={() => setAppTypeFilter("suspended_games")}
+        </a>
+        <a
+          href={PLAY_SUBTAB_TO_PATH.suspended_games}
+          onClick={(e) => {
+            if (!isPlainLeftClick(e)) return;
+            e.preventDefault();
+            setAppTypeFilter("suspended_games");
+          }}
           className={`h-9 px-3.5 text-[13px] font-medium rounded-t-lg transition-colors border-b-2 flex items-center gap-1.5 tabular-nums ${
             appTypeFilter === "suspended_games"
               ? "text-text-main font-semibold border-btn-primary"
@@ -2601,10 +2625,14 @@ function PlayStoreIntelligenceView({
         >
           <AtlasIcon name="unpublished" size={15} className="text-sem-warning" />
           Suspended Games ({suspendedGames.length.toLocaleString()})
-        </button>
-        <button
-          type="button"
-          onClick={() => setAppTypeFilter("republished_games")}
+        </a>
+        <a
+          href={PLAY_SUBTAB_TO_PATH.republished_games}
+          onClick={(e) => {
+            if (!isPlainLeftClick(e)) return;
+            e.preventDefault();
+            setAppTypeFilter("republished_games");
+          }}
           className={`h-9 px-3.5 text-[13px] font-medium rounded-t-lg transition-colors border-b-2 flex items-center gap-1.5 tabular-nums ${
             appTypeFilter === "republished_games"
               ? "text-text-main font-semibold border-btn-primary"
@@ -2613,7 +2641,7 @@ function PlayStoreIntelligenceView({
         >
           <AtlasIcon name="restore" size={15} className="text-sem-success" />
           Republished ({republishedGames.length.toLocaleString()})
-        </button>
+        </a>
       </div>
 
       {/* HEADER */}

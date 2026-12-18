@@ -7,6 +7,13 @@ import AtlasIcon from "./components/ui/AtlasIcon.jsx";
 import AppearanceMenu from "./components/ui/AppearanceMenu.jsx";
 import { Badge, KpiStrip, PageHeader } from "./components/ui/UiPrimitives.jsx";
 import { getCachedCatalogue, getMemoryCatalogue, setCachedCatalogue } from "./lib/atlasCache.js";
+import {
+  TAB_TO_PATH,
+  resolveTabFromPath,
+  isPathWithinTab,
+  isPlainLeftClick,
+  pushAtlasPath
+} from "./lib/atlasRouting.js";
 import { AtlasFeedback } from "./AtlasFeedback.jsx";
 
 const AmazonIntelligenceView = lazy(() => import("./AmazonIntelligenceView.jsx"));
@@ -616,30 +623,6 @@ function App() {
   const isAdmin = currentUser?.role === "admin";
   const [showChangePasswordModal, setShowChangePasswordModal] = useState(false);
 
-  const TAB_TO_PATH = {
-    summary: "/summary",
-    collections: "/collections",
-    playStore: "/playstore",
-    amazon: "/amazon",
-    automated: "/targets",
-    dashboard: "/dashboard",
-    countryScans: "/country-scans",
-    settings: "/settings"
-  };
-
-  const resolveTabFromPath = (pathname) => {
-    const p = String(pathname || "/").toLowerCase().replace(/\/+$/, "") || "/";
-    if (p === "/summary") return "summary";
-    if (p === "/collections") return "collections";
-    if (p === "/playstore" || p.startsWith("/playstore/")) return "playStore";
-    if (p === "/amazon") return "amazon";
-    if (p === "/targets") return "automated";
-    if (p === "/dashboard") return "dashboard";
-    if (p === "/country-scans") return "countryScans";
-    if (p === "/settings") return "settings";
-    return null;
-  };
-
   const isTabAllowedForUser = useCallback((tabId, userObj = currentUser) => {
     if (!userObj) return false;
     if (userObj.role === "admin") return true;
@@ -679,14 +662,32 @@ function App() {
     }
   }, [currentUser, activeTab, isTabAllowedForUser, getFirstAllowedTab]);
 
+  const navigateToTab = useCallback((tabId, { scrollTop = false } = {}) => {
+    const targetPath = TAB_TO_PATH[tabId] || "/summary";
+    if (typeof window !== "undefined") {
+      const curNorm = window.location.pathname.replace(/\/+$/, "") || "/";
+      if (curNorm.toLowerCase() !== targetPath.toLowerCase()) {
+        pushAtlasPath(targetPath, { tab: tabId });
+        if (activeTab === tabId) {
+          window.dispatchEvent(new PopStateEvent("popstate"));
+        }
+      }
+    }
+    setActiveTab(tabId);
+    if (scrollTop) window.scrollTo({ top: 0, behavior: "smooth" });
+  }, [activeTab]);
+
+  const handleTabLinkClick = useCallback((e, tabId, options = {}) => {
+    if (!isPlainLeftClick(e)) return;
+    e.preventDefault();
+    navigateToTab(tabId, options);
+  }, [navigateToTab]);
+
   useEffect(() => {
     if (typeof window === "undefined" || !currentUser) return;
     const targetPath = TAB_TO_PATH[activeTab] || "/summary";
-    const curPath = window.location.pathname.toLowerCase();
-    if (activeTab === "playStore" && curPath.startsWith("/playstore")) return;
-    if (curPath !== targetPath) {
-      window.history.pushState({ tab: activeTab }, "", targetPath);
-    }
+    if (isPathWithinTab(activeTab, window.location.pathname)) return;
+    pushAtlasPath(targetPath, { tab: activeTab });
   }, [activeTab, currentUser]);
 
   useEffect(() => {
@@ -1297,7 +1298,12 @@ function App() {
       localStorage.setItem(AUTH_USER_KEY, JSON.stringify(res.user));
       setAuthToken(res.token);
       setCurrentUser(res.user);
-      setActiveTab(res.user?.role === "admin" ? "dashboard" : "playStore");
+      const urlTab = typeof window !== "undefined" ? resolveTabFromPath(window.location.pathname) : null;
+      if (urlTab && isTabAllowedForUser(urlTab, res.user)) {
+        setActiveTab(urlTab);
+      } else {
+        setActiveTab(getFirstAllowedTab(res.user));
+      }
       setUsernameInput("");
       setPasswordInput("");
     } catch (err) {
@@ -2723,15 +2729,15 @@ function App() {
       {/* TOP WORKSPACE HEADER */}
       <header className="fixed top-0 left-0 right-0 h-14 z-50 bg-surface-solid/95 backdrop-blur-md border-b border-border-subtle flex items-center px-3 sm:px-4 gap-3">
         <div className="flex items-center gap-2.5 min-w-0 sm:w-[192px]">
-          <button
-            type="button"
-            onClick={() => { setActiveTab("dashboard"); window.scrollTo({ top: 0, behavior: "smooth" }); }}
+          <a
+            href={TAB_TO_PATH[isAdmin ? "dashboard" : getFirstAllowedTab(currentUser)] || "/playstore"}
+            onClick={(e) => handleTabLinkClick(e, isAdmin ? "dashboard" : getFirstAllowedTab(currentUser), { scrollTop: true })}
             className="flex items-center gap-2.5 min-w-0 rounded-lg focus-visible:outline-none"
             title="Return to Dashboard"
           >
             <img src="/atlas-logo.png" alt="Atlas Logo" className="h-7 w-7 object-contain rounded-md" />
             <span className="text-[15px] font-semibold tracking-tight text-text-main hidden sm:block">Atlas</span>
-          </button>
+          </a>
         </div>
 
         <div className="flex-1 flex justify-center min-w-0">
@@ -2970,14 +2976,22 @@ function App() {
                 </div>
                 <div className="p-1.5">
                   {isAdmin && (
-                    <button
-                      type="button"
-                      onClick={() => { setActiveTab("settings"); setActiveDropdown(null); }}
+                    <a
+                      href={TAB_TO_PATH.settings}
+                      onClick={(e) => {
+                        if (!isPlainLeftClick(e)) {
+                          setActiveDropdown(null);
+                          return;
+                        }
+                        e.preventDefault();
+                        setActiveDropdown(null);
+                        navigateToTab("settings");
+                      }}
                       className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg hover:bg-input-bg text-left text-[13px] text-text-main transition-colors"
                     >
                       <AtlasIcon name="settings" size={15} className="text-text-muted" />
                       <span>Settings</span>
-                    </button>
+                    </a>
                   )}
                   <button
                     type="button"
@@ -3060,11 +3074,11 @@ function App() {
             { id: "amazon", customIcon: AmazonAppstoreIcon, label: "Amazon" },
             { id: "automated", icon: "track_changes", label: "Targets" }
           ].filter((tab) => isTabAllowedForUser(tab.id)).map((tab) => (
-            <button
+            <a
               key={tab.id}
-              type="button"
+              href={TAB_TO_PATH[tab.id]}
               title={!isSidebarExpanded ? tab.label : undefined}
-              onClick={() => setActiveTab(tab.id)}
+              onClick={(e) => handleTabLinkClick(e, tab.id)}
               className={cn(
                 "w-full h-9 rounded-lg flex items-center text-[13px] font-medium transition-colors",
                 isSidebarExpanded ? "px-2.5 gap-3 justify-start" : "justify-center",
@@ -3079,7 +3093,7 @@ function App() {
                 <AtlasIcon name={tab.icon} size={18} />
               )}
               {isSidebarExpanded && <span className="truncate">{tab.label}</span>}
-            </button>
+            </a>
           ))}
 
           {isAdmin && (
@@ -3090,11 +3104,11 @@ function App() {
                 { id: "countryScans", icon: "public", label: "Country Scans" },
                 { id: "settings", icon: "settings", label: "Settings" }
               ].map((tab) => (
-                <button
+                <a
                   key={tab.id}
-                  type="button"
+                  href={TAB_TO_PATH[tab.id]}
                   title={!isSidebarExpanded ? tab.label : undefined}
-                  onClick={() => setActiveTab(tab.id)}
+                  onClick={(e) => handleTabLinkClick(e, tab.id)}
                   className={cn(
                     "w-full h-9 rounded-lg flex items-center text-[13px] font-medium transition-colors",
                     isSidebarExpanded ? "px-2.5 gap-3 justify-start" : "justify-center",
@@ -3105,7 +3119,7 @@ function App() {
                 >
                   <AtlasIcon name={tab.icon} size={18} />
                   {isSidebarExpanded && <span className="truncate">{tab.label}</span>}
-                </button>
+                </a>
               ))}
             </>
           )}
@@ -4099,16 +4113,20 @@ function App() {
             { id: "collections", icon: "layers", label: "Collections" },
             { id: "playStore", customIcon: GooglePlayIcon, label: "Play Store" },
             { id: "amazon", customIcon: AmazonAppstoreIcon, label: "Amazon" },
-            { id: "automated", icon: "track_changes", label: "Targets" },
-            ...(isAdmin
-              ? [
-                  { id: "dashboard", icon: "dashboard", label: "Dashboard" },
-                  { id: "countryScans", icon: "public", label: "Countries" },
-                  { id: "settings", icon: "settings", label: "Settings" }
-                ]
-              : [])
-          ].map((tab) => (
-            <button key={`mobile-${tab.id}`} type="button" onClick={() => setActiveTab(tab.id)} className="flex flex-col items-center gap-1 min-w-[56px]">
+            { id: "automated", icon: "track_changes", label: "Targets" }
+          ]
+            .filter((tab) => isTabAllowedForUser(tab.id))
+            .concat(
+              isAdmin
+                ? [
+                    { id: "dashboard", icon: "dashboard", label: "Dashboard" },
+                    { id: "countryScans", icon: "public", label: "Countries" },
+                    { id: "settings", icon: "settings", label: "Settings" }
+                  ]
+                : []
+            )
+            .map((tab) => (
+            <a key={`mobile-${tab.id}`} href={TAB_TO_PATH[tab.id]} onClick={(e) => handleTabLinkClick(e, tab.id)} className="flex flex-col items-center gap-1 min-w-[56px]">
               <span className={cn(
                 "w-11 h-7 rounded-lg flex items-center justify-center transition-colors",
                 activeTab === tab.id ? "bg-primary-container text-on-primary-container" : "text-text-muted"
@@ -4120,7 +4138,7 @@ function App() {
                 )}
               </span>
               <span className={cn("text-[11px] font-medium truncate", activeTab === tab.id ? "text-text-main" : "text-text-muted")}>{tab.label}</span>
-            </button>
+            </a>
           ))}
         </div>
       </nav>

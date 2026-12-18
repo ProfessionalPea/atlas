@@ -22,6 +22,12 @@ import {
   broadcastCatalogueUpdate,
   onCatalogueUpdate
 } from "./lib/atlasCache.js";
+import {
+  AMAZON_SUBTAB_TO_PATH,
+  resolveAmazonSubTab,
+  isPlainLeftClick,
+  pushAtlasPath
+} from "./lib/atlasRouting.js";
 
 const SAMPLE_LINKS = [
   "https://www.amazon.com/s?i=mobile-apps&rh=p_4%3AOrigin%2BGame%2BArena&search-type=ss",
@@ -171,8 +177,32 @@ function AmazonIntelligenceView({ isAdmin = false }) {
   });
   const [loading, setLoading] = useState(() => !initialCacheSnap.mem?.data);
 
-  // App vs Game Category Filter state
-  const [appTypeFilter, setAppTypeFilter] = useState(() => initialCacheSnap.ui.appTypeFilter ?? "all"); // "all" | "game" | "app"
+  // App vs Game Category Filter state (synced with /amazon/* URLs)
+  const [appTypeFilter, setAppTypeFilter] = useState(() => {
+    if (typeof window !== "undefined") {
+      const fromUrl = resolveAmazonSubTab(window.location.pathname);
+      if (fromUrl) return fromUrl;
+    }
+    return initialCacheSnap.ui.appTypeFilter ?? "all";
+  }); // "all" | "game" | "app"
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const target = AMAZON_SUBTAB_TO_PATH[appTypeFilter] || "/amazon";
+    if (resolveAmazonSubTab(window.location.pathname) !== null) {
+      pushAtlasPath(target, { tab: "amazon", sub: appTypeFilter });
+    }
+  }, [appTypeFilter]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onPopState = () => {
+      const next = resolveAmazonSubTab(window.location.pathname);
+      if (next) setAppTypeFilter(next);
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
 
   // Competitor List & Account Filter state
   const [selectedListId, setSelectedListId] = useState(() => initialCacheSnap.ui.selectedListId ?? "all"); // "all" | "ungrouped" | number | "group_<id>"
@@ -1524,20 +1554,28 @@ function AmazonIntelligenceView({ isAdmin = false }) {
     <div className="atlas-page-enter flex flex-col w-full gap-5">
       {/* ALL / GAMES / APPS SEGMENT SWITCHER */}
       <div className="flex items-center gap-1 border-b border-border-subtle pb-1 -mt-1">
-        <button
-          type="button"
-          onClick={() => setAppTypeFilter("all")}
-          className={`h-9 px-3.5 text-[13px] font-medium rounded-lg transition-colors relative tabular-nums ${
+        <a
+          href={AMAZON_SUBTAB_TO_PATH.all}
+          onClick={(e) => {
+            if (!isPlainLeftClick(e)) return;
+            e.preventDefault();
+            setAppTypeFilter("all");
+          }}
+          className={`h-9 px-3.5 text-[13px] font-medium rounded-lg transition-colors relative inline-flex items-center tabular-nums ${
             appTypeFilter === "all"
               ? "text-text-main font-semibold after:absolute after:bottom-[-5px] after:left-0 after:right-0 after:h-[2px] after:rounded-full after:bg-btn-primary"
               : "text-text-muted hover:text-text-main"
           }`}
         >
           All ({overview.games.length.toLocaleString()})
-        </button>
-        <button
-          type="button"
-          onClick={() => setAppTypeFilter("game")}
+        </a>
+        <a
+          href={AMAZON_SUBTAB_TO_PATH.game}
+          onClick={(e) => {
+            if (!isPlainLeftClick(e)) return;
+            e.preventDefault();
+            setAppTypeFilter("game");
+          }}
           className={`h-9 px-3.5 text-[13px] font-medium rounded-lg transition-colors relative flex items-center gap-1.5 tabular-nums ${
             appTypeFilter === "game"
               ? "text-text-main font-semibold after:absolute after:bottom-[-5px] after:left-0 after:right-0 after:h-[2px] after:rounded-full after:bg-btn-primary"
@@ -1546,10 +1584,14 @@ function AmazonIntelligenceView({ isAdmin = false }) {
         >
           <AtlasIcon name="sports_esports" size={15} />
           Games ({appCounts.games.toLocaleString()})
-        </button>
-        <button
-          type="button"
-          onClick={() => setAppTypeFilter("app")}
+        </a>
+        <a
+          href={AMAZON_SUBTAB_TO_PATH.app}
+          onClick={(e) => {
+            if (!isPlainLeftClick(e)) return;
+            e.preventDefault();
+            setAppTypeFilter("app");
+          }}
           className={`h-9 px-3.5 text-[13px] font-medium rounded-lg transition-colors relative flex items-center gap-1.5 tabular-nums ${
             appTypeFilter === "app"
               ? "text-text-main font-semibold after:absolute after:bottom-[-5px] after:left-0 after:right-0 after:h-[2px] after:rounded-full after:bg-btn-primary"
@@ -1558,7 +1600,7 @@ function AmazonIntelligenceView({ isAdmin = false }) {
         >
           <AtlasIcon name="apps" size={15} />
           Apps ({appCounts.apps.toLocaleString()})
-        </button>
+        </a>
       </div>
 
       {/* HEADER */}

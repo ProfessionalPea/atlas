@@ -17,6 +17,13 @@ import {
   getMemoryCatalogue,
   setCachedCatalogue
 } from "./lib/atlasCache.js";
+import {
+  COLLECTIONS_FILTER_TO_PATH,
+  getCollectionDetailPath,
+  resolveCollectionsRoute,
+  isPlainLeftClick,
+  pushAtlasPath
+} from "./lib/atlasRouting.js";
 
 const COLLECTIONS_CACHE_KEY = "collections_index";
 
@@ -77,16 +84,18 @@ export default function CollectionsView({ isAdmin = false, onOpenCountryScan = n
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
 
+  const initialRoute = typeof window !== "undefined" ? resolveCollectionsRoute(window.location.pathname) : null;
+
   // List controls
   const [searchQuery, setSearchQuery] = useState("");
-  const [typeFilter, setTypeFilter] = useState("all"); // all | smart | custom | category
+  const [typeFilter, setTypeFilter] = useState(() => initialRoute?.typeFilter || "all"); // all | smart | custom | category
   const [sortBy, setSortBy] = useState("name"); // name | playApps | amazonApps | publishers | published | removed | dailyInstalls | totalInstalls
   const [sortDir, setSortDir] = useState("asc");
   const [rowsPerPage, setRowsPerPage] = useState(10);
   const [page, setPage] = useState(1);
 
   // Detail view state
-  const [selectedCollectionId, setSelectedCollectionId] = useState(null);
+  const [selectedCollectionId, setSelectedCollectionId] = useState(() => initialRoute?.selectedCollectionId || null);
   const [detailData, setDetailData] = useState(null); // { collection, items }
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailSearch, setDetailSearch] = useState("");
@@ -191,14 +200,47 @@ export default function CollectionsView({ isAdmin = false, onOpenCountryScan = n
     [fetcher]
   );
 
+  useEffect(() => {
+    if (!selectedCollectionId) {
+      setDetailData(null);
+      return;
+    }
+    void loadCollectionDetail(selectedCollectionId);
+  }, [selectedCollectionId, loadCollectionDetail]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (resolveCollectionsRoute(window.location.pathname) === null) return;
+    const target = selectedCollectionId
+      ? getCollectionDetailPath(selectedCollectionId)
+      : (COLLECTIONS_FILTER_TO_PATH[typeFilter] || "/collections");
+    pushAtlasPath(target, { tab: "collections", typeFilter, selectedCollectionId });
+  }, [typeFilter, selectedCollectionId]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onPopState = () => {
+      const route = resolveCollectionsRoute(window.location.pathname);
+      if (!route) return;
+      if (route.selectedCollectionId) {
+        setSelectedCollectionId(route.selectedCollectionId);
+      } else {
+        setSelectedCollectionId(null);
+        setDetailData(null);
+        if (route.typeFilter) setTypeFilter(route.typeFilter);
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
   const openCollectionDetail = useCallback(
     (col) => {
       setSelectedCollectionId(col.id);
       setDetailSearch("");
       setDetailSort("daily");
-      void loadCollectionDetail(col.id);
     },
-    [loadCollectionDetail]
+    []
   );
 
   const handleSortColumn = useCallback(
@@ -965,9 +1007,11 @@ export default function CollectionsView({ isAdmin = false, onOpenCountryScan = n
       <div className="atlas-page-enter flex flex-col gap-5 max-w-[1440px] mx-auto w-full">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-start gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={() => {
+            <a
+              href={COLLECTIONS_FILTER_TO_PATH[typeFilter] || "/collections"}
+              onClick={(e) => {
+                if (!isPlainLeftClick(e)) return;
+                e.preventDefault();
                 setSelectedCollectionId(null);
                 setDetailData(null);
               }}
@@ -975,7 +1019,7 @@ export default function CollectionsView({ isAdmin = false, onOpenCountryScan = n
             >
               <AtlasIcon name="arrow_forward" size={14} className="rotate-180 text-text-muted" />
               Collections
-            </button>
+            </a>
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
                 <h1 className="text-[20px] font-semibold tracking-[-0.02em] text-text-main truncate">
@@ -1385,21 +1429,23 @@ export default function CollectionsView({ isAdmin = false, onOpenCountryScan = n
             { id: "custom", label: "Custom" },
             { id: "category", label: "Categories" }
           ].map((pill) => (
-            <button
+            <a
               key={pill.id}
-              type="button"
-              onClick={() => {
+              href={COLLECTIONS_FILTER_TO_PATH[pill.id]}
+              onClick={(e) => {
+                if (!isPlainLeftClick(e)) return;
+                e.preventDefault();
                 setTypeFilter(pill.id);
                 setPage(1);
               }}
-              className={`px-3 h-7 rounded-md text-xs font-medium transition-colors ${
+              className={`px-3 h-7 rounded-md text-xs font-medium inline-flex items-center transition-colors ${
                 typeFilter === pill.id
                   ? "bg-surface-solid text-text-main shadow-sm border border-border-subtle"
                   : "text-text-muted hover:text-text-main border border-transparent"
               }`}
             >
               {pill.label}
-            </button>
+            </a>
           ))}
         </div>
       </div>
@@ -1461,7 +1507,11 @@ export default function CollectionsView({ isAdmin = false, onOpenCountryScan = n
                   return (
                     <tr
                       key={col.id}
-                      onClick={() => openCollectionDetail(col)}
+                      onClick={(e) => {
+                        if (!isPlainLeftClick(e)) return;
+                        if (e.target.closest("a, button")) return;
+                        openCollectionDetail(col);
+                      }}
                       className="hover:bg-input-bg/45 cursor-pointer transition-colors group"
                     >
                       <td className="px-4 py-3 min-w-[280px] max-w-[420px]">
@@ -1480,9 +1530,21 @@ export default function CollectionsView({ isAdmin = false, onOpenCountryScan = n
                           )}
                           <div className="min-w-0">
                             <div className="flex items-center gap-2 min-w-0">
-                              <span className="text-[13px] font-semibold text-text-main truncate group-hover:text-link transition-colors">
+                              <a
+                                href={getCollectionDetailPath(col.id)}
+                                onClick={(e) => {
+                                  if (!isPlainLeftClick(e)) {
+                                    e.stopPropagation();
+                                    return;
+                                  }
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  openCollectionDetail(col);
+                                }}
+                                className="text-[13px] font-semibold text-text-main truncate group-hover:text-link transition-colors"
+                              >
                                 {col.name}
-                              </span>
+                              </a>
                               <Badge tone={badge.tone} className="shrink-0">
                                 {badge.label}
                               </Badge>

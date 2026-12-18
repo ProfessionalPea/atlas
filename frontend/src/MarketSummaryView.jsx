@@ -11,6 +11,12 @@ import {
   setCachedCatalogue,
   setViewUiState
 } from "./lib/atlasCache.js";
+import {
+  SUMMARY_SUBTAB_TO_PATH,
+  resolveSummarySubTab,
+  isPlainLeftClick,
+  pushAtlasPath
+} from "./lib/atlasRouting.js";
 import AtlasIcon from "./components/ui/AtlasIcon.jsx";
 import {
   Badge,
@@ -292,7 +298,31 @@ export default function MarketSummaryView({
   const [error, setError] = useState(null);
   const [fetchNonce, setFetchNonce] = useState(0);
 
-  const [activeSubTab, setActiveSubTab] = useState(() => initialSnap.ui.activeSubTab);
+  const [activeSubTab, setActiveSubTab] = useState(() => {
+    if (typeof window !== "undefined") {
+      const fromUrl = resolveSummarySubTab(window.location.pathname);
+      if (fromUrl) return fromUrl;
+    }
+    return initialSnap.ui.activeSubTab || "overview";
+  });
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const target = SUMMARY_SUBTAB_TO_PATH[activeSubTab] || "/summary";
+    if (resolveSummarySubTab(window.location.pathname) !== null) {
+      pushAtlasPath(target, { tab: "summary", sub: activeSubTab });
+    }
+  }, [activeSubTab]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onPopState = () => {
+      const next = resolveSummarySubTab(window.location.pathname);
+      if (next) setActiveSubTab(next);
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
 
   // Popover controls
   const [moreFiltersOpen, setMoreFiltersOpen] = useState(false);
@@ -1005,10 +1035,14 @@ export default function MarketSummaryView({
               const active = activeSubTab === tab.id;
               const count = tabCounts[tab.id];
               return (
-                <button
+                <a
                   key={tab.id}
-                  type="button"
-                  onClick={() => setActiveSubTab(tab.id)}
+                  href={SUMMARY_SUBTAB_TO_PATH[tab.id] || "/summary"}
+                  onClick={(e) => {
+                    if (!isPlainLeftClick(e)) return;
+                    e.preventDefault();
+                    setActiveSubTab(tab.id);
+                  }}
                   className={`pb-2.5 pt-1 text-[13px] transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 border-b-2 cursor-pointer ${
                     active
                       ? "border-btn-primary text-text-main font-semibold"
@@ -1021,7 +1055,7 @@ export default function MarketSummaryView({
                       {count}
                     </span>
                   )}
-                </button>
+                </a>
               );
             })}
           </nav>
@@ -1067,9 +1101,13 @@ export default function MarketSummaryView({
                       </div>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => setActiveSubTab("trends")}
+                    <a
+                      href={SUMMARY_SUBTAB_TO_PATH.trends}
+                      onClick={(e) => {
+                        if (!isPlainLeftClick(e)) return;
+                        e.preventDefault();
+                        setActiveSubTab("trends");
+                      }}
                       className="px-4 py-3 text-left flex flex-col justify-between min-w-0 hover:bg-input-bg/45 transition-colors cursor-pointer"
                     >
                       <span className="text-xs text-text-muted">Title trends</span>
@@ -1081,11 +1119,15 @@ export default function MarketSummaryView({
                           Up to {Number(k.emergingCompetitorsSpread || 0)} comps
                         </span>
                       </div>
-                    </button>
+                    </a>
 
-                    <button
-                      type="button"
-                      onClick={() => setActiveSubTab("newcomers")}
+                    <a
+                      href={SUMMARY_SUBTAB_TO_PATH.newcomers}
+                      onClick={(e) => {
+                        if (!isPlainLeftClick(e)) return;
+                        e.preventDefault();
+                        setActiveSubTab("newcomers");
+                      }}
                       className="px-4 py-3 text-left flex flex-col justify-between min-w-0 hover:bg-input-bg/45 transition-colors cursor-pointer"
                     >
                       <span className="text-xs text-text-muted">Breakout newcomers</span>
@@ -1097,7 +1139,7 @@ export default function MarketSummaryView({
                           Of {Number(k.totalNewcomersEvaluated || 0).toLocaleString()} launches
                         </span>
                       </div>
-                    </button>
+                    </a>
                   </div>
                 </div>
               )}
