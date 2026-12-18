@@ -16,5 +16,11 @@
       "source": "/(index\\.html)?",
       "headers": [{ "key": "Cache-Control", "value": "public, max-age=0, must-revalidate" }]
     }
+  ],
+  "rewrites": [
+    {
+      "source": "/((?!assets/|fonts/|favicon\\.svg|atlas-logo\\.png|icons\\.svg).*)",
+      "destination": "/index.html"
+    }
   ]
 }

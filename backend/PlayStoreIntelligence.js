@@ -1592,7 +1592,15 @@ async function initializePlayStoreStorage(pool) {
       ADD COLUMN IF NOT EXISTS was_previously_suspended BOOLEAN NOT NULL DEFAULT false,
       ADD COLUMN IF NOT EXISTS republished_at TIMESTAMPTZ,
       ADD COLUMN IF NOT EXISTS republish_count INTEGER NOT NULL DEFAULT 0,
-      ADD COLUMN IF NOT EXISTS last_suspended_at TIMESTAMPTZ;
+      ADD COLUMN IF NOT EXISTS last_suspended_at TIMESTAMPTZ,
+      ADD COLUMN IF NOT EXISTS added_by TEXT;
+
+    CREATE TABLE IF NOT EXISTS atlas_background_jobs (
+      job_type TEXT PRIMARY KEY,
+      payload_json JSONB,
+      status TEXT NOT NULL DEFAULT 'idle',
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
 
     UPDATE games
     SET last_suspended_at = COALESCE(last_suspended_at, suspended_at)
@@ -2635,6 +2643,20 @@ async function recordGameChanges(pool, packageName, prevRow, nextValues = {}) {
   }
 }
 
+const lookupRateMap = new Map();
+function checkLookupRateLimit(req, bucket, maxPerMin) {
+  const key = `${bucket}:${req.user?.id || req.ip || 'anon'}`;
+  const now = Date.now();
+  const rec = lookupRateMap.get(key);
+  if (!rec || rec.resetAt <= now) {
+    lookupRateMap.set(key, { count: 1, resetAt: now + 60000 });
+    return true;
+  }
+  if (rec.count >= maxPerMin) return false;
+  rec.count += 1;
+  return true;
+}
+
 function registerPlayStoreRoutes({ app, pool }) {
   // Invalidate overview cache automatically whenever any Play Store mutation runs
   app.use('/api/play', (req, res, next) => {
@@ -2667,6 +2689,9 @@ function registerPlayStoreRoutes({ app, pool }) {
   // 1b. Ephemeral On-Demand Package Lookup (no DB writes; accessible to both users & admin)
   app.get('/api/play/lookup', async (req, res) => {
     try {
+      if (!checkLookupRateLimit(req, 'lookup', 20)) {
+        return res.status(429).json({ error: 'Rate limit exceeded for package lookups. Please wait a minute.' });
+      }
       const rawInput = String(req.query?.packageName || req.query?.q || '').trim();
       if (!rawInput) {
         return res.status(400).json({ error: 'Package name or Google Play URL is required.' });
@@ -2825,6 +2850,9 @@ function registerPlayStoreRoutes({ app, pool }) {
 
   app.post('/api/play/lookup/save', async (req, res) => {
     try {
+      if (!checkLookupRateLimit(req, 'lookup_save', 10)) {
+        return res.status(429).json({ error: 'Rate limit exceeded for saving games. Please wait a minute.' });
+      }
       const rawInput = String(req.body?.packageName || '').trim();
       const pkg = normalizePackageName(rawInput);
       if (!pkg) {
@@ -2836,6 +2864,12 @@ function registerPlayStoreRoutes({ app, pool }) {
       const result = await scanAndSavePlayGame(pool, pkg);
       if (!result?.success) {
         return res.status(404).json({ error: result?.error || 'Could not save game from Google Play.' });
+      }
+      if (req.user?.username) {
+        await pool.query(`UPDATE games SET added_by = COALESCE(added_by, $2) WHERE package_name = $1`, [
+          pkg,
+          req.user.username
+        ]).catch(() => {});
       }
 
       if (result.publisherId && listId && Number.isInteger(listId) && listId > 0) {
@@ -2867,24 +2901,45 @@ function registerPlayStoreRoutes({ app, pool }) {
     }
   });
 
+  app.get('/api/play/live-status', (_req, res) => {
+    res.json({
+      playScan: playScanStatus,
+      countryQueue: {
+        ...countryBatchQueue,
+        pendingPackages: undefined
+      },
+      availabilityCheck: availabilityCheckStatus,
+      catalogueVersion: playCatalogueVersion
+    });
+  });
+
   // 2. Full Play Store Intelligence Overview
   app.get('/api/play/overview', async (req, res) => {
     try {
+      const allowedCompIds =
+        req.user?.role !== 'admin' && Array.isArray(req.user?.permissions?.allowedCompetitorIds) && req.user.permissions.allowedCompetitorIds.length > 0
+          ? new Set(req.user.permissions.allowedCompetitorIds.map(Number))
+          : null;
+
       const clientEtag = req.get('if-none-match');
       const currentEtag = `W/"play-${playCatalogueVersion}"`;
-      res.set('ETag', currentEtag);
-      res.set('Cache-Control', 'private, no-cache');
+      if (!allowedCompIds) {
+        res.set('ETag', currentEtag);
+        res.set('Cache-Control', 'private, no-cache');
+      } else {
+        res.set('Cache-Control', 'private, no-store');
+      }
 
       const forceFresh = req.query?.fresh === '1';
-      if (!forceFresh && clientEtag && clientEtag === currentEtag) {
+      if (!allowedCompIds && !forceFresh && clientEtag && clientEtag === currentEtag) {
         return res.status(304).end();
       }
 
-      if (!forceFresh && playOverviewCache.payload && playOverviewCache.expiresAt > Date.now()) {
+      if (!allowedCompIds && !forceFresh && playOverviewCache.payload && playOverviewCache.expiresAt > Date.now()) {
         return res.json(playOverviewCache.payload);
       }
 
-      const [pubsRes, listsRes, membershipsRes, gamesRes, snapsRes, countryLatestRes, titleChangesRes] = await Promise.all([
+      const [pubsRes, listsRes, membershipsRes, gamesRes, snapsRes, countryLatestRes, titleChangesRes, sparklineRes] = await Promise.all([
         pool.query(`
           SELECT *
           FROM play_publishers
@@ -2955,7 +3010,7 @@ function registerPlayStoreRoutes({ app, pool }) {
           SELECT *
           FROM play_scan_snapshots
           ORDER BY scanned_at DESC
-          LIMIT 50
+          LIMIT 10
         `),
         pool.query(`
           SELECT DISTINCT ON (package_name)
@@ -2979,8 +3034,23 @@ function registerPlayStoreRoutes({ app, pool }) {
           FROM game_change_logs
           WHERE field_name = 'title'
           ORDER BY package_name, changed_at DESC
+        `).catch(() => ({ rows: [] })),
+        pool.query(`
+          SELECT package_name,
+                 ARRAY_AGG(real_installs ORDER BY snapshot_date ASC) AS pts
+          FROM app_install_history
+          WHERE snapshot_date >= CURRENT_DATE - 7
+            AND real_installs IS NOT NULL
+          GROUP BY package_name
         `).catch(() => ({ rows: [] }))
       ]);
+
+      const sparklineByPkg = new Map();
+      for (const r of sparklineRes?.rows || []) {
+        if (Array.isArray(r.pts) && r.pts.length >= 2) {
+          sparklineByPkg.set(r.package_name, r.pts.map(Number));
+        }
+      }
 
       const titleChangeByPkg = new Map(
         (titleChangesRes?.rows || []).map((r) => [r.package_name, r])
@@ -3094,7 +3164,8 @@ function registerPlayStoreRoutes({ app, pool }) {
             ? `Rebranded from "${titleChange.previous_title}"`
             : reskinCheck.reason,
           previous_title: titleChange?.previous_title || null,
-          title_changed_at: titleChange?.changed_at || null
+          title_changed_at: titleChange?.changed_at || null,
+          ...(sparklineByPkg.has(g.package_name) ? { sparkline: sparklineByPkg.get(g.package_name) } : {})
         };
 
         if (compNames.length > 1) {
@@ -3223,6 +3294,36 @@ function registerPlayStoreRoutes({ app, pool }) {
         games,
         snapshots: snapsRes.rows
       };
+      if (allowedCompIds) {
+        const scopedLists = lists.filter(
+          (l) => allowedCompIds.has(Number(l.id)) || (l.competitor_id && allowedCompIds.has(Number(l.competitor_id)))
+        );
+        const scopedListIdSet = new Set(scopedLists.map((l) => Number(l.id)));
+        const scopedPubs = publishers.filter((p) =>
+          Array.isArray(p.list_ids) && p.list_ids.some((lid) => scopedListIdSet.has(Number(lid)))
+        );
+        const scopedPubIdSet = new Set(scopedPubs.map((p) => Number(p.id)));
+        const scopedGames = games.filter((g) => scopedPubIdSet.has(Number(g.publisher_id)));
+        const scopedGroups = competitorGroups.filter(
+          (grp) => Array.isArray(grp.list_ids) && grp.list_ids.some((lid) => scopedListIdSet.has(Number(lid)))
+        );
+        return res.json({
+          summary: {
+            ...payload.summary,
+            publisherCount: scopedPubs.length,
+            listCount: scopedLists.length,
+            uniqueGames: new Set(scopedGames.map((g) => g.package_name)).size,
+            totalListings: scopedGames.length,
+            totalGames: scopedGames.length
+          },
+          lists: scopedLists,
+          competitorGroups: scopedGroups,
+          publishers: scopedPubs,
+          games: scopedGames,
+          snapshots: []
+        });
+      }
+
       playOverviewCache = {
         payload,
         expiresAt: Date.now() + 90000

@@ -180,12 +180,81 @@ function generateSessionToken(user) {
     id: user.id,
     username: user.username,
     role: user.role,
+    tv: Number(user.token_version) || 1,
     iat: Date.now(),
     exp: Date.now() + 1000 * 60 * 60 * 24 * SESSION_EXPIRATION_DAYS
   };
   const data = Buffer.from(JSON.stringify(payload)).toString("base64url");
   const signature = crypto.createHmac("sha256", SESSION_SECRET).update(data).digest("base64url");
   return data + "." + signature;
+}
+
+const userAuthCache = new Map();
+const USER_AUTH_CACHE_TTL_MS = 5000;
+
+function evictUserAuthCache(userId) {
+  if (userId != null) userAuthCache.delete(Number(userId));
+}
+
+function buildUserPermissions(row) {
+  if (row.role === "admin") {
+    return { allowedTabs: null, allowedCompetitorIds: null, canLookupSave: true };
+  }
+  const allowedTabs =
+    Array.isArray(row.allowed_tabs) && row.allowed_tabs.length > 0
+      ? row.allowed_tabs.map((t) => String(t).trim()).filter(Boolean)
+      : null;
+  const allowedCompetitorIds =
+    Array.isArray(row.allowed_competitor_ids) && row.allowed_competitor_ids.length > 0
+      ? row.allowed_competitor_ids.map(Number).filter((n) => Number.isInteger(n) && n > 0)
+      : null;
+  return {
+    allowedTabs,
+    allowedCompetitorIds,
+    canLookupSave: row.can_lookup_save !== false
+  };
+}
+
+async function resolveActiveUser(session) {
+  if (!session || !session.id) return null;
+  const userId = Number(session.id);
+  const cached = userAuthCache.get(userId);
+  let row = cached && cached.expiresAt > Date.now() ? cached.row : null;
+
+  if (!row) {
+    const res = await pool.query(
+      `SELECT id, username, role, is_active, token_version, allowed_tabs, allowed_competitor_ids, can_lookup_save
+       FROM users WHERE id = $1 LIMIT 1`,
+      [userId]
+    );
+    row = res.rows[0] || null;
+    if (row) {
+      userAuthCache.set(userId, { row, expiresAt: Date.now() + USER_AUTH_CACHE_TTL_MS });
+    }
+  }
+
+  if (!row || row.is_active === false) return null;
+  const dbTv = Number(row.token_version) || 1;
+  const tokenTv = Number(session.tv) || 1;
+  if (dbTv !== tokenTv) return null;
+
+  return {
+    id: row.id,
+    username: row.username,
+    role: row.role,
+    is_active: row.is_active !== false,
+    token_version: dbTv,
+    permissions: buildUserPermissions(row)
+  };
+}
+
+const loginAttemptMap = new Map();
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_MAX_FAILURES = 10;
+
+function getLoginAttemptKey(req, username) {
+  const ip = String(req.headers["x-forwarded-for"] || req.ip || "unknown").split(",")[0].trim();
+  return `${ip}|${String(username || "").trim().toLowerCase()}`;
 }
 
 function verifySessionToken(token) {
@@ -372,7 +441,10 @@ const allowedCorsOrigins = new Set(
 function isAllowedVercelPreviewOrigin(origin) {
   const norm = normalizeOrigin(origin);
   if (!norm) return false;
-  return /^https:\/\/atlas(?:-[a-z0-9-]+)?\.vercel\.app$/i.test(norm);
+  return (
+    norm === "https://atlas-aso.vercel.app" ||
+    /^https:\/\/atlas(?:-[a-z0-9-]+)?-danish-8969\.vercel\.app$/i.test(norm)
+  );
 }
 
 const corsOptions = {
@@ -401,6 +473,17 @@ const corsOptions = {
   ]
 };
 
+app.disable("x-powered-by");
+app.use((_req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+  if (isProduction()) {
+    res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  }
+  next();
+});
 app.use(cors(corsOptions));
 app.use(compression({ threshold: 1024, level: 6 }));
 app.use(express.json({ limit: "1mb" }));
@@ -443,20 +526,48 @@ app.post("/api/auth/login", async (req, res) => {
     return res.status(400).json({ error: "Username and password are required." });
   }
 
+  const attemptKey = getLoginAttemptKey(req, username);
+  const now = Date.now();
+  const attemptRec = loginAttemptMap.get(attemptKey);
+  if (attemptRec && attemptRec.resetAt > now && attemptRec.count >= LOGIN_MAX_FAILURES) {
+    const retryAfterSec = Math.max(1, Math.ceil((attemptRec.resetAt - now) / 1000));
+    res.setHeader("Retry-After", String(retryAfterSec));
+    return res.status(429).json({
+      error: `Too many failed login attempts. Try again in ${Math.ceil(retryAfterSec / 60)} minute(s).`
+    });
+  }
+
+  const recordFailure = () => {
+    const cur = loginAttemptMap.get(attemptKey);
+    if (!cur || cur.resetAt <= now) {
+      loginAttemptMap.set(attemptKey, { count: 1, resetAt: now + LOGIN_WINDOW_MS });
+    } else {
+      cur.count += 1;
+    }
+  };
+
   try {
     const { rows } = await pool.query(
-      "SELECT id, username, role, password_hash FROM users WHERE LOWER(username) = LOWER($1) LIMIT 1",
+      `SELECT id, username, role, password_hash, is_active, token_version, allowed_tabs, allowed_competitor_ids, can_lookup_save
+       FROM users WHERE LOWER(username) = LOWER($1) LIMIT 1`,
       [username]
     );
     const user = rows[0];
     if (!user) {
+      recordFailure();
       return res.status(401).json({ error: "Invalid username or password." });
+    }
+    if (user.is_active === false) {
+      return res.status(403).json({ error: "This account has been disabled by an administrator." });
     }
 
     const passwordResult = await verifyPassword(password, user.password_hash);
     if (!passwordResult.valid) {
+      recordFailure();
       return res.status(401).json({ error: "Invalid username or password." });
     }
+
+    loginAttemptMap.delete(attemptKey);
 
     if (passwordResult.needsUpgrade) {
       const upgradedHash = await hashPassword(password);
@@ -467,7 +578,13 @@ app.post("/api/auth/login", async (req, res) => {
     return res.json({
       status: "authenticated",
       token,
-      user: { id: user.id, username: user.username, role: user.role }
+      user: {
+        id: user.id,
+        username: user.username,
+        role: user.role,
+        is_active: true,
+        permissions: buildUserPermissions(user)
+      }
     });
   } catch (err) {
     console.error("Login Error:", err);
@@ -476,46 +593,305 @@ app.post("/api/auth/login", async (req, res) => {
 });
 
 // Session check route
-app.get("/api/auth/me", (req, res) => {
+app.get("/api/auth/me", async (req, res) => {
   const session = verifySessionToken(req.get("x-atlas-token"));
-  if (!session) {
+  const activeUser = await resolveActiveUser(session).catch(() => null);
+  if (!activeUser) {
     return res.status(401).json({ error: "Session invalid or expired." });
   }
-  res.json({ user: { id: session.id, username: session.username, role: session.role } });
+  res.json({ user: activeUser });
+});
+
+// Self-service password change (for all authenticated users)
+app.post("/api/auth/change-password", async (req, res) => {
+  const session = verifySessionToken(req.get("x-atlas-token"));
+  const activeUser = await resolveActiveUser(session).catch(() => null);
+  if (!activeUser) {
+    return res.status(401).json({ error: "Unauthorized: Please log in." });
+  }
+  const currentPassword = typeof req.body?.currentPassword === "string" ? req.body.currentPassword : "";
+  const newPassword = typeof req.body?.newPassword === "string" ? req.body.newPassword : "";
+  if (!currentPassword || newPassword.length < 8) {
+    return res.status(400).json({ error: "Current password and a new password (min 8 characters) are required." });
+  }
+  try {
+    const { rows } = await pool.query("SELECT password_hash FROM users WHERE id = $1 LIMIT 1", [activeUser.id]);
+    const row = rows[0];
+    if (!row) return res.status(404).json({ error: "User not found." });
+    const check = await verifyPassword(currentPassword, row.password_hash);
+    if (!check.valid) {
+      return res.status(401).json({ error: "Current password is incorrect." });
+    }
+    const newHash = await hashPassword(newPassword);
+    const upd = await pool.query(
+      `UPDATE users
+       SET password_hash = $2,
+           token_version = COALESCE(token_version, 1) + 1,
+           updated_at = now()
+       WHERE id = $1
+       RETURNING id, username, role, is_active, token_version, allowed_tabs, allowed_competitor_ids, can_lookup_save`,
+      [activeUser.id, newHash]
+    );
+    const updatedUser = upd.rows[0];
+    evictUserAuthCache(activeUser.id);
+    const freshToken = generateSessionToken(updatedUser);
+    return res.json({
+      status: "updated",
+      token: freshToken,
+      user: {
+        id: updatedUser.id,
+        username: updatedUser.username,
+        role: updatedUser.role,
+        is_active: updatedUser.is_active !== false,
+        permissions: buildUserPermissions(updatedUser)
+      }
+    });
+  } catch (err) {
+    console.error("Change Password Error:", err);
+    return res.status(500).json({ error: "Failed to update password." });
+  }
 });
 
 // Central Role-Based Access Control Middleware
-app.use("/api", (req, res, next) => {
+app.use("/api", async (req, res, next) => {
   if (req.method === "OPTIONS") return next();
 
-  if (req.path === "/auth/login" || req.path === "/health") {
+  if (req.path === "/auth/login" || req.path === "/auth/change-password" || req.path === "/health") {
     return next();
   }
 
   const session = verifySessionToken(req.get("x-atlas-token"));
-  if (!session) {
+  const activeUser = await resolveActiveUser(session).catch(() => null);
+  if (!activeUser) {
     return res.status(401).json({ error: "Unauthorized: Please log in." });
   }
 
-  if (req.method === "GET") {
-    req.user = session;
-    return next();
-  }
+  if (activeUser.role !== "admin") {
+    const allowedTabs = activeUser.permissions?.allowedTabs;
+    if (Array.isArray(allowedTabs) && allowedTabs.length > 0) {
+      const tabSet = new Set(allowedTabs);
+      const p = req.path;
+      let requiredTab = null;
+      if (p.startsWith("/amazon")) requiredTab = "amazon";
+      else if (p.startsWith("/play")) requiredTab = "playStore";
+      else if (p.startsWith("/summary")) requiredTab = "summary";
+      else if (p.startsWith("/collections")) requiredTab = "collections";
+      if (requiredTab && !tabSet.has(requiredTab)) {
+        return res.status(403).json({ error: "Forbidden: Your account does not have access to this section." });
+      }
+    }
 
-  // Allow view-only users to save a game from the Quick Game Lookup modal
-  if (req.method === "POST" && req.path === "/play/lookup/save") {
-    req.user = session;
-    return next();
-  }
+    if (req.method === "GET") {
+      req.user = activeUser;
+      return next();
+    }
 
-  if (session.role !== "admin") {
+    if (req.method === "POST" && (req.path === "/play/lookup/save" || req.path === "/play/lookup/save/")) {
+      if (activeUser.permissions?.canLookupSave === false) {
+        return res.status(403).json({ error: "Forbidden: Saving looked-up games is disabled for your account." });
+      }
+      req.user = activeUser;
+      return next();
+    }
+
     return res.status(403).json({
       error: "Forbidden: You do not have permission to modify records or execute scans."
     });
   }
 
-  req.user = session;
+  req.user = activeUser;
   next();
+});
+
+// Admin User & Session Management Routes
+app.get("/api/admin/users", async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT id, username, role, is_active, token_version, allowed_tabs, allowed_competitor_ids, can_lookup_save, created_at, updated_at
+       FROM users
+       ORDER BY CASE WHEN role = 'admin' THEN 0 ELSE 1 END, LOWER(username) ASC`
+    );
+    res.json({ users: rows });
+  } catch (err) {
+    res.status(500).json({ error: "Failed to load users." });
+  }
+});
+
+app.post("/api/admin/users", async (req, res) => {
+  try {
+    const username = String(req.body?.username || "").trim();
+    const password = String(req.body?.password || "");
+    const role = req.body?.role === "admin" ? "admin" : "view-only";
+    const allowedTabs = Array.isArray(req.body?.allowedTabs) && req.body.allowedTabs.length > 0
+      ? req.body.allowedTabs.map((t) => String(t).trim()).filter(Boolean)
+      : null;
+    const allowedCompetitorIds = Array.isArray(req.body?.allowedCompetitorIds) && req.body.allowedCompetitorIds.length > 0
+      ? req.body.allowedCompetitorIds.map(Number).filter((n) => Number.isInteger(n) && n > 0)
+      : null;
+    const canLookupSave = req.body?.canLookupSave !== false;
+
+    if (!username || username.length > 50) {
+      return res.status(400).json({ error: "Username is required (max 50 chars)." });
+    }
+    if (password.length < 8) {
+      return res.status(400).json({ error: "Password must be at least 8 characters." });
+    }
+
+    const dup = await pool.query("SELECT id FROM users WHERE LOWER(username) = LOWER($1) LIMIT 1", [username]);
+    if (dup.rows.length > 0) {
+      return res.status(409).json({ error: `Username "${username}" already exists.` });
+    }
+
+    const passwordHash = await hashPassword(password);
+    const ins = await pool.query(
+      `INSERT INTO users (username, password_hash, role, is_active, token_version, allowed_tabs, allowed_competitor_ids, can_lookup_save)
+       VALUES ($1, $2, $3, true, 1, $4::jsonb, $5::jsonb, $6)
+       RETURNING id, username, role, is_active, token_version, allowed_tabs, allowed_competitor_ids, can_lookup_save, created_at, updated_at`,
+      [
+        username,
+        passwordHash,
+        role,
+        allowedTabs ? JSON.stringify(allowedTabs) : null,
+        allowedCompetitorIds ? JSON.stringify(allowedCompetitorIds) : null,
+        canLookupSave
+      ]
+    );
+    res.status(201).json({ status: "created", user: ins.rows[0] });
+  } catch (err) {
+    console.error("Create User Error:", err);
+    res.status(500).json({ error: "Failed to create user." });
+  }
+});
+
+app.patch("/api/admin/users/:id", async (req, res) => {
+  try {
+    const targetId = Number(req.params.id);
+    if (!Number.isInteger(targetId) || targetId <= 0) {
+      return res.status(400).json({ error: "Invalid user ID." });
+    }
+    const existingRes = await pool.query("SELECT * FROM users WHERE id = $1 LIMIT 1", [targetId]);
+    const existing = existingRes.rows[0];
+    if (!existing) return res.status(404).json({ error: "User not found." });
+
+    const nextUsername = req.body?.username !== undefined ? String(req.body.username || "").trim() : existing.username;
+    if (!nextUsername || nextUsername.length > 50) {
+      return res.status(400).json({ error: "Valid username (max 50 chars) is required." });
+    }
+    if (nextUsername.toLowerCase() !== String(existing.username).toLowerCase()) {
+      const dup = await pool.query("SELECT id FROM users WHERE LOWER(username) = LOWER($1) AND id <> $2 LIMIT 1", [nextUsername, targetId]);
+      if (dup.rows.length > 0) {
+        return res.status(409).json({ error: `Username "${nextUsername}" already exists.` });
+      }
+    }
+
+    const nextRole = req.body?.role !== undefined ? (req.body.role === "admin" ? "admin" : "view-only") : existing.role;
+    const nextActive = req.body?.isActive !== undefined ? Boolean(req.body.isActive) : existing.is_active !== false;
+
+    if (existing.role === "admin" && (nextRole !== "admin" || !nextActive)) {
+      const adminCountRes = await pool.query(
+        "SELECT COUNT(*)::int AS cnt FROM users WHERE role = 'admin' AND is_active = true AND id <> $1",
+        [targetId]
+      );
+      if (Number(adminCountRes.rows[0]?.cnt || 0) === 0) {
+        return res.status(400).json({ error: "Cannot disable or demote the last active administrator." });
+      }
+    }
+
+    const nextAllowedTabs = req.body?.allowedTabs !== undefined
+      ? (Array.isArray(req.body.allowedTabs) && req.body.allowedTabs.length > 0 ? req.body.allowedTabs.map((t) => String(t).trim()).filter(Boolean) : null)
+      : existing.allowed_tabs;
+    const nextAllowedComps = req.body?.allowedCompetitorIds !== undefined
+      ? (Array.isArray(req.body.allowedCompetitorIds) && req.body.allowedCompetitorIds.length > 0 ? req.body.allowedCompetitorIds.map(Number).filter((n) => Number.isInteger(n) && n > 0) : null)
+      : existing.allowed_competitor_ids;
+    const nextCanLookupSave = req.body?.canLookupSave !== undefined ? Boolean(req.body.canLookupSave) : existing.can_lookup_save !== false;
+
+    let nextHash = existing.password_hash;
+    let bumpToken = !nextActive;
+    if (typeof req.body?.password === "string" && req.body.password.length > 0) {
+      if (req.body.password.length < 8) {
+        return res.status(400).json({ error: "New password must be at least 8 characters." });
+      }
+      nextHash = await hashPassword(req.body.password);
+      bumpToken = true;
+    }
+
+    const upd = await pool.query(
+      `UPDATE users
+       SET username = $2,
+           password_hash = $3,
+           role = $4,
+           is_active = $5,
+           allowed_tabs = $6::jsonb,
+           allowed_competitor_ids = $7::jsonb,
+           can_lookup_save = $8,
+           token_version = CASE WHEN $9 THEN COALESCE(token_version, 1) + 1 ELSE COALESCE(token_version, 1) END,
+           updated_at = now()
+       WHERE id = $1
+       RETURNING id, username, role, is_active, token_version, allowed_tabs, allowed_competitor_ids, can_lookup_save, created_at, updated_at`,
+      [
+        targetId,
+        nextUsername,
+        nextHash,
+        nextRole,
+        nextActive,
+        nextAllowedTabs ? JSON.stringify(nextAllowedTabs) : null,
+        nextAllowedComps ? JSON.stringify(nextAllowedComps) : null,
+        nextCanLookupSave,
+        bumpToken
+      ]
+    );
+    evictUserAuthCache(targetId);
+    res.json({ status: "updated", user: upd.rows[0] });
+  } catch (err) {
+    console.error("Update User Error:", err);
+    res.status(500).json({ error: "Failed to update user." });
+  }
+});
+
+app.post("/api/admin/users/:id/revoke", async (req, res) => {
+  try {
+    const targetId = Number(req.params.id);
+    if (!Number.isInteger(targetId) || targetId <= 0) {
+      return res.status(400).json({ error: "Invalid user ID." });
+    }
+    const upd = await pool.query(
+      `UPDATE users SET token_version = COALESCE(token_version, 1) + 1, updated_at = now() WHERE id = $1 RETURNING id`,
+      [targetId]
+    );
+    if (upd.rows.length === 0) return res.status(404).json({ error: "User not found." });
+    evictUserAuthCache(targetId);
+    res.json({ status: "revoked" });
+  } catch (err) {
+    res.status(500).json({ error: "Failed to revoke sessions." });
+  }
+});
+
+app.delete("/api/admin/users/:id", async (req, res) => {
+  try {
+    const targetId = Number(req.params.id);
+    if (!Number.isInteger(targetId) || targetId <= 0) {
+      return res.status(400).json({ error: "Invalid user ID." });
+    }
+    if (Number(req.user?.id) === targetId) {
+      return res.status(400).json({ error: "You cannot delete your own active admin account." });
+    }
+    const existingRes = await pool.query("SELECT role FROM users WHERE id = $1 LIMIT 1", [targetId]);
+    if (!existingRes.rows[0]) return res.status(404).json({ error: "User not found." });
+    if (existingRes.rows[0].role === "admin") {
+      const adminCountRes = await pool.query(
+        "SELECT COUNT(*)::int AS cnt FROM users WHERE role = 'admin' AND is_active = true AND id <> $1",
+        [targetId]
+      );
+      if (Number(adminCountRes.rows[0]?.cnt || 0) === 0) {
+        return res.status(400).json({ error: "Cannot delete the last active administrator." });
+      }
+    }
+    await pool.query("DELETE FROM users WHERE id = $1", [targetId]);
+    evictUserAuthCache(targetId);
+    res.json({ status: "deleted" });
+  } catch (err) {
+    res.status(500).json({ error: "Failed to delete user." });
+  }
 });
 
 let activeScanCancelled = false;

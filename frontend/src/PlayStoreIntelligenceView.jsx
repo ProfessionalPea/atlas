@@ -6,6 +6,7 @@ import AtlasSelect from "./AtlasSelect";
 import { KeywordPanel } from "./KeywordPanel.jsx";
 import UniversalGameDetailDrawer from "./UniversalGameDetailDrawer.jsx";
 import QuickGameLookupModal from "./QuickGameLookupModal.jsx";
+import Sparkline from "./components/play/Sparkline.jsx";
 import {
   clearCachedCatalogue,
   getCachedCatalogue,
@@ -180,8 +181,45 @@ function PlayStoreIntelligenceView({
   );
   const [loading, setLoading] = useState(() => !initialMem?.data);
 
-  // App vs Game Top-Level Category Filter state
-  const [appTypeFilter, setAppTypeFilter] = useState(() => initialUi.appTypeFilter || "all"); // "all" | "game" | "app"
+  // App vs Game Top-Level Category Filter state (synced with /playstore/* URLs)
+  const [appTypeFilter, setAppTypeFilter] = useState(() => {
+    if (typeof window !== "undefined") {
+      const p = window.location.pathname.toLowerCase();
+      if (p === "/playstore/games") return "game";
+      if (p === "/playstore/apps") return "app";
+      if (p === "/playstore/suspended-accounts") return "suspended_accounts";
+      if (p === "/playstore/suspended-games") return "suspended_games";
+      if (p === "/playstore/republished") return "republished_games";
+    }
+    return initialUi.appTypeFilter || "all";
+  });
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const map = {
+      all: "/playstore",
+      game: "/playstore/games",
+      app: "/playstore/apps",
+      suspended_accounts: "/playstore/suspended-accounts",
+      suspended_games: "/playstore/suspended-games",
+      republished_games: "/playstore/republished"
+    };
+    const target = map[appTypeFilter] || "/playstore";
+    if (window.location.pathname.toLowerCase() !== target) {
+      window.history.replaceState({ tab: "playStore", sub: appTypeFilter }, "", target);
+    }
+  }, [appTypeFilter]);
+
+  const [selectedPkgSet, setSelectedPkgSet] = useState(() => new Set());
+  const togglePkgSelect = useCallback((pkg, e) => {
+    if (e) e.stopPropagation();
+    setSelectedPkgSet((prev) => {
+      const next = new Set(prev);
+      if (next.has(pkg)) next.delete(pkg);
+      else next.add(pkg);
+      return next;
+    });
+  }, []);
 
   // Competitor List & Account Filter state
   const [selectedListId, setSelectedListId] = useState(() => initialUi.selectedListId ?? "all"); // "all" | "ungrouped" | number | "group_<id>"
@@ -547,54 +585,24 @@ function PlayStoreIntelligenceView({
       let isActive = false;
       let hadError = false;
       try {
-        const [scanRes, cqRes] = await Promise.all([
-          fetcher(`${API_BASE}/api/play/scan-status`),
-          fetcher(`${API_BASE}/api/play/country-queue/status`)
-        ]);
-        let refreshedThisTick = false;
-        if (scanRes.ok) {
-          const st = await scanRes.json();
+        const liveRes = await fetcher(`${API_BASE}/api/play/live-status`);
+        if (liveRes.ok) {
+          const live = await liveRes.json();
+          const st = live.playScan || {};
           if (st.running) isActive = true;
-          const completedNow = Number(st.completedPublishers || 0);
           const scanJustFinished = wasScanRunningRef.current && !st.running;
           wasScanRunningRef.current = Boolean(st.running);
-          const midScanReady =
-            st.running &&
-            completedNow > lastCompletedPublishersRef.current &&
-            Date.now() - lastMidScanRefreshAtRef.current >= 30000;
-          if (scanJustFinished || midScanReady) {
-            lastCompletedPublishersRef.current = completedNow;
-            lastMidScanRefreshAtRef.current = Date.now();
-            refreshedThisTick = true;
-            loadOverview();
-          } else if (st.running && completedNow > lastCompletedPublishersRef.current) {
-            lastCompletedPublishersRef.current = completedNow;
-          } else if (!st.running) {
-            lastCompletedPublishersRef.current = 0;
+          if (scanJustFinished) {
+            void loadOverview({ fresh: true });
           }
           setScanStatus(st);
-        } else {
-          hadError = true;
-        }
-        if (cqRes.ok) {
-          const cq = await cqRes.json();
+
+          const cq = live.countryQueue || {};
           if (cq.running) isActive = true;
-          const completedCountriesNow = Number(cq.completedPackages || 0);
           const queueJustFinished = wasQueueRunningRef.current && !cq.running;
           wasQueueRunningRef.current = Boolean(cq.running);
-          const midQueueReady =
-            !refreshedThisTick &&
-            cq.running &&
-            completedCountriesNow > lastCompletedCountriesRef.current &&
-            Date.now() - lastMidScanRefreshAtRef.current >= 30000;
-          if (queueJustFinished || midQueueReady) {
-            lastCompletedCountriesRef.current = completedCountriesNow;
-            lastMidScanRefreshAtRef.current = Date.now();
-            loadOverview();
-          } else if (cq.running && completedCountriesNow > lastCompletedCountriesRef.current) {
-            lastCompletedCountriesRef.current = completedCountriesNow;
-          } else if (!cq.running) {
-            lastCompletedCountriesRef.current = 0;
+          if (queueJustFinished && !scanJustFinished) {
+            void loadOverview({ fresh: true });
           }
           setCountryQueueStatus(cq);
         } else {
@@ -610,10 +618,10 @@ function PlayStoreIntelligenceView({
 
       if (!disposed && !document.hidden) {
         const nextDelay = isActive
-          ? 1500
+          ? 3000
           : hadError
-            ? Math.min(60000, 10000 * Math.pow(2, Math.max(0, consecutivePollErrorsRef.current - 1)))
-            : 20000;
+            ? Math.min(60000, 15000 * Math.pow(2, Math.max(0, consecutivePollErrorsRef.current - 1)))
+            : 60000;
         clearTimeout(timerId);
         timerId = setTimeout(checkStatuses, nextDelay);
       }
@@ -2534,7 +2542,7 @@ function PlayStoreIntelligenceView({
   return (
     <div className="flex flex-col w-full gap-5 atlas-page-enter">
       {/* ALL / GAMES / APPS SEGMENT SWITCHER */}
-      <div className="flex items-center gap-1 border-b border-border-subtle pb-1 -mt-1">
+      <div className="flex items-center gap-1 overflow-x-auto whitespace-nowrap custom-scrollbar border-b border-border-subtle pb-1 -mt-1">
         <button
           type="button"
           onClick={() => setAppTypeFilter("all")}
@@ -2872,6 +2880,19 @@ function PlayStoreIntelligenceView({
             >
               <AtlasIcon name="search" size={15} className={!isAdmin ? "" : "text-link"} />
               Lookup Game
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void loadOverview({ fresh: true })}
+              disabled={isRefreshingOverview}
+              title="Refresh live data from Atlas server"
+              className="h-9 inline-flex items-center gap-1.5 px-2.5 rounded-lg bg-surface-solid border border-border-subtle text-text-muted hover:text-text-main text-xs font-medium hover:border-border-strong transition disabled:opacity-50"
+            >
+              <AtlasIcon name="refresh" size={14} className={isRefreshingOverview ? "animate-spin text-link" : ""} />
+              <span className="hidden sm:inline">
+                {lastSyncedAtRef.current ? formatRelativeTime(new Date(lastSyncedAtRef.current).toISOString()) : "Sync"}
+              </span>
             </button>
 
             <button
@@ -4037,6 +4058,25 @@ function PlayStoreIntelligenceView({
               <table className="w-full text-left text-xs">
                 <thead className="bg-input-bg text-text-muted uppercase tracking-wider text-[11px] sticky top-0 z-10 border-b border-border-subtle">
                   <tr>
+                    <th className="py-3 pl-3 pr-1 w-8">
+                      <input
+                        type="checkbox"
+                        aria-label="Select all visible games"
+                        checked={
+                          filteredGames.slice(0, visibleRowCount).length > 0 &&
+                          filteredGames.slice(0, visibleRowCount).every((g) => selectedPkgSet.has(g.package_name))
+                        }
+                        onChange={(e) => {
+                          const visible = filteredGames.slice(0, visibleRowCount);
+                          setSelectedPkgSet((prev) => {
+                            const next = new Set(prev);
+                            if (e.target.checked) visible.forEach((g) => next.add(g.package_name));
+                            else visible.forEach((g) => next.delete(g.package_name));
+                            return next;
+                          });
+                        }}
+                      />
+                    </th>
                     <th className="py-3 px-4 font-semibold">Game</th>
                     <th className="py-3 px-3 font-semibold">Account</th>
                     <th className="py-3 px-3 font-semibold">Competitor</th>
@@ -4135,6 +4175,25 @@ function PlayStoreIntelligenceView({
               <table className="w-full text-left text-xs">
                 <thead className="bg-input-bg text-text-muted uppercase tracking-wider text-[11px] sticky top-0 z-10 border-b border-border-subtle">
                   <tr>
+                    <th className="py-3 pl-3 pr-1 w-8">
+                      <input
+                        type="checkbox"
+                        aria-label="Select all visible games"
+                        checked={
+                          filteredGames.slice(0, visibleRowCount).length > 0 &&
+                          filteredGames.slice(0, visibleRowCount).every((g) => selectedPkgSet.has(g.package_name))
+                        }
+                        onChange={(e) => {
+                          const visible = filteredGames.slice(0, visibleRowCount);
+                          setSelectedPkgSet((prev) => {
+                            const next = new Set(prev);
+                            if (e.target.checked) visible.forEach((g) => next.add(g.package_name));
+                            else visible.forEach((g) => next.delete(g.package_name));
+                            return next;
+                          });
+                        }}
+                      />
+                    </th>
                     <th className="py-3 px-4 font-semibold">Game</th>
                     <th className="py-3 px-3 font-semibold">Account</th>
                     <th className="py-3 px-3 font-semibold">Competitor</th>
@@ -4280,6 +4339,25 @@ function PlayStoreIntelligenceView({
               <table className="w-full text-left text-xs">
                 <thead className="bg-input-bg text-text-muted uppercase tracking-wider text-[11px] sticky top-0 z-10 border-b border-border-subtle">
                   <tr>
+                    <th className="py-3 pl-3 pr-1 w-8">
+                      <input
+                        type="checkbox"
+                        aria-label="Select all visible games"
+                        checked={
+                          filteredGames.slice(0, visibleRowCount).length > 0 &&
+                          filteredGames.slice(0, visibleRowCount).every((g) => selectedPkgSet.has(g.package_name))
+                        }
+                        onChange={(e) => {
+                          const visible = filteredGames.slice(0, visibleRowCount);
+                          setSelectedPkgSet((prev) => {
+                            const next = new Set(prev);
+                            if (e.target.checked) visible.forEach((g) => next.add(g.package_name));
+                            else visible.forEach((g) => next.delete(g.package_name));
+                            return next;
+                          });
+                        }}
+                      />
+                    </th>
                     <th className="py-3 px-4 font-semibold">Game</th>
                     <th className="py-3 px-3 font-semibold">Account</th>
                     <th className="py-3 px-3 font-semibold">Competitor</th>
@@ -4349,6 +4427,14 @@ function PlayStoreIntelligenceView({
                         onClick={() => setActiveGameDrawer(g)}
                         className="hover:bg-input-bg/50 cursor-pointer transition-colors"
                       >
+                        <td className="py-2.5 pl-3 pr-1 w-8" onClick={(e) => e.stopPropagation()}>
+                          <input
+                            type="checkbox"
+                            aria-label={`Select ${g.title}`}
+                            checked={selectedPkgSet.has(g.package_name)}
+                            onChange={(e) => togglePkgSelect(g.package_name, e)}
+                          />
+                        </td>
                         <td className="py-2.5 px-4">
                           <div className="flex items-center gap-3 min-w-0">
                             {g.icon && (
@@ -4509,11 +4595,18 @@ function PlayStoreIntelligenceView({
                         </td>
 
                         <td className="py-2.5 px-3 text-right font-mono font-semibold text-text-main tabular-nums">
-                          {releaseStatus === "PRE_REGISTERED" && !g.real_installs ? (
-                            <span className="text-text-muted text-xs font-sans font-normal">Pre-Reg</span>
-                          ) : g.real_installs != null
-                            ? Number(g.real_installs).toLocaleString()
-                            : g.installs || Number(g.min_installs || 0).toLocaleString()}
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            {Array.isArray(g.sparkline) && g.sparkline.length >= 2 && (
+                              <Sparkline points={g.sparkline} />
+                            )}
+                            <span>
+                              {releaseStatus === "PRE_REGISTERED" && !g.real_installs ? (
+                                <span className="text-text-muted text-xs font-sans font-normal">Pre-Reg</span>
+                              ) : g.real_installs != null
+                                ? Number(g.real_installs).toLocaleString()
+                                : g.installs || Number(g.min_installs || 0).toLocaleString()}
+                            </span>
+                          </div>
                         </td>
 
                         <td className="py-2.5 px-3 text-right font-mono tabular-nums">
@@ -6471,6 +6564,36 @@ function PlayStoreIntelligenceView({
         lists={overview.lists}
         onSaved={() => loadOverview({ fresh: true })}
       />
+
+      {selectedPkgSet.size > 0 && (
+        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[80] bg-surface-solid border border-border-strong shadow-2xl rounded-2xl px-4 py-2.5 flex flex-wrap items-center gap-3 text-xs">
+          <span className="font-semibold text-text-main tabular-nums">
+            {selectedPkgSet.size} selected
+          </span>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => {
+                for (const pkg of selectedPkgSet) {
+                  void handleRefreshSingleGame(pkg);
+                }
+                AtlasFeedback.toast(`Queued refresh for ${selectedPkgSet.size} game(s).`, { tone: "success" });
+                setSelectedPkgSet(new Set());
+              }}
+              className="h-8 px-3 rounded-lg bg-btn-primary text-btn-primary-fg font-semibold hover:bg-btn-primary-hover transition"
+            >
+              Refresh Selected
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setSelectedPkgSet(new Set())}
+            className="h-8 px-3 rounded-lg bg-input-bg border border-border-subtle text-text-muted hover:text-text-main font-medium"
+          >
+            Clear
+          </button>
+        </div>
+      )}
     </div>
   );
 }

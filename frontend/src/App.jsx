@@ -12,6 +12,8 @@ import { AtlasFeedback } from "./AtlasFeedback.jsx";
 const AmazonIntelligenceView = lazy(() => import("./AmazonIntelligenceView.jsx"));
 const MarketSummaryView = lazy(() => import("./MarketSummaryView.jsx"));
 const CollectionsView = lazy(() => import("./CollectionsView.jsx"));
+const UserManagementPanel = lazy(() => import("./UserManagementPanel.jsx"));
+const ChangePasswordModal = lazy(() => import("./ChangePasswordModal.jsx"));
 
 // Atlas Build Marker: forces new content hash for cache busting
 export const ATLAS_BUILD_REV = "2026.11.26-summary-cache";
@@ -612,6 +614,46 @@ function App() {
   const [isLoggingIn, setIsLoggingIn] = useState(false);
 
   const isAdmin = currentUser?.role === "admin";
+  const [showChangePasswordModal, setShowChangePasswordModal] = useState(false);
+
+  const TAB_TO_PATH = {
+    summary: "/summary",
+    collections: "/collections",
+    playStore: "/playstore",
+    amazon: "/amazon",
+    automated: "/targets",
+    dashboard: "/dashboard",
+    countryScans: "/country-scans",
+    settings: "/settings"
+  };
+
+  const resolveTabFromPath = (pathname) => {
+    const p = String(pathname || "/").toLowerCase().replace(/\/+$/, "") || "/";
+    if (p === "/summary") return "summary";
+    if (p === "/collections") return "collections";
+    if (p === "/playstore" || p.startsWith("/playstore/")) return "playStore";
+    if (p === "/amazon") return "amazon";
+    if (p === "/targets") return "automated";
+    if (p === "/dashboard") return "dashboard";
+    if (p === "/country-scans") return "countryScans";
+    if (p === "/settings") return "settings";
+    return null;
+  };
+
+  const isTabAllowedForUser = useCallback((tabId, userObj = currentUser) => {
+    if (!userObj) return false;
+    if (userObj.role === "admin") return true;
+    if (["dashboard", "countryScans", "settings"].includes(tabId)) return false;
+    const allowed = userObj.permissions?.allowedTabs;
+    if (!Array.isArray(allowed) || allowed.length === 0) return true;
+    return allowed.includes(tabId);
+  }, [currentUser]);
+
+  const getFirstAllowedTab = useCallback((userObj = currentUser) => {
+    if (userObj?.role === "admin") return "dashboard";
+    const order = ["summary", "collections", "playStore", "amazon", "automated"];
+    return order.find((t) => isTabAllowedForUser(t, userObj)) || "playStore";
+  }, [currentUser, isTabAllowedForUser]);
 
   const [initialDashCache] = useState(() => {
     const token = localStorage.getItem(AUTH_TOKEN_KEY);
@@ -619,15 +661,60 @@ function App() {
     return token && user ? getMemoryCatalogue("atlas_dashboard_meta")?.data || null : null;
   });
 
-  // Regular users land directly on Play Store Intelligence; Admins land on Dashboard
   const [activeTab, setActiveTab] = useState(() => {
     try {
       const u = JSON.parse(localStorage.getItem(AUTH_USER_KEY));
+      const fromUrl = typeof window !== "undefined" ? resolveTabFromPath(window.location.pathname) : null;
+      if (fromUrl) return fromUrl;
       return u?.role === "admin" ? "dashboard" : "playStore";
     } catch {
       return "playStore";
     }
-  }); 
+  });
+
+  useEffect(() => {
+    if (!currentUser) return;
+    if (!isTabAllowedForUser(activeTab, currentUser)) {
+      setActiveTab(getFirstAllowedTab(currentUser));
+    }
+  }, [currentUser, activeTab, isTabAllowedForUser, getFirstAllowedTab]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !currentUser) return;
+    const targetPath = TAB_TO_PATH[activeTab] || "/summary";
+    const curPath = window.location.pathname.toLowerCase();
+    if (activeTab === "playStore" && curPath.startsWith("/playstore")) return;
+    if (curPath !== targetPath) {
+      window.history.pushState({ tab: activeTab }, "", targetPath);
+    }
+  }, [activeTab, currentUser]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onPopState = () => {
+      const next = resolveTabFromPath(window.location.pathname);
+      if (next && isTabAllowedForUser(next)) {
+        setActiveTab(next);
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [isTabAllowedForUser]);
+
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        const el = document.querySelector('input[placeholder*="Search games, publishers"]');
+        if (el) {
+          el.focus();
+          el.select?.();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []); 
   const [trendingSort, setTrendingSort] = useState("ads");
   const [stats, setStats] = useState(() => initialDashCache?.stats || { competitors: 0, accounts: 0, games: 0 });
   const [competitorTree, setCompetitorTree] = useState(() => initialDashCache?.competitorTree || []);
@@ -1127,9 +1214,9 @@ function App() {
     isScanningRef.current = isScanning;
   }, [isScanning]);
 
-  // Adaptive scan polling: 1.5s while scanning, 20s while idle, paused when tab is hidden, backoff on offline/502
+  // Adaptive scan polling (admin-only): 1.5s while scanning, 20s while idle, paused when tab is hidden
   useEffect(() => {
-    if (!authToken || !currentUser) return;
+    if (!authToken || !currentUser || !isAdmin) return;
 
     let disposed = false;
     let requestInFlight = false;
@@ -2816,7 +2903,7 @@ function App() {
         </div>
 
         <div className="relative flex items-center justify-end gap-2 sm:w-[320px]" onClick={(e) => e.stopPropagation()}>
-          {isAdmin && (
+          {isAdmin && activeTab === "dashboard" && (
             <div className="hidden lg:flex items-center bg-input-bg rounded-lg p-1 border border-border-subtle">
               <button
                 type="button"
@@ -2894,6 +2981,14 @@ function App() {
                   )}
                   <button
                     type="button"
+                    onClick={() => { setShowChangePasswordModal(true); setActiveDropdown(null); }}
+                    className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg hover:bg-input-bg text-left text-[13px] text-text-main transition-colors"
+                  >
+                    <AtlasIcon name="lock" size={15} className="text-text-muted" />
+                    <span>Change Password</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={handleLogout}
                     className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg hover:bg-input-bg text-left text-[13px] text-text-main transition-colors"
                   >
@@ -2964,7 +3059,7 @@ function App() {
             { id: "playStore", customIcon: GooglePlayIcon, label: "Play Store" },
             { id: "amazon", customIcon: AmazonAppstoreIcon, label: "Amazon" },
             { id: "automated", icon: "track_changes", label: "Targets" }
-          ].map((tab) => (
+          ].filter((tab) => isTabAllowedForUser(tab.id)).map((tab) => (
             <button
               key={tab.id}
               type="button"
@@ -3922,6 +4017,10 @@ function App() {
                   </button>
                 </div>
               </form>
+
+              <Suspense fallback={<div className="py-8 text-center text-xs text-text-muted">Loading Users...</div>}>
+                <UserManagementPanel currentUserId={currentUser?.id} />
+              </Suspense>
             </div>
           )}
 
@@ -4790,6 +4889,21 @@ function App() {
           </div>
         )}
       </AnimatePresence>
+      {showChangePasswordModal && (
+        <Suspense fallback={null}>
+          <ChangePasswordModal
+            isOpen={showChangePasswordModal}
+            onClose={() => setShowChangePasswordModal(false)}
+            onTokenUpdated={(newToken, updatedUser) => {
+              setAuthToken(newToken);
+              if (updatedUser) {
+                setCurrentUser(updatedUser);
+                localStorage.setItem(AUTH_USER_KEY, JSON.stringify(updatedUser));
+              }
+            }}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

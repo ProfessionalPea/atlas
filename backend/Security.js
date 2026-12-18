@@ -229,7 +229,14 @@ async function initializeAuthStorage(pool) {
     "  password_hash VARCHAR(255) NOT NULL,",
     "  role VARCHAR(20) NOT NULL DEFAULT 'view-only',",
     "  created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP",
-    ");"
+    ");",
+    "ALTER TABLE users",
+    "  ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT true,",
+    "  ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 1,",
+    "  ADD COLUMN IF NOT EXISTS allowed_tabs JSONB,",
+    "  ADD COLUMN IF NOT EXISTS allowed_competitor_ids JSONB,",
+    "  ADD COLUMN IF NOT EXISTS can_lookup_save BOOLEAN NOT NULL DEFAULT true,",
+    "  ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT now();"
   ].join("\n"));
 
   await pool.query([
