@@ -1133,6 +1133,21 @@ function PlayStoreIntelligenceView({
     [overview.publishers]
   );
 
+  const activePublisherCount = useMemo(
+    () => (overview.publishers || []).filter((p) => !p.is_suspended_account).length,
+    [overview.publishers]
+  );
+
+  const stalePublisherCount = useMemo(() => {
+    const cutoff = Date.now() - 12 * 3600 * 1000;
+    return (overview.publishers || []).filter((p) => {
+      if (p.is_suspended_account) return false;
+      if (!p.last_successful_scan_at) return true;
+      const ts = new Date(p.last_successful_scan_at).getTime();
+      return !Number.isFinite(ts) || ts < cutoff;
+    }).length;
+  }, [overview.publishers]);
+
   // Compute active date window bounds
   const dateWindow = useMemo(() => {
     if (durationPreset === "all") return { active: false, startMs: null, endMs: null, label: "All Time" };
@@ -1842,6 +1857,10 @@ function PlayStoreIntelligenceView({
         totalPublishers:
           Array.isArray(payload.publisherIds) && payload.publisherIds.length > 0
             ? payload.publisherIds.length
+            : payload.mode === "update_active"
+            ? activePublisherCount
+            : payload.mode === "update_stale"
+            ? stalePublisherCount
             : payload.mode === "update_all"
             ? overview.publishers.length
             : Array.isArray(payload.links)
@@ -1857,6 +1876,11 @@ function PlayStoreIntelligenceView({
       });
       const data = await res.json();
       if (res.ok) {
+        if (data?.status === "up_to_date") {
+          setScanStatus((prev) => ({ ...prev, running: false, state: "idle", log: "" }));
+          AtlasFeedback.toast(data.message || "All active accounts are already up to date.", { tone: "info" });
+          return;
+        }
         if (data?.scanStatus) {
           setScanStatus(data.scanStatus);
         }
@@ -2694,7 +2718,7 @@ function PlayStoreIntelligenceView({
                           publisherIds: pubIds.length > 0 ? pubIds : undefined
                         });
                       } else {
-                        handleStartScan({ mode: "update_all" });
+                        handleStartScan({ mode: activePublisherCount > 0 ? "update_active" : "update_all" });
                       }
                     }}
                     title={
@@ -2702,7 +2726,7 @@ function PlayStoreIntelligenceView({
                         ? `Refresh all accounts in batch "${activeGroupObj.name}"`
                         : activeListObj
                         ? `Refresh all accounts in "${activeListObj.name}"`
-                        : `Refresh all ${overview.publishers.length} Play Store publisher accounts`
+                        : `Refresh ${activePublisherCount} active Play Store publisher accounts (skips suspended)`
                     }
                     className="h-9 inline-flex items-center gap-1.5 pl-3 pr-2.5 rounded-l-lg bg-surface-solid border border-border-subtle text-text-main text-xs font-medium hover:border-border-strong hover:bg-input-bg transition disabled:opacity-50"
                   >
@@ -2712,6 +2736,8 @@ function PlayStoreIntelligenceView({
                         ? `Update Batch (${activeGroupObj.account_count || (activeGroupObj.publisher_ids || []).length || 0})`
                         : activeListObj
                         ? `Update ${activeListObj.name} (${activeListObj.account_count || (activeListObj.publisher_ids || []).length || 0})`
+                        : activePublisherCount > 0
+                        ? `Update Active (${activePublisherCount})`
                         : `Update all (${overview.publishers.length})`}
                     </span>
                   </button>
@@ -2744,13 +2770,42 @@ function PlayStoreIntelligenceView({
                           type="button"
                           onClick={() => {
                             setShowUpdateMenu(false);
-                            handleStartScan({ mode: "update_all" });
+                            handleStartScan({ mode: "update_active" });
                           }}
                           className="w-full px-2.5 py-1.5 rounded-lg hover:bg-input-bg text-left flex items-center justify-between text-text-main font-medium"
                         >
                           <span className="inline-flex items-center gap-1.5">
                             <AtlasIcon name="sync" size={14} className="text-sem-success" />
-                            Update All Accounts
+                            Update Active Accounts
+                          </span>
+                          <span className="text-text-muted tabular-nums">{activePublisherCount}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={stalePublisherCount === 0}
+                          onClick={() => {
+                            setShowUpdateMenu(false);
+                            handleStartScan({ mode: "update_stale", staleHours: 12 });
+                          }}
+                          className="w-full px-2.5 py-1.5 rounded-lg hover:bg-input-bg text-left flex items-center justify-between text-text-main disabled:opacity-40"
+                        >
+                          <span className="inline-flex items-center gap-1.5">
+                            <AtlasIcon name="schedule" size={14} className="text-link" />
+                            Resume / Stale Only (&gt;12h)
+                          </span>
+                          <span className="text-text-muted tabular-nums">{stalePublisherCount}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowUpdateMenu(false);
+                            handleStartScan({ mode: "update_all" });
+                          }}
+                          className="w-full px-2.5 py-1.5 rounded-lg hover:bg-input-bg text-left flex items-center justify-between text-text-muted hover:text-text-main"
+                        >
+                          <span className="inline-flex items-center gap-1.5">
+                            <AtlasIcon name="sync" size={14} className="text-text-muted" />
+                            Update All (Incl. Suspended)
                           </span>
                           <span className="text-text-muted tabular-nums">{overview.publishers.length}</span>
                         </button>

@@ -228,9 +228,8 @@ function doesAppMatchPublisher(appItem, { queriedDevId, targetPublisher, existin
  * Enforces `1 Game -> 1 Canonical Publisher Account` in `account_games`,
  * logging any ownership transfer in `game_publisher_history`.
  */
-async function linkGameToCanonicalPublisher(pool, { publisherId, gameId, packageName, reason = 'publisher_scan' }) {
-  if (!publisherId || !gameId) return;
-
+async function ensureAccountRowForPublisher(pool, publisherId) {
+  if (!publisherId) return;
   // Ensure a matching `accounts` row exists for `publisherId` so `account_games_account_id_fkey` is always satisfied.
   await pool.query(
     `INSERT INTO accounts (id, competitor_id, publisher_name, normalized_name)
@@ -248,6 +247,22 @@ async function linkGameToCanonicalPublisher(pool, { publisherId, gameId, package
      ON CONFLICT (id) DO NOTHING`,
     [publisherId]
   );
+}
+
+async function linkGameToCanonicalPublisher(pool, {
+  publisherId,
+  gameId,
+  packageName,
+  reason = 'publisher_scan',
+  skipEnsureAccount = false,
+  alreadyLinked = false
+}) {
+  if (!publisherId || !gameId) return;
+
+  if (!skipEnsureAccount) {
+    await ensureAccountRowForPublisher(pool, publisherId);
+  }
+  if (alreadyLinked) return;
 
   const existingLinks = await pool.query(
     `SELECT account_id FROM account_games WHERE game_id = $1`,
@@ -528,6 +543,60 @@ async function mapWithConcurrency(items, concurrency, worker, shouldStop = () =>
   return results;
 }
 
+const PLAY_SCAN_PUBLISHER_CONCURRENCY = Math.min(
+  10,
+  Math.max(1, Number(process.env.PLAY_SCAN_PUBLISHER_CONCURRENCY) || 5)
+);
+const PLAY_SCAN_MAX_INFLIGHT_HTTP = Math.min(
+  24,
+  Math.max(2, Number(process.env.PLAY_SCAN_MAX_INFLIGHT_HTTP) || 12)
+);
+
+let playHttpInFlight = 0;
+const playHttpWaitQueue = [];
+let playHttpBackoffMs = 0;
+let playHttpCooldownUntil = 0;
+
+function acquirePlayHttpSlot() {
+  if (playHttpInFlight < PLAY_SCAN_MAX_INFLIGHT_HTTP) {
+    playHttpInFlight += 1;
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    playHttpWaitQueue.push(resolve);
+  });
+}
+
+function releasePlayHttpSlot() {
+  const next = playHttpWaitQueue.shift();
+  if (next) {
+    next();
+  } else {
+    playHttpInFlight = Math.max(0, playHttpInFlight - 1);
+  }
+}
+
+async function withPlayHttpSlot(fn) {
+  await acquirePlayHttpSlot();
+  try {
+    const waitMs = playHttpCooldownUntil - Date.now();
+    if (waitMs > 0) {
+      await new Promise((r) => setTimeout(r, waitMs));
+    }
+    const result = await fn();
+    playHttpBackoffMs = 0;
+    return result;
+  } catch (err) {
+    if (/429|too many requests|rate.?limit/i.test(String(err?.message || ''))) {
+      playHttpBackoffMs = Math.min(15000, Math.max(2000, playHttpBackoffMs ? playHttpBackoffMs * 2 : 2000));
+      playHttpCooldownUntil = Date.now() + playHttpBackoffMs;
+    }
+    throw err;
+  } finally {
+    releasePlayHttpSlot();
+  }
+}
+
 /**
  * Fetch all apps for a Play Store publisher account using gplay.developer.
  * Handles Google Play's case-sensitive developer?id= endpoint by:
@@ -536,7 +605,8 @@ async function mapWithConcurrency(items, concurrency, worker, shouldStop = () =>
  * 3. Trying lowercase / titlecase variants if 404
  * 4. Unioning results when both developer name and numeric developer_id exist
  */
-async function fetchPlayDeveloperApps(pool, target) {
+async function fetchPlayDeveloperApps(pool, target, options = {}) {
+  const fastMode = options.fastMode === true;
   const candidateDevIds = [];
   const seenCandidates = new Set();
   const addCandidate = (val) => {
@@ -546,40 +616,50 @@ async function fetchPlayDeveloperApps(pool, target) {
     candidateDevIds.push(clean);
   };
 
-  addCandidate(target.publisher);
-  if (target.developerId) addCandidate(target.developerId);
-
   // Look up existing account and any known games for canonical developer_name / developer_id
-  let existingPub = null;
-  try {
-    const pubRes = await pool.query(
-      `SELECT p.*,
-              (SELECT g.package_name FROM account_games ag JOIN games g ON g.id = ag.game_id WHERE ag.account_id = p.id LIMIT 1) AS sample_pkg,
-              (SELECT g.developer_name FROM account_games ag JOIN games g ON g.id = ag.game_id WHERE ag.account_id = p.id AND g.developer_name IS NOT NULL LIMIT 1) AS sample_dev_name,
-              (SELECT g.developer_id FROM account_games ag JOIN games g ON g.id = ag.game_id WHERE ag.account_id = p.id AND g.developer_id IS NOT NULL LIMIT 1) AS sample_dev_id
-       FROM play_publishers p
-       WHERE p.normalized_name = $1
-          OR ($2::text IS NOT NULL AND p.developer_id = $2)
-       LIMIT 1`,
-      [target.normalizedKey, target.developerId || null]
-    );
-    existingPub = pubRes.rows[0] || null;
-    if (existingPub) {
-      addCandidate(existingPub.publisher_name);
-      addCandidate(existingPub.sample_dev_name);
-      addCandidate(existingPub.developer_id);
-      addCandidate(existingPub.sample_dev_id);
-    }
-  } catch {}
+  let existingPub = options.existingPub || null;
+  if (!existingPub) {
+    try {
+      const pubRes = await pool.query(
+        `SELECT p.*,
+                (SELECT g.package_name FROM account_games ag JOIN games g ON g.id = ag.game_id WHERE ag.account_id = p.id LIMIT 1) AS sample_pkg,
+                (SELECT g.developer_name FROM account_games ag JOIN games g ON g.id = ag.game_id WHERE ag.account_id = p.id AND g.developer_name IS NOT NULL LIMIT 1) AS sample_dev_name,
+                (SELECT g.developer_id FROM account_games ag JOIN games g ON g.id = ag.game_id WHERE ag.account_id = p.id AND g.developer_id IS NOT NULL LIMIT 1) AS sample_dev_id
+         FROM play_publishers p
+         WHERE p.normalized_name = $1
+            OR ($2::text IS NOT NULL AND p.developer_id = $2)
+         LIMIT 1`,
+        [target.normalizedKey, target.developerId || null]
+      );
+      existingPub = pubRes.rows[0] || null;
+    } catch {}
+  }
 
-  // Case variants for case-sensitive developer?id= (e.g. "Crushiz" -> "crushiz")
+  // Prioritize known-working canonical query & numeric developerId first
+  if (existingPub?.canonical_dev_query) addCandidate(existingPub.canonical_dev_query);
+  if (existingPub?.developer_id) addCandidate(existingPub.developer_id);
+  if (target.developerId) addCandidate(target.developerId);
+  if (existingPub?.publisher_name) addCandidate(existingPub.publisher_name);
+  addCandidate(target.publisher);
+  if (existingPub?.sample_dev_name) addCandidate(existingPub.sample_dev_name);
+  if (existingPub?.sample_dev_id) addCandidate(existingPub.sample_dev_id);
+
+  // Case variants for case-sensitive developer?id= (only tried if primary candidates find 0 apps)
+  const fallbackCandidates = [];
   const baseName = String(target.publisher || '').trim();
   if (baseName && !/^\d+$/.test(baseName)) {
-    addCandidate(baseName.toLowerCase());
+    const lower = baseName.toLowerCase();
+    if (!seenCandidates.has(lower)) {
+      seenCandidates.add(lower);
+      fallbackCandidates.push(lower);
+    }
     const titleCased = baseName
       .toLowerCase()
       .replace(/\b\w/g, (c) => c.toUpperCase());
-    addCandidate(titleCased);
+    if (!seenCandidates.has(titleCased)) {
+      seenCandidates.add(titleCased);
+      fallbackCandidates.push(titleCased);
+    }
   }
 
   const appsByPackage = new Map();
@@ -587,13 +667,16 @@ async function fetchPlayDeveloperApps(pool, target) {
   let resolvedDeveloperId = existingPub?.developer_id || target.developerId || null;
   let lastError = null;
   let anySucceeded = false;
+  let winningQuery = null;
 
   const tryFetchDevId = async (devId) => {
     try {
-      const list = await runWithTimeout(
-        () => gplay.developer({ devId, country: 'us', lang: 'en', num: 200 }),
-        12000,
-        `gplay.developer(${devId})`
+      const list = await withPlayHttpSlot(() =>
+        runWithTimeout(
+          () => gplay.developer({ devId, country: 'us', lang: 'en', num: 200 }),
+          12000,
+          `gplay.developer(${devId})`
+        )
       );
       if (Array.isArray(list) && list.length > 0) {
         let matchedCount = 0;
@@ -624,6 +707,7 @@ async function fetchPlayDeveloperApps(pool, target) {
         }
         if (matchedCount > 0) {
           anySucceeded = true;
+          if (!winningQuery) winningQuery = devId;
         }
         return matchedCount;
       }
@@ -636,26 +720,34 @@ async function fetchPlayDeveloperApps(pool, target) {
 
   for (const candidate of candidateDevIds) {
     const count = await tryFetchDevId(candidate);
-    // If we found apps with a non-numeric developer name, also check numeric developerId if discovered
-    if (count > 0 && !/^\d+$/.test(candidate)) {
+    if (count > 0 && (fastMode || !/^\d+$/.test(candidate))) {
       break;
     }
   }
 
-  // If we resolved a numeric developerId and haven't queried it yet, or vice-versa (resolved a name from numeric ID), query it too
-  if (resolvedDeveloperId && !seenCandidates.has(resolvedDeveloperId)) {
-    addCandidate(resolvedDeveloperId);
-    await tryFetchDevId(resolvedDeveloperId);
+  if (appsByPackage.size === 0) {
+    for (const candidate of fallbackCandidates) {
+      const count = await tryFetchDevId(candidate);
+      if (count > 0) break;
+    }
   }
-  if (resolvedPublisherName && !seenCandidates.has(resolvedPublisherName) && !/^\d+$/.test(resolvedPublisherName)) {
-    addCandidate(resolvedPublisherName);
-    await tryFetchDevId(resolvedPublisherName);
+
+  // On non-fast scans (or if 0 apps found), also union secondary numeric/name endpoints if discovered
+  if (!fastMode || appsByPackage.size === 0) {
+    if (resolvedDeveloperId && !seenCandidates.has(resolvedDeveloperId)) {
+      addCandidate(resolvedDeveloperId);
+      await tryFetchDevId(resolvedDeveloperId);
+    }
+    if (resolvedPublisherName && !seenCandidates.has(resolvedPublisherName) && !/^\d+$/.test(resolvedPublisherName)) {
+      addCandidate(resolvedPublisherName);
+      await tryFetchDevId(resolvedPublisherName);
+    }
   }
 
   // Fallback: if 0 apps found and we have a sample_pkg in DB, inspect its ds:5 to learn the exact Play Store developerName
   if (appsByPackage.size === 0 && existingPub?.sample_pkg) {
     try {
-      const ds5 = await fetchPlayStoreDs5(existingPub.sample_pkg, { timeoutMs: 8000 });
+      const ds5 = await withPlayHttpSlot(() => fetchPlayStoreDs5(existingPub.sample_pkg, { timeoutMs: 8000 }));
       if (ds5?.developerName && !seenCandidates.has(ds5.developerName)) {
         resolvedPublisherName = ds5.developerName;
         await tryFetchDevId(ds5.developerName);
@@ -668,7 +760,9 @@ async function fetchPlayDeveloperApps(pool, target) {
     resolvedPublisherName,
     resolvedDeveloperId,
     anySucceeded,
-    lastError
+    lastError,
+    winningQuery,
+    existingPub
   };
 }
 
@@ -698,7 +792,9 @@ async function scanAndSavePlayPublisher(pool, targetInput, options = {}) {
     found: 0
   });
 
-  const devResult = await fetchPlayDeveloperApps(pool, validated);
+  const devResult = await fetchPlayDeveloperApps(pool, validated, {
+    fastMode: Boolean(options.fastMode)
+  });
   const rawApps = devResult.apps || [];
   const pubName = devResult.resolvedPublisherName || validated.publisher;
   const normKey = normalizePlayPublisherKey(pubName);
@@ -707,12 +803,15 @@ async function scanAndSavePlayPublisher(pool, targetInput, options = {}) {
     validated.normalizedUrl ||
     `https://play.google.com/store/apps/developer?id=${encodeURIComponent(pubName).replace(/%20/g, '+')}`;
 
-  // Lookup existing publisher record
-  const existingPubRes = await pool.query(
-    `SELECT * FROM play_publishers WHERE normalized_name = $1 OR normalized_name = $2 ORDER BY id ASC LIMIT 1`,
-    [normKey, validated.normalizedKey]
-  );
-  let pubRecord = existingPubRes.rows[0] || null;
+  // Reuse existing publisher record from fetchPlayDeveloperApps when available
+  let pubRecord = devResult.existingPub || null;
+  if (!pubRecord) {
+    const existingPubRes = await pool.query(
+      `SELECT * FROM play_publishers WHERE normalized_name = $1 OR normalized_name = $2 ORDER BY id ASC LIMIT 1`,
+      [normKey, validated.normalizedKey]
+    );
+    pubRecord = existingPubRes.rows[0] || null;
+  }
 
   const errDetail = devResult.lastError?.message || 'Google Play developer page returned 0 apps or 404';
   const isNotFound404 = /404|not found/i.test(String(errDetail));
@@ -794,12 +893,15 @@ async function scanAndSavePlayPublisher(pool, targetInput, options = {}) {
   }
 
   const publisherId = pubRecord.id;
+  await ensureAccountRowForPublisher(pool, publisherId);
 
   // Check which packages already exist in `games` and `account_games` for this publisher
   const pkgList = rawApps.map((a) => String(a.appId || '').trim()).filter(Boolean);
   const existingGamesRes = pkgList.length > 0
     ? await pool.query(
-        `SELECT id, package_name, release_date, released, real_installs, installs, store_scanned_at
+        `SELECT id, package_name, category, ratings_count, description, min_installs, updated,
+                release_date, released, real_installs, installs, store_scanned_at,
+                release_status, price_status, price, currency, is_paid, manual_price_status
          FROM games
          WHERE package_name = ANY($1::text[])`,
         [pkgList]
@@ -808,13 +910,16 @@ async function scanAndSavePlayPublisher(pool, targetInput, options = {}) {
   const existingGameByPkg = new Map(existingGamesRes.rows.map((g) => [g.package_name, g]));
 
   const prevLinkedRes = await pool.query(
-    `SELECT g.package_name
+    `SELECT g.package_name, COALESCE(g.is_suspended, false) AS is_suspended
      FROM account_games ag
      JOIN games g ON g.id = ag.game_id
      WHERE ag.account_id = $1`,
     [publisherId]
   );
   const prevLinkedSet = new Set(prevLinkedRes.rows.map((r) => r.package_name));
+  const prevLiveLinkedSet = new Set(
+    prevLinkedRes.rows.filter((r) => !r.is_suspended).map((r) => r.package_name)
+  );
 
   const addedPackages = [];
   const packagesNeedingTelemetry = [];
@@ -919,17 +1024,32 @@ async function scanAndSavePlayPublisher(pool, targetInput, options = {}) {
       publisherId,
       gameId: gameRow.id,
       packageName: pkg,
-      reason: 'verified_publisher_catalogue_scan'
+      reason: 'verified_publisher_catalogue_scan',
+      skipEnsureAccount: true,
+      alreadyLinked: prevLinkedSet.has(pkg)
     });
 
     try {
-      await applyPriceClassification(
-        pool,
-        pkg,
-        offerFromGplayApp(appItem),
-        [appItem.summary, appItem.description],
-        { source: 'publisher_scan' }
-      );
+      const offer = offerFromGplayApp(appItem, existing);
+      const hintTexts = [appItem.summary, appItem.description];
+      const nextCls = classifyPlayPrice(offer, hintTexts, existing);
+      const priceChanged =
+        !existing ||
+        !existing.price_status ||
+        !existing.release_status ||
+        existing.release_status !== nextCls.releaseStatus ||
+        existing.price_status !== nextCls.priceStatus ||
+        Boolean(existing.is_paid) !== Boolean(nextCls.isPaid) ||
+        Number(existing.price ?? 0) !== Number(nextCls.price ?? 0);
+      if (priceChanged) {
+        await applyPriceClassification(
+          pool,
+          pkg,
+          offer,
+          hintTexts,
+          { source: 'publisher_scan' }
+        );
+      }
     } catch (e) {
       console.warn('[PriceClassification] publisher scan error for ' + pkg + ':', e.message);
     }
@@ -954,19 +1074,23 @@ async function scanAndSavePlayPublisher(pool, targetInput, options = {}) {
       async (pkg) => {
         if (isCancelled()) return;
         try {
-          await runWithTimeout(
-            () => runInstallVelocityPipeline(pool, pkg),
-            10000,
-            `ds:5 velocity for ${pkg}`
+          await withPlayHttpSlot(() =>
+            runWithTimeout(
+              () => runInstallVelocityPipeline(pool, pkg, null, { skipReturnHistory: true }),
+              10000,
+              `ds:5 velocity for ${pkg}`
+            )
           );
           // Also backfill ratings_count and rating from ds:5 if available
         } catch {
           // Fallback to gplay.app if ds:5 fails
           try {
-            const appData = await runWithTimeout(
-              () => gplay.app({ appId: pkg, country: 'us', lang: 'en' }),
-              8000,
-              `gplay.app(${pkg})`
+            const appData = await withPlayHttpSlot(() =>
+              runWithTimeout(
+                () => gplay.app({ appId: pkg, country: 'us', lang: 'en' }),
+                8000,
+                `gplay.app(${pkg})`
+              )
             );
             if (appData) {
               const relIso = parseReleaseDateIso(appData.released);
@@ -1023,11 +1147,12 @@ async function scanAndSavePlayPublisher(pool, targetInput, options = {}) {
   let suspendedNowCount = 0;
   let rescuedLiveCount = 0;
 
-  // Check previously linked games missing from the current live catalogue to see if they were unpublished/suspended.
+  // Check previously LIVE linked games missing from the current live catalogue to see if they were unpublished/suspended.
+  // Already-suspended games are skipped here (if they reappear live on Google Play, the upsert above marks them republished).
   // Also runs when the developer page itself returned 404 so terminated publisher accounts mark their 404 games SUSPENDED.
-  if ((devResult.anySucceeded || isNotFound404) && (rawApps.length > 0 || isNotFound404) && prevLinkedSet.size > 0 && !isCancelled()) {
+  if ((devResult.anySucceeded || isNotFound404) && (rawApps.length > 0 || isNotFound404) && prevLiveLinkedSet.size > 0 && !isCancelled()) {
     const liveSet = new Set(pkgList);
-    const missingPkgs = [...prevLinkedSet].filter((p) => !liveSet.has(p));
+    const missingPkgs = [...prevLiveLinkedSet].filter((p) => !liveSet.has(p));
     if (missingPkgs.length > 0) {
       await mapWithConcurrency(
         missingPkgs,
@@ -1036,17 +1161,19 @@ async function scanAndSavePlayPublisher(pool, targetInput, options = {}) {
           if (isCancelled()) return;
           let isNotFound = false;
           try {
-            await fetchPlayStoreDs5(missingPkg, { timeoutMs: 8000 });
+            await withPlayHttpSlot(() => fetchPlayStoreDs5(missingPkg, { timeoutMs: 8000 }));
             rescuedLiveCount += 1;
           } catch (dsErr) {
             const msg = String(dsErr?.message || '');
             isNotFound = /HTTP 404|404|not found/i.test(msg);
             if (!isNotFound) {
               try {
-                await runWithTimeout(
-                  () => gplay.app({ appId: missingPkg, country: 'us', lang: 'en' }),
-                  7000,
-                  `gplay.app(${missingPkg})`
+                await withPlayHttpSlot(() =>
+                  runWithTimeout(
+                    () => gplay.app({ appId: missingPkg, country: 'us', lang: 'en' }),
+                    7000,
+                    `gplay.app(${missingPkg})`
+                  )
                 );
                 rescuedLiveCount += 1;
               } catch (gpErr) {
@@ -1127,6 +1254,7 @@ async function scanAndSavePlayPublisher(pool, targetInput, options = {}) {
          daily_installs_delta = $11,
          last_scan_status = 'complete',
          last_scan_detail = $12,
+         canonical_dev_query = COALESCE($13, canonical_dev_query),
          last_scanned_at = now(),
          last_successful_scan_at = now()
      WHERE id = $1`,
@@ -1142,7 +1270,8 @@ async function scanAndSavePlayPublisher(pool, targetInput, options = {}) {
       totalReviews,
       totalInstalls,
       dailyDelta,
-      finalScanDetail
+      finalScanDetail,
+      devResult.winningQuery || null
     ]
   );
 
@@ -1514,7 +1643,8 @@ async function initializePlayStoreStorage(pool) {
       ADD COLUMN IF NOT EXISTS account_suspended_at TIMESTAMPTZ,
       ADD COLUMN IF NOT EXISTS manual_unsuspended BOOLEAN NOT NULL DEFAULT false,
       ADD COLUMN IF NOT EXISTS manual_unsuspended_at TIMESTAMPTZ,
-      ADD COLUMN IF NOT EXISTS manual_unsuspended_by TEXT;
+      ADD COLUMN IF NOT EXISTS manual_unsuspended_by TEXT,
+      ADD COLUMN IF NOT EXISTS canonical_dev_query TEXT;
 
     CREATE TABLE IF NOT EXISTS play_lists (
       id SERIAL PRIMARY KEY,
@@ -3987,16 +4117,29 @@ function registerPlayStoreRoutes({ app, pool }) {
           return v;
         })
         .filter((v) => v.valid);
-    } else if (mode === 'update_all' || mode === 'unscanned_only') {
-      const whereClause =
-        mode === 'unscanned_only'
-          ? `WHERE last_scan_status = 'unscanned' OR last_scanned_at IS NULL`
-          : '';
+    } else if (
+      mode === 'update_all' ||
+      mode === 'update_active' ||
+      mode === 'update_stale' ||
+      mode === 'unscanned_only'
+    ) {
+      const staleHours = Math.min(168, Math.max(1, Number(req.body?.staleHours) || 12));
+      let whereClause = '';
+      const queryParams = [];
+      if (mode === 'unscanned_only') {
+        whereClause = `WHERE last_scan_status = 'unscanned' OR last_scanned_at IS NULL`;
+      } else if (mode === 'update_active') {
+        whereClause = `WHERE COALESCE(is_suspended_account, false) = false`;
+      } else if (mode === 'update_stale') {
+        whereClause = `WHERE COALESCE(is_suspended_account, false) = false AND (last_successful_scan_at IS NULL OR last_successful_scan_at < now() - ($1::int * INTERVAL '1 hour'))`;
+        queryParams.push(staleHours);
+      }
       const pubsRes = await pool.query(
         `SELECT id, publisher_name, source_url, developer_id
          FROM play_publishers
          ${whereClause}
-         ORDER BY COALESCE(last_successful_scan_at, '1970-01-01'::timestamptz) ASC, id ASC`
+         ORDER BY COALESCE(last_successful_scan_at, '1970-01-01'::timestamptz) ASC, id ASC`,
+        queryParams
       );
       validTargets = pubsRes.rows
         .map((p) => {
@@ -4008,6 +4151,16 @@ function registerPlayStoreRoutes({ app, pool }) {
           return v;
         })
         .filter((v) => v.valid);
+
+      if (validTargets.length === 0 && mode === 'update_stale') {
+        return res.json({
+          status: 'up_to_date',
+          mode,
+          totalPublishers: 0,
+          message: `All active Play Store accounts were already updated within the last ${staleHours} hours.`,
+          scanStatus: playScanStatus
+        });
+      }
     } else {
       const links = parseInputLinks(req.body?.links || req.body?.urls || '');
       const batch = validatePlayBatch(links);
@@ -4100,150 +4253,179 @@ function registerPlayStoreRoutes({ app, pool }) {
       const resultsSummary = [];
       const failedLinks = [];
 
+      const workerConcurrency = validTargets.length > 1 ? PLAY_SCAN_PUBLISHER_CONCURRENCY : 1;
+      const fastMode = ['update_active', 'update_stale', 'update_all', 'list', 'group'].includes(mode);
+      const activePublisherNames = new Set();
+      let lastCacheInvalidatedDone = 0;
+      let lastCacheInvalidatedAt = Date.now();
+
+      const maybeThrottleInvalidateCache = () => {
+        const now = Date.now();
+        if (doneCount - lastCacheInvalidatedDone >= 25 || now - lastCacheInvalidatedAt >= 30000) {
+          lastCacheInvalidatedDone = doneCount;
+          lastCacheInvalidatedAt = now;
+          invalidatePlayOverviewCache();
+        }
+      };
+
       try {
-        for (let i = 0; i < validTargets.length; i++) {
-          if (activePlayScanCancelled) break;
-          const target = validTargets[i];
+        await mapWithConcurrency(
+          validTargets,
+          workerConcurrency,
+          async (target, i) => {
+            if (activePlayScanCancelled) return;
+            const pubLabel = target.publisher || target.packageName || target.raw;
+            activePublisherNames.add(pubLabel);
 
-          playScanStatus = {
-            ...playScanStatus,
-            phase: 'scanning',
-            currentPublisher: target.publisher,
-            publisherIndex: i + 1,
-            gamesFoundInCurrent: 0,
-            log: `> [${i + 1}/${validTargets.length}] Scanning Google Play catalogue for "${target.publisher}"...`
-          };
+            playScanStatus = {
+              ...playScanStatus,
+              phase: 'scanning',
+              currentPublisher: pubLabel,
+              publisherIndex: Math.min(validTargets.length, doneCount + 1),
+              gamesFoundInCurrent: 0,
+              log: `> [${doneCount + 1}/${validTargets.length}] (${activePublisherNames.size} active) Scanning "${pubLabel}"...`
+            };
 
-          try {
-            let result;
-            if (target.type === 'game') {
-              playScanStatus = {
-                ...playScanStatus,
-                phase: 'enriching_games',
-                currentPublisher: target.packageName,
-                publisherIndex: i + 1,
-                gamesFoundInCurrent: 1,
-                log: `> [${i + 1}/${validTargets.length}] Fetching Play Store telemetry & metadata for "${target.packageName}"...`
-              };
-              const gameRes = await scanAndSavePlayGame(pool, target, { forceTelemetry });
-              doneCount += 1;
-              if (gameRes.success) {
-                savedGamesTotal += 1;
-                newGamesTotal += 1;
-                resultsSummary.push({
-                  type: 'game',
-                  publisher: gameRes.publisher,
-                  packageName: gameRes.packageName,
-                  title: gameRes.title,
-                  status: 'complete',
-                  gamesFound: 1,
-                  newGames: 1,
-                  freeGames: gameRes.isPaid ? 0 : 1,
-                  paidGames: gameRes.isPaid ? 1 : 0
-                });
-              } else {
-                failedLinks.push(target.raw);
-                resultsSummary.push({
-                  type: 'game',
-                  publisher: target.packageName,
-                  packageName: target.packageName,
-                  status: 'error',
-                  statusDetail: gameRes.error,
-                  gamesFound: 0,
-                  newGames: 0
-                });
-              }
-              invalidatePlayOverviewCache();
-              continue;
-            }
-
-            result = await scanAndSavePlayPublisher(pool, target, {
-              forceTelemetry,
-              isCancelled: () => activePlayScanCancelled,
-              onProgress: (p) => {
+            try {
+              if (target.type === 'game') {
                 playScanStatus = {
                   ...playScanStatus,
-                  phase: p.phase || 'scanning',
-                  currentPublisher: p.publisher || target.publisher,
-                  gamesFoundInCurrent: p.found || 0,
-                  log:
-                    p.phase === 'enriching_games'
-                      ? `> [${p.publisher}] Enriching Play Store telemetry & release dates (${p.enriched}/${p.totalToEnrich})...`
-                      : `> [${p.publisher}] Fetching developer catalogue...`
+                  phase: 'enriching_games',
+                  currentPublisher: target.packageName,
+                  publisherIndex: Math.min(validTargets.length, doneCount + 1),
+                  gamesFoundInCurrent: 1,
+                  log: `> [${doneCount + 1}/${validTargets.length}] Fetching Play Store telemetry & metadata for "${target.packageName}"...`
                 };
+                const gameRes = await scanAndSavePlayGame(pool, target, { forceTelemetry });
+                doneCount += 1;
+                if (gameRes.success) {
+                  savedGamesTotal += 1;
+                  newGamesTotal += 1;
+                  resultsSummary.push({
+                    type: 'game',
+                    publisher: gameRes.publisher,
+                    packageName: gameRes.packageName,
+                    title: gameRes.title,
+                    status: 'complete',
+                    gamesFound: 1,
+                    newGames: 1,
+                    freeGames: gameRes.isPaid ? 0 : 1,
+                    paidGames: gameRes.isPaid ? 1 : 0
+                  });
+                } else {
+                  failedLinks.push(target.raw);
+                  resultsSummary.push({
+                    type: 'game',
+                    publisher: target.packageName,
+                    packageName: target.packageName,
+                    status: 'error',
+                    statusDetail: gameRes.error,
+                    gamesFound: 0,
+                    newGames: 0
+                  });
+                }
+                maybeThrottleInvalidateCache();
+                return;
               }
-            });
 
-            doneCount += 1;
-            const gamesCount = result.totalGames || 0;
-            const newCount = result.addedPackages?.length || 0;
-            savedGamesTotal += gamesCount;
-            newGamesTotal += newCount;
+              const result = await scanAndSavePlayPublisher(pool, target, {
+                forceTelemetry,
+                fastMode,
+                isCancelled: () => activePlayScanCancelled,
+                onProgress: (p) => {
+                  if (workerConcurrency === 1) {
+                    playScanStatus = {
+                      ...playScanStatus,
+                      phase: p.phase || 'scanning',
+                      currentPublisher: p.publisher || target.publisher,
+                      gamesFoundInCurrent: p.found || 0,
+                      log:
+                        p.phase === 'enriching_games'
+                          ? `> [${p.publisher}] Enriching Play Store telemetry & release dates (${p.enriched}/${p.totalToEnrich})...`
+                          : `> [${p.publisher}] Fetching developer catalogue...`
+                    };
+                  }
+                }
+              });
 
-            resultsSummary.push({
-              type: 'publisher',
-              publisher: result.publisher,
-              sourceUrl: result.sourceUrl,
-              status: result.status,
-              statusDetail: result.statusDetail || null,
-              gamesFound: gamesCount,
-              newGames: newCount,
-              freeGames: result.freeGames || 0,
-              paidGames: result.paidGames || 0
-            });
+              doneCount += 1;
+              const gamesCount = result.totalGames || 0;
+              const newCount = result.addedPackages?.length || 0;
+              savedGamesTotal += gamesCount;
+              newGamesTotal += newCount;
 
-            if (result.status === 'error' && gamesCount === 0 && result.sourceUrl) {
-              failedLinks.push(result.sourceUrl);
-            }
+              resultsSummary.push({
+                type: 'publisher',
+                publisher: result.publisher,
+                sourceUrl: result.sourceUrl,
+                status: result.status,
+                statusDetail: result.statusDetail || null,
+                gamesFound: gamesCount,
+                newGames: newCount,
+                freeGames: result.freeGames || 0,
+                paidGames: result.paidGames || 0
+              });
 
-            if (result.publisherId && targetListIds.size > 0) {
-              for (const listId of targetListIds) {
-                await pool
-                  .query(
-                    `INSERT INTO play_list_publishers (list_id, publisher_id)
-                     VALUES ($1, $2)
-                     ON CONFLICT DO NOTHING`,
-                    [listId, result.publisherId]
-                  )
-                  .catch(() => {});
+              if (result.status === 'error' && gamesCount === 0 && result.sourceUrl) {
+                failedLinks.push(result.sourceUrl);
               }
-            }
 
-            playScanStatus = {
-              ...playScanStatus,
-              completedPublishers: doneCount,
-              totalGamesSaved: savedGamesTotal,
-              newGamesDiscovered: newGamesTotal,
-              resultsSummary: [...resultsSummary].slice(-100),
-              failedLinks: [...failedLinks],
-              log: `${result.status === 'complete' ? '' : '[Warning] '}[${doneCount}/${validTargets.length}] ${result.publisher}: ${gamesCount} games (${newCount} newly discovered).`
-            };
-            invalidatePlayOverviewCache();
-          } catch (itemErr) {
-            console.error(`[Play Scan Target Error] ${target.publisher || target.raw}:`, itemErr);
-            doneCount += 1;
-            if (target.normalizedUrl || target.raw) {
-              failedLinks.push(target.normalizedUrl || target.raw);
+              if (result.publisherId && targetListIds.size > 0) {
+                for (const listId of targetListIds) {
+                  await pool
+                    .query(
+                      `INSERT INTO play_list_publishers (list_id, publisher_id)
+                       VALUES ($1, $2)
+                       ON CONFLICT DO NOTHING`,
+                      [listId, result.publisherId]
+                    )
+                    .catch(() => {});
+                }
+              }
+
+              const nextActive = [...activePublisherNames].find((n) => n !== pubLabel) || result.publisher;
+              playScanStatus = {
+                ...playScanStatus,
+                completedPublishers: doneCount,
+                publisherIndex: Math.min(validTargets.length, doneCount + 1),
+                currentPublisher: nextActive,
+                totalGamesSaved: savedGamesTotal,
+                newGamesDiscovered: newGamesTotal,
+                resultsSummary: [...resultsSummary].slice(-100),
+                failedLinks: [...failedLinks],
+                log: `${result.status === 'complete' ? '' : '[Warning] '}[${doneCount}/${validTargets.length}] ${result.publisher}: ${gamesCount} games (${newCount} newly discovered).`
+              };
+              maybeThrottleInvalidateCache();
+            } catch (itemErr) {
+              console.error(`[Play Scan Target Error] ${target.publisher || target.raw}:`, itemErr);
+              doneCount += 1;
+              if (target.normalizedUrl || target.raw) {
+                failedLinks.push(target.normalizedUrl || target.raw);
+              }
+              resultsSummary.push({
+                type: target.type || 'publisher',
+                publisher: target.publisher || target.packageName || target.raw,
+                sourceUrl: target.normalizedUrl || target.raw,
+                status: 'error',
+                statusDetail: itemErr?.message || 'Unexpected error during publisher scan',
+                gamesFound: 0,
+                newGames: 0
+              });
+              playScanStatus = {
+                ...playScanStatus,
+                completedPublishers: doneCount,
+                publisherIndex: Math.min(validTargets.length, doneCount + 1),
+                resultsSummary: [...resultsSummary].slice(-100),
+                failedLinks: [...failedLinks],
+                log: `[${doneCount}/${validTargets.length}] ${target.publisher || target.raw} error: ${itemErr?.message || 'Scan failed'}`
+              };
+              maybeThrottleInvalidateCache();
+            } finally {
+              activePublisherNames.delete(pubLabel);
             }
-            resultsSummary.push({
-              type: target.type || 'publisher',
-              publisher: target.publisher || target.packageName || target.raw,
-              sourceUrl: target.normalizedUrl || target.raw,
-              status: 'error',
-              statusDetail: itemErr?.message || 'Unexpected error during publisher scan',
-              gamesFound: 0,
-              newGames: 0
-            });
-            playScanStatus = {
-              ...playScanStatus,
-              completedPublishers: doneCount,
-              resultsSummary: [...resultsSummary].slice(-100),
-              failedLinks: [...failedLinks],
-              log: `[${doneCount}/${validTargets.length}] ${target.publisher || target.raw} error: ${itemErr?.message || 'Scan failed'}`
-            };
-            invalidatePlayOverviewCache();
-          }
-        }
+          },
+          () => activePlayScanCancelled
+        );
 
         invalidatePlayOverviewCache();
         if (activePlayScanCancelled) {

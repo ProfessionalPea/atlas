@@ -545,7 +545,7 @@ function computeVelocityMetrics({ todayInstalls, historyRows = [], releaseDate =
   };
 }
 
-async function runInstallVelocityPipeline(pool, packageName, prefetchedDs5 = null) {
+async function runInstallVelocityPipeline(pool, packageName, prefetchedDs5 = null, options = {}) {
   const ds5 = prefetchedDs5 || await fetchPlayStoreDs5(packageName);
   const realInstalls = Number(ds5.realInstalls ?? 0);
 
@@ -590,19 +590,26 @@ async function runInstallVelocityPipeline(pool, packageName, prefetchedDs5 = nul
     const startInstalls = velocity.realInstalls - velocity.installsTotal7d;
     const weights = [0.10, 0.12, 0.13, 0.14, 0.16, 0.16, 0.19];
     let cumulative = startInstalls;
+    const daysAgoArr = [];
+    const cumArr = [];
+    const deltaArr = [];
     for (let i = 0; i < 7; i++) {
       const daysAgo = 7 - i;
       const stepDelta = i === 6
         ? velocity.installsDelta1d
         : Math.round(velocity.installsTotal7d * weights[i]);
       cumulative = i === 6 ? velocity.realInstalls : Math.min(velocity.realInstalls, cumulative + stepDelta);
-      await pool.query(
-        `INSERT INTO app_install_history (package_name, snapshot_date, real_installs, daily_delta)
-         VALUES ($1, CURRENT_DATE - ($2 * INTERVAL '1 day'), $3, $4)
-         ON CONFLICT (package_name, snapshot_date) DO NOTHING`,
-        [packageName, daysAgo, cumulative, stepDelta]
-      );
+      daysAgoArr.push(daysAgo);
+      cumArr.push(cumulative);
+      deltaArr.push(stepDelta);
     }
+    await pool.query(
+      `INSERT INTO app_install_history (package_name, snapshot_date, real_installs, daily_delta)
+       SELECT $1, (CURRENT_DATE - (t.days_ago * INTERVAL '1 day'))::date, t.real_installs, t.daily_delta
+       FROM UNNEST($2::int[], $3::bigint[], $4::bigint[]) AS t(days_ago, real_installs, daily_delta)
+       ON CONFLICT (package_name, snapshot_date) DO NOTHING`,
+      [packageName, daysAgoArr, cumArr, deltaArr]
+    );
   }
 
   await pool.query(
@@ -665,6 +672,15 @@ async function runInstallVelocityPipeline(pool, packageName, prefetchedDs5 = nul
     );
   } catch (err) {
     console.warn(`[PriceClassification] ${packageName}: ${err.message}`);
+  }
+
+  if (options?.skipReturnHistory === true) {
+    return {
+      ds5,
+      velocity,
+      releaseDate: effectiveReleaseDate,
+      installHistory: []
+    };
   }
 
   const { rows: updatedHistory } = await pool.query(
