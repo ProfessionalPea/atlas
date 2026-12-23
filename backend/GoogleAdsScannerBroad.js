@@ -1521,7 +1521,8 @@ async function scanCompetitor(
     results.length = 0;
     let queuedVideoPersistenceTasks = 0;
     const sourceDiscoveryTotals = { requestUrl: 0, responseBody: 0, frameHtml: 0 };
-    const FAST_RPC_CONCURRENCY = Math.max(1, Math.min(6, Number(process.env.ATLAS_FAST_SCAN_CONCURRENCY) || 4));
+    const FAST_RPC_CONCURRENCY = Math.max(1, Math.min(4, Number(process.env.ATLAS_FAST_SCAN_CONCURRENCY) || 2));
+    const FAST_RPC_BASE_DELAY_MS = Math.max(100, Math.min(3000, Number(process.env.ATLAS_FAST_SCAN_DELAY_MS) || 400));
     let nextCreativeCursor = 0;
     let paginationLock = null;
 
@@ -2016,7 +2017,7 @@ async function scanCompetitor(
             scanStopReason = 'target_reached';
             break;
           }
-          await new Promise(resolve => setTimeout(resolve, 60 + (workerIdx * 30)));
+          await new Promise(resolve => setTimeout(resolve, FAST_RPC_BASE_DELAY_MS + (workerIdx * 60) + Math.floor(Math.random() * 250)));
           continue;
         }
 

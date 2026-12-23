@@ -285,7 +285,8 @@ function verifySessionToken(token) {
 const gplayRaw = require("google-play-scraper");
 const gplay = gplayRaw.default || gplayRaw;
 
-const INGESTION_METADATA_CONCURRENCY = 8;
+const INGESTION_METADATA_CONCURRENCY = Math.max(1, Math.min(8, Number(process.env.ATLAS_INGESTION_CONCURRENCY) || 4));
+const INTER_TARGET_DELAY_MS = Math.max(0, Math.min(60000, Number(process.env.ATLAS_INTER_TARGET_DELAY_MS) || 8500));
 
 function runWithTimeout(operation, timeoutMs, label) {
   let timeoutId;
@@ -2134,8 +2135,15 @@ app.post("/api/scan", async (req, res) => {
     return res.status(400).json({ error: "Invalid report email address." });
   }
   
+  app.locals.isAdsScanRunning = () => Boolean(isScanRunning);
+
   if (isScanRunning) {
     return res.status(409).json({ error: "A scan is already active. Please wait." });
+  }
+  if (typeof app.locals?.isPlayBulkScanRunning === "function" && app.locals.isPlayBulkScanRunning()) {
+    return res.status(409).json({
+      error: "A Play Store bulk scan is currently running. Wait for it to finish before starting an Ads Transparency scan to avoid Google rate limits."
+    });
   }
 
   activeScanCancelled = false;
@@ -2159,6 +2167,16 @@ app.post("/api/scan", async (req, res) => {
         if (comp) targets = [{ query: comp.ads_id || comp.name, name: comp.name, adsId: comp.ads_id }];
       } else {
         targets = [{ query: searchQuery, name: searchQuery, adsId: searchQuery.startsWith("AR") ? searchQuery : null }];
+      }
+
+      if (targets.length > 1) {
+        const seenTargets = new Set();
+        targets = targets.filter((t) => {
+          const key = String(t.adsId || t.query || "").trim().toLowerCase();
+          if (!key || seenTargets.has(key)) return false;
+          seenTargets.add(key);
+          return true;
+        });
       }
 
       if (targets.length === 0) {
@@ -2373,12 +2391,77 @@ app.post("/api/scan", async (req, res) => {
         const enrichmentByPackage = new Map();
         let metadataCompleted = 0;
 
+        if (packageEntries.length > 0) {
+          try {
+            const pkgNames = packageEntries.map(([pkg]) => pkg);
+            const { rows: freshRows } = await pool.query(
+              `SELECT package_name, title, category, rating, ratings_count, icon, screenshots, description,
+                      installs, min_installs, released, updated, similar_apps, header_image, video,
+                      video_image, developer_id, developer_name, is_paid, price, currency, price_text,
+                      short_description, release_date
+               FROM games
+               WHERE package_name = ANY($1::text[])
+                 AND store_scanned_at >= now() - INTERVAL '12 hours'
+                 AND title IS NOT NULL AND title <> ''`,
+              [pkgNames]
+            );
+            for (const row of freshRows) {
+              const parseJsonArr = (val) => {
+                if (Array.isArray(val)) return val;
+                if (typeof val === "string" && val.trim()) {
+                  try {
+                    const parsed = JSON.parse(val);
+                    return Array.isArray(parsed) ? parsed : [];
+                  } catch {
+                    return [];
+                  }
+                }
+                return [];
+              };
+              enrichmentByPackage.set(row.package_name, {
+                appData: {
+                  title: row.title,
+                  genre: row.category || "Game",
+                  score: Number(row.rating) || 0,
+                  ratings: Number(row.ratings_count) || 0,
+                  icon: row.icon,
+                  screenshots: parseJsonArr(row.screenshots),
+                  description: row.description || "",
+                  installs: row.installs || "0+",
+                  minInstalls: Number(row.min_installs) || 0,
+                  released: row.released || "Unknown",
+                  updated: Number(row.updated) || 0,
+                  headerImage: row.header_image || null,
+                  video: row.video || null,
+                  videoImage: row.video_image || null,
+                  developerId: row.developer_id || null,
+                  developer: row.developer_name || targetDisplayName,
+                  free: !row.is_paid,
+                  price: row.price != null ? Number(row.price) : 0,
+                  currency: row.currency || null,
+                  priceText: row.price_text || (row.is_paid ? "" : "Free"),
+                  summary: row.short_description || null,
+                  releaseDateIso: row.release_date ? String(row.release_date).slice(0, 10) : null
+                },
+                similarApps: parseJsonArr(row.similar_apps)
+              });
+            }
+          } catch (cacheErr) {
+            console.warn("[Ingestion Cache Lookup Warning]:", cacheErr.message);
+          }
+        }
+
+        const staleEntries = packageEntries.filter(([pkg]) => !enrichmentByPackage.has(pkg));
+        const cachedCount = packageEntries.length - staleEntries.length;
+
         updateScanStatus({
-          log: `Ingesting ${packageEntries.length} Android packages; fetching Play Store metadata with bounded concurrency...`
+          log: cachedCount > 0
+            ? `Ingesting ${packageEntries.length} Android packages (${cachedCount} fresh in DB, fetching ${staleEntries.length} from Play Store)...`
+            : `Ingesting ${packageEntries.length} Android packages; fetching Play Store metadata with bounded concurrency...`
         });
 
         await mapWithConcurrency(
-          packageEntries,
+          staleEntries,
           INGESTION_METADATA_CONCURRENCY,
           async ([pkg]) => {
             // Metadata fetch continues after abort so collected games are saved.
@@ -2386,7 +2469,7 @@ app.post("/api/scan", async (req, res) => {
             enrichmentByPackage.set(pkg, enrichment);
             metadataCompleted += 1;
             updateScanStatus({
-              log: `Ingesting: Play Store metadata ${metadataCompleted}/${packageEntries.length} packages...`
+              log: `Ingesting: Play Store metadata ${metadataCompleted}/${staleEntries.length} packages...`
             });
             return enrichment;
           },
@@ -2710,6 +2793,19 @@ app.post("/api/scan", async (req, res) => {
         });
         
         allResults.push(...results);
+
+        if (tIndex < targets.length - 1 && !activeScanCancelled && INTER_TARGET_DELAY_MS > 0) {
+          const pauseMs = INTER_TARGET_DELAY_MS + Math.floor(Math.random() * 2000);
+          updateScanStatus({
+            log: `Cooling down ${(pauseMs / 1000).toFixed(1)}s before next target (${tIndex + 2}/${targets.length}) to avoid Google rate limits...`
+          });
+          let remaining = pauseMs;
+          while (remaining > 0 && !activeScanCancelled) {
+            const step = Math.min(500, remaining);
+            await new Promise(resolve => setTimeout(resolve, step));
+            remaining -= step;
+          }
+        }
       } 
 
       if (activeScanCancelled) {

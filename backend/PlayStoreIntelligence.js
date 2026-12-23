@@ -545,17 +545,22 @@ async function mapWithConcurrency(items, concurrency, worker, shouldStop = () =>
 
 const PLAY_SCAN_PUBLISHER_CONCURRENCY = Math.min(
   10,
-  Math.max(1, Number(process.env.PLAY_SCAN_PUBLISHER_CONCURRENCY) || 5)
+  Math.max(1, Number(process.env.PLAY_SCAN_PUBLISHER_CONCURRENCY) || 3)
 );
 const PLAY_SCAN_MAX_INFLIGHT_HTTP = Math.min(
   24,
-  Math.max(2, Number(process.env.PLAY_SCAN_MAX_INFLIGHT_HTTP) || 12)
+  Math.max(2, Number(process.env.PLAY_SCAN_MAX_INFLIGHT_HTTP) || 8)
+);
+const PLAY_SCAN_MIN_SPACING_MS = Math.max(
+  0,
+  Math.min(2000, Number(process.env.PLAY_SCAN_MIN_SPACING_MS) || 150)
 );
 
 let playHttpInFlight = 0;
 const playHttpWaitQueue = [];
 let playHttpBackoffMs = 0;
 let playHttpCooldownUntil = 0;
+let playHttpNextAllowedAt = 0;
 
 function acquirePlayHttpSlot() {
   if (playHttpInFlight < PLAY_SCAN_MAX_INFLIGHT_HTTP) {
@@ -579,7 +584,12 @@ function releasePlayHttpSlot() {
 async function withPlayHttpSlot(fn) {
   await acquirePlayHttpSlot();
   try {
-    const waitMs = playHttpCooldownUntil - Date.now();
+    const now = Date.now();
+    const targetStartAt = Math.max(playHttpCooldownUntil, playHttpNextAllowedAt);
+    if (PLAY_SCAN_MIN_SPACING_MS > 0) {
+      playHttpNextAllowedAt = Math.max(now, targetStartAt) + PLAY_SCAN_MIN_SPACING_MS;
+    }
+    const waitMs = targetStartAt - now;
     if (waitMs > 0) {
       await new Promise((r) => setTimeout(r, waitMs));
     }
@@ -4048,10 +4058,17 @@ function registerPlayStoreRoutes({ app, pool }) {
     res.json({ status: 'success', message: 'Abort signal sent.' });
   });
 
+  app.locals.isPlayBulkScanRunning = () => Boolean(playScanStatus.running);
+
   // 5. Start Play Store Publisher Scan (Single, List, Batch URLs, or "Update All" Daily Scan)
   app.post('/api/play/scan', async (req, res) => {
     if (playScanStatus.running) {
       return res.status(409).json({ error: 'A Play Store publisher scan is already running.' });
+    }
+    if (typeof app.locals?.isAdsScanRunning === 'function' && app.locals.isAdsScanRunning()) {
+      return res.status(409).json({
+        error: 'An Ads Transparency scan is currently running. Wait for it to finish before starting a Play Store scan to avoid Google rate limits.'
+      });
     }
 
     const mode = req.body?.mode || 'batch'; // 'batch' | 'update_all' | 'unscanned_only'
