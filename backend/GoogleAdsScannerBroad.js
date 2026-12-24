@@ -1764,8 +1764,7 @@ async function scanCompetitor(
             results.push({
               creativeId: adId,
               package: pkg,
-              discoveredPackages: uniqueInAd,
-              videoAssets: []
+              discoveredPackages: uniqueInAd
             });
             await onPackageFound(pkg);
           }
@@ -1777,8 +1776,7 @@ async function scanCompetitor(
             maxAdsToInspect,
             `> Ad ${displayIndex}: discovered ${uniqueInAd.length} valid package${uniqueInAd.length === 1 ? '' : 's'}; ` +
             accounting.getSnapshot().uniqueGamesFound + '/' + targetUniqueGames + ' unique games found' +
-            (packageAccounting.isDuplicateAd ? ' (duplicate creative)' : '') +
-            (videoAssets.length ? ` · ${videoAssets.length} video${videoAssets.length === 1 ? '' : 's'}` : '')
+            (packageAccounting.isDuplicateAd ? ' (duplicate creative)' : '')
           );
         } else {
           console.log(
@@ -1835,8 +1833,7 @@ async function scanCompetitor(
             results.push({
               creativeId: adId,
               package: pkg,
-              discoveredPackages: uniqueInAd,
-              videoAssets: []
+              discoveredPackages: uniqueInAd
             });
             await onPackageFound(pkg);
           }
@@ -1877,8 +1874,7 @@ async function scanCompetitor(
               results.push({
                 creativeId: adId,
                 package: pkg,
-                discoveredPackages: uniqueInAd,
-                videoAssets: uniqueInAd.length === 1 ? videoAssets : []
+                discoveredPackages: uniqueInAd
               });
               await onPackageFound(pkg);
             }

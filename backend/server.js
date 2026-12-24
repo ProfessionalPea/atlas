@@ -668,15 +668,38 @@ app.use("/api", async (req, res, next) => {
   }
 
   if (activeUser.role !== "admin") {
+    const p = req.path;
+    const isAdminOnlyGet =
+      p === "/admin" ||
+      p.startsWith("/admin/") ||
+      p === "/settings" ||
+      p.startsWith("/settings/") ||
+      p === "/emails" ||
+      p.startsWith("/emails/") ||
+      p === "/scan-status" ||
+      p === "/country-scans" ||
+      p === "/country-scans/active" ||
+      p.startsWith("/country-scans/status/") ||
+      p === "/play/scan-status" ||
+      p.startsWith("/play/sheet-") ||
+      p.startsWith("/play/country-queue/") ||
+      p === "/play/availability-check-status" ||
+      p.startsWith("/play/cards/") ||
+      p === "/amazon/scan-status";
+
+    if (isAdminOnlyGet) {
+      return res.status(403).json({ error: "Forbidden: Admin access required." });
+    }
+
     const allowedTabs = activeUser.permissions?.allowedTabs;
     if (Array.isArray(allowedTabs) && allowedTabs.length > 0) {
       const tabSet = new Set(allowedTabs);
-      const p = req.path;
       let requiredTab = null;
       if (p.startsWith("/amazon")) requiredTab = "amazon";
       else if (p.startsWith("/play")) requiredTab = "playStore";
       else if (p.startsWith("/summary")) requiredTab = "summary";
       else if (p.startsWith("/collections")) requiredTab = "collections";
+      else if (p === "/lists" || p.startsWith("/lists/")) requiredTab = "automated";
       if (requiredTab && !tabSet.has(requiredTab)) {
         return res.status(403).json({ error: "Forbidden: Your account does not have access to this section." });
       }
@@ -703,6 +726,14 @@ app.use("/api", async (req, res, next) => {
   req.user = activeUser;
   next();
 });
+
+function getAllowedCompetitorIds(req) {
+  if (req.user?.role === "admin") return null;
+  const ids = req.user?.permissions?.allowedCompetitorIds;
+  if (!Array.isArray(ids) || ids.length === 0) return null;
+  const normalized = [...new Set(ids.map(Number).filter((n) => Number.isInteger(n) && n > 0))].sort((a, b) => a - b);
+  return normalized.length > 0 ? normalized : null;
+}
 
 // Admin User & Session Management Routes
 app.get("/api/admin/users", async (req, res) => {
@@ -1619,6 +1650,25 @@ app.get("/api/country-scans/latest", async (req, res) => {
   }
 
   try {
+    const allowedIds = getAllowedCompetitorIds(req);
+    if (allowedIds) {
+      const accessCheck = await pool.query(
+        `SELECT 1
+         FROM games g
+         LEFT JOIN account_games ag ON ag.game_id = g.id
+         LEFT JOIN accounts a ON a.id = ag.account_id
+         LEFT JOIN play_list_publishers plp ON plp.publisher_id = ag.account_id
+         LEFT JOIN play_lists pl ON pl.id = plp.list_id
+         WHERE LOWER(g.package_name) = LOWER($1)
+           AND (a.competitor_id = ANY($2::int[]) OR pl.competitor_id = ANY($2::int[]))
+         LIMIT 1`,
+        [packageName, allowedIds]
+      );
+      if (accessCheck.rows.length === 0) {
+        return res.status(403).json({ error: "Forbidden: Game is outside your permitted competitors." });
+      }
+    }
+
     const payload = await getCountryScanPayload(packageName);
     if (!payload) {
       return res.status(404).json({ error: "No completed country scan has been saved for this package." });
@@ -1631,25 +1681,40 @@ app.get("/api/country-scans/latest", async (req, res) => {
   }
 });
 
-app.get("/api/suspended-games", async (_req, res) => {
+app.get("/api/suspended-games", async (req, res) => {
   try {
-    const { rows } = await pool.query(`
-      SELECT
-        gs.id AS suspension_id,
-        gs.game_id,
-        gs.package_name,
-        gs.app_title,
-        gs.publisher_name,
-        gs.publisher_url,
-        gs.game_snapshot,
-        gs.country_snapshot,
-        gs.note,
-        gs.marked_by,
-        gs.suspended_at
-      FROM game_suspensions gs
-      WHERE gs.restored_at IS NULL
-      ORDER BY gs.suspended_at DESC, gs.id DESC
-    `);
+    const allowedIds = getAllowedCompetitorIds(req);
+    const { rows } = await pool.query(
+      `SELECT
+         gs.id AS suspension_id,
+         gs.game_id,
+         gs.package_name,
+         gs.app_title,
+         gs.publisher_name,
+         gs.publisher_url,
+         gs.game_snapshot,
+         gs.country_snapshot,
+         gs.note,
+         gs.marked_by,
+         gs.suspended_at
+       FROM game_suspensions gs
+       WHERE gs.restored_at IS NULL
+         AND (
+           $1::int[] IS NULL
+           OR EXISTS (
+             SELECT 1
+             FROM games g
+             JOIN account_games ag ON ag.game_id = g.id
+             LEFT JOIN accounts a ON a.id = ag.account_id
+             LEFT JOIN play_list_publishers plp ON plp.publisher_id = ag.account_id
+             LEFT JOIN play_lists pl ON pl.id = plp.list_id
+             WHERE (g.id = gs.game_id OR LOWER(g.package_name) = LOWER(gs.package_name))
+               AND (a.competitor_id = ANY($1::int[]) OR pl.competitor_id = ANY($1::int[]))
+           )
+         )
+       ORDER BY gs.suspended_at DESC, gs.id DESC`,
+      [allowedIds]
+    );
 
     res.set("Cache-Control", "no-store");
     return res.json(rows.map(row => ({
@@ -1872,8 +1937,27 @@ app.patch("/api/games/:id/suspended", async (req, res) => {
   }
 });
 
-app.get("/api/stats", async (_req, res) => {
+app.get("/api/stats", async (req, res) => {
   try {
+    const allowedIds = getAllowedCompetitorIds(req);
+    if (allowedIds) {
+      const [compRes, accRes, gamesRes] = await Promise.all([
+        pool.query("SELECT COUNT(*) FROM competitors WHERE id = ANY($1::int[])", [allowedIds]),
+        pool.query("SELECT COUNT(*) FROM accounts WHERE competitor_id = ANY($1::int[])", [allowedIds]),
+        pool.query(
+          `SELECT COUNT(DISTINCT ag.game_id)
+           FROM account_games ag
+           JOIN accounts a ON a.id = ag.account_id
+           WHERE a.competitor_id = ANY($1::int[])`,
+          [allowedIds]
+        )
+      ]);
+      return res.json({
+        competitors: Number(compRes.rows[0].count),
+        accounts: Number(accRes.rows[0].count),
+        games: Number(gamesRes.rows[0].count)
+      });
+    }
     const competitors = (await pool.query("SELECT COUNT(*) FROM competitors")).rows[0].count;
     const accounts = (await pool.query("SELECT COUNT(*) FROM accounts")).rows[0].count;
     const games = (await pool.query("SELECT COUNT(*) FROM games")).rows[0].count;
@@ -1908,8 +1992,9 @@ app.post("/api/reset", async (_req, res) => {
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
-app.get("/api/trending", async (_req, res) => {
+app.get("/api/trending", async (req, res) => {
   try { 
+    const allowedIds = getAllowedCompetitorIds(req);
     const { rows } = await pool.query(`
       SELECT g.*, a.publisher_name, c.id AS competitor_id, c.name AS competitor_name,
              creative_meta.latest_creative_seen,
@@ -1946,15 +2031,24 @@ app.get("/api/trending", async (_req, res) => {
         FROM ad_creatives ac
         WHERE ac.package_name = g.package_name OR ac.game_id = g.id
       ) creative_meta ON TRUE
+      WHERE ($1::int[] IS NULL OR c.id = ANY($1::int[]))
       ORDER BY g.ad_count DESC
-    `);
+    `, [allowedIds]);
     res.json(rows);
   } catch { res.status(500).json({ error: "Fail" }); }
 });
 
-app.get("/api/competitor-history", async (_req, res) => {
+app.get("/api/competitor-history", async (req, res) => {
   try { 
-    const { rows } = await pool.query(`SELECT ch.*, c.name FROM competitor_history ch JOIN competitors c ON ch.competitor_id = c.id ORDER BY ch.scan_date ASC`);
+    const allowedIds = getAllowedCompetitorIds(req);
+    const { rows } = await pool.query(
+      `SELECT ch.*, c.name
+       FROM competitor_history ch
+       JOIN competitors c ON ch.competitor_id = c.id
+       WHERE ($1::int[] IS NULL OR ch.competitor_id = ANY($1::int[]))
+       ORDER BY ch.scan_date ASC`,
+      [allowedIds]
+    );
     res.json(rows);
   } catch { res.status(500).json({ error: "Fail" }); }
 });
@@ -2015,7 +2109,16 @@ app.post("/api/lists", async (req, res) => {
 app.patch("/api/lists/:id/toggle", async (req, res) => { try { await pool.query("UPDATE target_lists SET is_active = $1 WHERE id = $2", [req.body.is_active ? 1 : 0, req.params.id]); res.json({ status: "success" }); } catch { res.status(500).json({ error: "Fail" }); } });
 app.delete("/api/lists/:id", async (req, res) => { try { await pool.query("DELETE FROM target_lists WHERE id = $1", [req.params.id]); res.json({ status: "success" }); } catch { res.status(500).json({ error: "Fail" }); } });
 
-app.get("/api/saved-competitors", async (_req, res) => { try { res.json((await pool.query("SELECT * FROM competitors WHERE ads_id IS NOT NULL AND name != ads_id ORDER BY id DESC")).rows); } catch { res.status(500).json({ error: "Fail" }); } });
+app.get("/api/saved-competitors", async (req, res) => {
+  try {
+    const allowedIds = getAllowedCompetitorIds(req);
+    const { rows } = await pool.query(
+      "SELECT * FROM competitors WHERE ads_id IS NOT NULL AND name != ads_id AND ($1::int[] IS NULL OR id = ANY($1::int[])) ORDER BY id DESC",
+      [allowedIds]
+    );
+    res.json(rows);
+  } catch { res.status(500).json({ error: "Fail" }); }
+});
 
 app.delete("/api/saved-competitors/:id", async (req, res) => {
   try {
@@ -3087,11 +3190,18 @@ app.post("/api/accounts", async (req, res) => {
 app.post("/api/games", (_req, res) => { res.json({ status: "ok" }); });
 
 // Concurrent directory fetch route
-app.get("/api/competitors", async (_req, res) => {
+app.get("/api/competitors", async (req, res) => {
   try {
+    const allowedIds = getAllowedCompetitorIds(req);
     const [compRes, accRes, gamesRes] = await Promise.all([
-      pool.query("SELECT * FROM competitors ORDER BY id DESC"),
-      pool.query("SELECT * FROM accounts"),
+      pool.query(
+        "SELECT * FROM competitors WHERE ($1::int[] IS NULL OR id = ANY($1::int[])) ORDER BY id DESC",
+        [allowedIds]
+      ),
+      pool.query(
+        "SELECT * FROM accounts WHERE ($1::int[] IS NULL OR competitor_id = ANY($1::int[]))",
+        [allowedIds]
+      ),
       pool.query(`
         SELECT ag.account_id, g.*,
                creative_meta.latest_creative_seen,
@@ -3120,13 +3230,15 @@ app.get("/api/competitors", async (_req, res) => {
                ) AS install_history
         FROM account_games ag 
         JOIN games g ON ag.game_id = g.id
+        JOIN accounts a ON a.id = ag.account_id
         LEFT JOIN LATERAL (
           SELECT MAX(ac.last_seen_at) AS latest_creative_seen,
                  COUNT(*)::int AS total_creatives
           FROM ad_creatives ac
           WHERE ac.package_name = g.package_name OR ac.game_id = g.id
         ) creative_meta ON TRUE
-      `)
+        WHERE ($1::int[] IS NULL OR a.competitor_id = ANY($1::int[]))
+      `, [allowedIds])
     ]);
 
     const competitors = compRes.rows;

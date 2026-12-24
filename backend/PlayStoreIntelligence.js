@@ -987,8 +987,8 @@ async function scanAndSavePlayPublisher(pool, targetInput, options = {}) {
          price = COALESCE(EXCLUDED.price, games.price),
          currency = COALESCE(EXCLUDED.currency, games.currency),
          price_text = COALESCE(EXCLUDED.price_text, games.price_text),
-         price_status = COALESCE(games.price_status, EXCLUDED.price_status),
-         price_source = COALESCE(games.price_source, EXCLUDED.price_source),
+         price_status = CASE WHEN games.manual_price_status IS NOT NULL THEN games.price_status ELSE EXCLUDED.price_status END,
+         price_source = CASE WHEN games.manual_price_status IS NOT NULL THEN games.price_source ELSE EXCLUDED.price_source END,
          last_suspended_at = CASE
            WHEN COALESCE(games.is_suspended, false) = true OR games.release_status = 'SUSPENDED'
              THEN COALESCE(games.suspended_at, games.last_suspended_at, now())
@@ -1064,7 +1064,7 @@ async function scanAndSavePlayPublisher(pool, targetInput, options = {}) {
           pkg,
           offer,
           hintTexts,
-          { source: 'publisher_scan' }
+          { source: 'publisher_scan', prevRow: existing || undefined }
         );
       }
     } catch (e) {
@@ -1385,7 +1385,7 @@ async function scanAndSavePlayGame(pool, targetInput, options = {}) {
   }
 
   const curGameRes = await pool.query(
-    `SELECT is_paid, price, currency, price_status, title, icon FROM games WHERE package_name = $1 LIMIT 1`,
+    `SELECT id, is_paid, price, currency, release_status, price_status, manual_price_status, title, icon FROM games WHERE package_name = $1 LIMIT 1`,
     [pkg]
   );
   const prevGameRow = curGameRes.rows[0] || null;
@@ -1470,8 +1470,8 @@ async function scanAndSavePlayGame(pool, targetInput, options = {}) {
        price = COALESCE(EXCLUDED.price, games.price),
        currency = COALESCE(EXCLUDED.currency, games.currency),
        price_text = COALESCE(EXCLUDED.price_text, games.price_text),
-       price_status = COALESCE(games.price_status, EXCLUDED.price_status),
-       price_source = COALESCE(games.price_source, EXCLUDED.price_source),
+       price_status = CASE WHEN games.manual_price_status IS NOT NULL THEN games.price_status ELSE EXCLUDED.price_status END,
+       price_source = CASE WHEN games.manual_price_status IS NOT NULL THEN games.price_source ELSE EXCLUDED.price_source END,
        developer_name = COALESCE(EXCLUDED.developer_name, games.developer_name),
        developer_id = COALESCE(EXCLUDED.developer_id, games.developer_id),
        developer_url = COALESCE(EXCLUDED.developer_url, games.developer_url),
@@ -1534,7 +1534,7 @@ async function scanAndSavePlayGame(pool, targetInput, options = {}) {
       pkg,
       offerFromGplayApp(appData),
       [appData.summary, appData.description],
-      { source: 'single_game_scan' }
+      { source: 'single_game_scan', prevRow: prevGameRow || undefined }
     );
   } catch (e) {
     console.warn('[PriceClassification] single game error for ' + pkg + ':', e.message);
@@ -5184,11 +5184,35 @@ function registerPlayStoreRoutes({ app, pool }) {
     res.status(202).json({ status: 'started', availabilityCheckStatus });
   });
 
+  async function isPackageAllowedForUser(req, pkg) {
+    if (req.user?.role === 'admin') return true;
+    const ids = req.user?.permissions?.allowedCompetitorIds;
+    if (!Array.isArray(ids) || ids.length === 0) return true;
+    const allowed = ids.map(Number).filter((n) => Number.isInteger(n) && n > 0);
+    if (allowed.length === 0) return true;
+    const { rows } = await pool.query(
+      `SELECT 1
+       FROM games g
+       LEFT JOIN account_games ag ON ag.game_id = g.id
+       LEFT JOIN accounts a ON a.id = ag.account_id
+       LEFT JOIN play_list_publishers plp ON plp.publisher_id = ag.account_id
+       LEFT JOIN play_lists pl ON pl.id = plp.list_id
+       WHERE LOWER(g.package_name) = LOWER($1)
+         AND (a.competitor_id = ANY($2::int[]) OR pl.competitor_id = ANY($2::int[]))
+       LIMIT 1`,
+      [pkg, allowed]
+    );
+    return rows.length > 0;
+  }
+
   // 9. Play Store Cards Open / Closed History & Manual / Live Verification Routes
   app.get('/api/play/games/:packageName/changes', async (req, res) => {
     try {
       const pkg = normalizePackageName(req.params.packageName);
       if (!pkg) return res.status(400).json({ error: 'Invalid package name.' });
+      if (!(await isPackageAllowedForUser(req, pkg))) {
+        return res.status(403).json({ error: 'Forbidden: Game is outside your permitted competitors.' });
+      }
       const result = await pool.query(
         `SELECT id, field_name, old_value, new_value, changed_at
          FROM game_change_logs
@@ -5207,6 +5231,9 @@ function registerPlayStoreRoutes({ app, pool }) {
     try {
       const pkg = normalizePackageName(req.params.packageName);
       if (!pkg) return res.status(400).json({ error: 'Invalid package name.' });
+      if (!(await isPackageAllowedForUser(req, pkg))) {
+        return res.status(403).json({ error: 'Forbidden: Game is outside your permitted competitors.' });
+      }
       const history = await getCardStatusHistory(pool, pkg, Number(req.query.limit) || 30);
       res.json(history);
     } catch (err) {

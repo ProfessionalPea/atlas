@@ -397,12 +397,15 @@ async function initializePriceClassificationStorage(pool) {
  */
 async function applyPriceClassification(pool, packageName, offerInput, texts = [], options = {}) {
   if (!packageName || !offerInput) return null;
-  const cur = await pool.query(
-    `SELECT id, release_status, price_status, price, currency, is_paid
-     FROM games WHERE package_name = $1 LIMIT 1`,
-    [packageName]
-  );
-  const prev = cur.rows[0];
+  let prev = options?.prevRow && options.prevRow.id ? options.prevRow : null;
+  if (!prev) {
+    const cur = await pool.query(
+      `SELECT id, release_status, price_status, price, currency, is_paid
+       FROM games WHERE package_name = $1 LIMIT 1`,
+      [packageName]
+    );
+    prev = cur.rows[0];
+  }
   if (!prev) return null;
 
   const cls = classifyPlayPrice(offerInput, texts, prev);

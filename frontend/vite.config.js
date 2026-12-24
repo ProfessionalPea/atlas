@@ -137,33 +137,6 @@ function atlasProductPolishBridge() {
         return { code: next, map: null }
       }
 
-      if (normalizedId.endsWith('/src/AtlasIntelligenceLayer.jsx')) {
-        let next = code
-
-        next = replaceRequired(
-          next,
-          'import { createPortal } from "react-dom";',
-          'import { createPortal } from "react-dom";\nimport AtlasSelect from "./AtlasSelect.jsx";',
-          'import AtlasSelect'
-        )
-
-        next = replaceRequired(
-          next,
-          /<select value=\{sort\} onChange=\{e => setSort\(e\.target\.value\)\} className="h-11 px-3\.5 rounded-\[14px\] bg-input-bg border border-transparent hover:border-border-subtle text-\[11px\] text-text-main outline-none transition-colors">[\s\S]*?<\/select>/,
-          `<AtlasSelect\n            value={sort}\n            onChange={setSort}\n            ariaLabel="Sort video library"\n            options={[\n              { value: "recent", label: "Most recently seen" },\n              { value: "reused", label: "Most reused" },\n              { value: "duration", label: "Longest duration" },\n              { value: "oldest", label: "First discovered" }\n            ]}\n          />`,
-          'replace native Video Library sort select'
-        )
-
-        next = replaceRequired(
-          next,
-          '  const [keywordTarget, setKeywordTarget] = useState(null);',
-          `  const [keywordTarget, setKeywordTarget] = useState(null);\n\n  useEffect(() => {\n    const root = document.documentElement;\n    if (videoOpen) root.dataset.atlasVideoOpen = "true";\n    else delete root.dataset.atlasVideoOpen;\n    return () => { delete root.dataset.atlasVideoOpen; };\n  }, [videoOpen]);`,
-          'sync Video Library navigation state'
-        )
-
-        return { code: next, map: null }
-      }
-
       return null
     }
   }

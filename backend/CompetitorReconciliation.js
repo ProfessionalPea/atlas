@@ -188,17 +188,7 @@ async function mergeCompetitorInto(client, secondaryId, canonicalId, canonicalNa
     secondaryId
   ]);
 
-  // 3. Re-home ad_video_links (optional table)
-  try {
-    await runInSavepoint(client, "sp_video_links", async () => {
-      await client.query(`UPDATE ad_video_links SET competitor_id = $1 WHERE competitor_id = $2`, [
-        canonicalId,
-        secondaryId
-      ]);
-    });
-  } catch (_) {}
-
-  // 4. Merge competitor_history
+  // 3. Merge competitor_history
   await client.query(
     `INSERT INTO competitor_history (competitor_id, total_ads, scan_date)
      SELECT $1, total_ads, scan_date
