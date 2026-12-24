@@ -955,12 +955,12 @@ function App() {
 
   // Preload heavy lazy-split views on idle so switching to Amazon feels instant
   useEffect(() => {
-    if (!authToken || !currentUser || !isAdmin) return undefined;
+    if (!authToken || !currentUser || !isTabAllowedForUser("amazon")) return undefined;
     const timer = window.setTimeout(() => {
       void import("./AmazonIntelligenceView.jsx");
     }, 600);
     return () => window.clearTimeout(timer);
-  }, [authToken, currentUser]);
+  }, [authToken, currentUser, isTabAllowedForUser]);
 
   useEffect(() => {
     const root = window.document.documentElement;
