@@ -1,8 +1,7 @@
 const assert = require('assert');
 const {
   extractBroadPackages,
-  extractExplicitStorePackages,
-  buildSafeVideoAttribution
+  extractExplicitStorePackages
 } = require('./GoogleAdsScannerBroad');
 
 function sorted(values) {
@@ -42,22 +41,6 @@ function sorted(values) {
     "com.real.mobile.game"
   `;
   assert.deepStrictEqual(extractBroadPackages(html), ['com.real.mobile.game']);
-}
-
-// Video attribution stays narrower than discovery: only an explicit Play Store
-// package in the exact video frame may claim an asset.
-{
-  const frameA = {};
-  const frameB = {};
-  const asset = { source: 'youtube', youtubeId: 'abc12345' };
-  const frameEvidence = new Map([
-    [frameA, { packages: new Set(['com.alpha.game']), videos: new Map([['youtube:abc12345', asset]]) }],
-    [frameB, { packages: new Set(['com.beta.runner']), videos: new Map([['youtube:abc12345', asset]]) }]
-  ]);
-  const videoMap = new Map([['youtube:abc12345', asset]]);
-  const attribution = buildSafeVideoAttribution(frameEvidence, videoMap);
-  assert.strictEqual(attribution.packageAssets.size, 0);
-  assert.strictEqual(attribution.unassigned.length, 1);
 }
 
 {

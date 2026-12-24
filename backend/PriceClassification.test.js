@@ -237,4 +237,47 @@ describe('Regression test case: com.pid.lilguardsman', () => {
     assert.equal(effective.pricing, 'tba');
     assert.equal(effective.effective_price_status, 'PRICE_TBA');
   });
+
+  test('Lifecycle transitions: FREE -> PAID, PAID -> FREE, PRICE_TBA -> PAID/FREE, and manual override preservation', () => {
+    const freeToPaid = classifyPlayPrice(
+      { preregister: false, offerMicros: 2990000, currency: 'USD', priceText: '$2.99' },
+      [],
+      { release_status: 'LIVE', price_status: 'FREE', price: null, is_paid: false }
+    );
+    assert.equal(freeToPaid.price_status, 'PAID');
+    assert.equal(freeToPaid.is_paid, true);
+
+    const paidToFree = classifyPlayPrice(
+      { preregister: false, free: true, offerMicros: 0, currency: 'USD', priceText: 'Free' },
+      [],
+      { release_status: 'LIVE', price_status: 'PAID', price: 2.99, is_paid: true }
+    );
+    assert.equal(paidToFree.price_status, 'FREE');
+    assert.equal(paidToFree.is_paid, false);
+
+    const tbaToPaid = classifyPlayPrice(
+      { preregister: false, offerMicros: 4990000, currency: 'USD', priceText: '$4.99' },
+      [],
+      { release_status: 'PRE_REGISTERED', price_status: 'PRICE_TBA', price: null, is_paid: false }
+    );
+    assert.equal(tbaToPaid.release_status, 'LIVE');
+    assert.equal(tbaToPaid.price_status, 'PAID');
+
+    const tbaToFree = classifyPlayPrice(
+      { preregister: false, free: true, offerMicros: 0, currency: 'USD', priceText: 'Free' },
+      [],
+      { release_status: 'PRE_REGISTERED', price_status: 'PRICE_TBA', price: null, is_paid: false }
+    );
+    assert.equal(tbaToFree.release_status, 'LIVE');
+    assert.equal(tbaToFree.price_status, 'FREE');
+
+    const manualPreserved = resolveEffectivePricing({
+      price_status: 'FREE',
+      manual_price_status: 'PAID',
+      price: 0,
+      is_paid: false
+    });
+    assert.equal(manualPreserved.effective_price_status, 'PAID');
+    assert.equal(manualPreserved.pricing, 'paid');
+  });
 });

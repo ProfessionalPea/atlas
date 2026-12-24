@@ -92,3 +92,24 @@ test('aggregateCollectionMetrics computes Play/Amazon counts, publishers, publis
     previewIcon: 'https://example.com/a.png'
   });
 });
+
+test('matchesCollectionRules evaluates multi-group and multi-list membership arrays', () => {
+  const multiItem = {
+    store: 'play',
+    package_name: 'com.multi.group.game',
+    list_id: 10,
+    competitor_id: 100,
+    group_id: 1,
+    list_ids: [10, 20],
+    competitor_ids: [100, 200],
+    group_ids: [1, 2],
+    real_installs: 50000,
+    installs_delta_1d: 500,
+    is_suspended: false
+  };
+
+  assert.equal(matchesCollectionRules(multiItem, { competitorId: 'group_2' }), true);
+  assert.equal(matchesCollectionRules(multiItem, { competitorId: '20' }), true);
+  assert.equal(matchesCollectionRules(multiItem, { competitorId: '200' }), true);
+  assert.equal(matchesCollectionRules(multiItem, { competitorId: 'group_3' }), false);
+});

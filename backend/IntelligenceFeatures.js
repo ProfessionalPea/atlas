@@ -18,6 +18,14 @@ async function initializeIntelligenceFeatures(pool) {
     ALTER TABLE games
       ADD COLUMN IF NOT EXISTS short_description TEXT;
 
+    DROP TRIGGER IF EXISTS trg_atlas_cleanup_competitor_video_data ON competitors;
+    DROP FUNCTION IF EXISTS atlas_cleanup_competitor_video_data();
+    DROP TABLE IF EXISTS ad_video_links CASCADE;
+    DROP TABLE IF EXISTS video_assets CASCADE;
+
+    CREATE INDEX IF NOT EXISTS idx_games_lower_package_name
+      ON games (LOWER(package_name));
+
     CREATE TABLE IF NOT EXISTS creative_extraction_cache (
       creative_id TEXT PRIMARY KEY,
       package_names JSONB NOT NULL DEFAULT '[]'::jsonb,

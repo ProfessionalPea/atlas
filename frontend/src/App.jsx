@@ -955,7 +955,7 @@ function App() {
 
   // Preload heavy lazy-split views on idle so switching to Amazon feels instant
   useEffect(() => {
-    if (!authToken || !currentUser) return undefined;
+    if (!authToken || !currentUser || !isAdmin) return undefined;
     const timer = window.setTimeout(() => {
       void import("./AmazonIntelligenceView.jsx");
     }, 600);
@@ -1019,18 +1019,26 @@ function App() {
         );
         freshData.trending = derivedTrending;
       }),
-      fetchJson(`${API_BASE}/api/lists`).then(data => {
-        freshData.targetLists = Array.isArray(data) ? data : [];
-      }),
+      ...(isAdmin || isTabAllowedForUser("automated")
+        ? [
+            fetchJson(`${API_BASE}/api/lists`).then(data => {
+              freshData.targetLists = Array.isArray(data) ? data : [];
+            })
+          ]
+        : []),
       fetchJson(`${API_BASE}/api/saved-competitors`).then(data => {
         freshData.savedCompetitors = Array.isArray(data) ? data : [];
       }),
-      fetchJson(`${API_BASE}/api/settings`).then(data => {
-        if (data && !data.error) nextSettings = data;
-      }),
-      fetchJson(`${API_BASE}/api/country-scans`).then(data => {
-        freshData.countryScanLibrary = Array.isArray(data) ? data : [];
-      }),
+      ...(isAdmin
+        ? [
+            fetchJson(`${API_BASE}/api/settings`).then(data => {
+              if (data && !data.error) nextSettings = data;
+            }),
+            fetchJson(`${API_BASE}/api/country-scans`).then(data => {
+              freshData.countryScanLibrary = Array.isArray(data) ? data : [];
+            })
+          ]
+        : []),
       fetchJson(`${API_BASE}/api/suspended-games`).then(data => {
         freshData.suspendedGames = Array.isArray(data) ? data : [];
       }),
@@ -2102,6 +2110,7 @@ function App() {
   }, []);
 
   const refreshCountryScanLibrary = useCallback(async () => {
+    if (!isAdmin) return;
     try {
       const data = await fetchJson(API_BASE + "/api/country-scans");
       setCountryScanLibrary(Array.isArray(data) ? data : []);
@@ -2217,7 +2226,7 @@ function App() {
   }, [countryPackage, isAdmin]);
 
   useEffect(() => {
-    if (!authToken || !currentUser) return undefined;
+    if (!authToken || !currentUser || !isAdmin) return undefined;
 
     let disposed = false;
 

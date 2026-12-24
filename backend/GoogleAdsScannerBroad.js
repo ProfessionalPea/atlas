@@ -10,23 +10,23 @@ const {
 const { isGoogleHost, classifyGoogleResponse, createBoundedQueue, waitForStableSignal } = require('./ScannerResilience');
 const { createScanAccounting, resolveTargetUniqueGames, resolveMaxAdsToInspect } = require('./ScanAccounting');
 
-const videoPool = getDatabasePool();
-let videoDbReady = false;
-let videoDbInitialization = null;
+const extractionPool = getDatabasePool();
+let extractionDbReady = false;
+let extractionDbInitialization = null;
 const COOKIES_FILE_PATH = path.join(__dirname, 'google_cookies.json');
 
 const verifiedNonComPackages = new Set();
 const playStoreVerificationCache = new Map();
 const MAX_PLAY_VERIFY_CACHE = 4000;
 
-async function ensureVideoDb() {
-  if (videoDbReady) return;
-  if (!videoDbInitialization) {
-    videoDbInitialization = initializeIntelligenceFeatures(videoPool)
-      .then(() => { videoDbReady = true; })
-      .finally(() => { videoDbInitialization = null; });
+async function ensureExtractionDb() {
+  if (extractionDbReady) return;
+  if (!extractionDbInitialization) {
+    extractionDbInitialization = initializeIntelligenceFeatures(extractionPool)
+      .then(() => { extractionDbReady = true; })
+      .finally(() => { extractionDbInitialization = null; });
   }
-  await videoDbInitialization;
+  await extractionDbInitialization;
 }
 
 const PACKAGE_BLACKLIST = [
@@ -320,101 +320,17 @@ function normalizeUrl(value) {
   return null;
 }
 
-function parseMediaRequest(value) {
-  const normalized = normalizeUrl(value);
-  if (!normalized) return null;
-  if (!/googlevideo\.com\/videoplayback|\.(?:mp4|webm)(?:\?|$)/i.test(normalized)) return null;
-  try {
-    const parsed = new URL(normalized);
-    const duration = Number(parsed.searchParams.get('dur'));
-    const expire = Number(parsed.searchParams.get('expire'));
-    return {
-      source: parsed.hostname.includes('googlevideo.com') ? 'youtube' : 'direct',
-      mediaUrl: normalized,
-      durationSeconds: Number.isFinite(duration) && duration > 0 ? duration : null,
-      mediaUrlExpiresAt: Number.isFinite(expire) && expire > 0 ? new Date(expire * 1000).toISOString() : null,
-      mimeType: parsed.searchParams.get('mime') || null
-    };
-  } catch {
-    return { source: 'direct', mediaUrl: normalized };
-  }
-}
-
-function stableAssetKey(asset) {
-  if (asset?.youtubeId) return `youtube:${asset.youtubeId}`;
-  if (asset?.mediaUrl) {
-    try {
-      const parsed = new URL(asset.mediaUrl);
-      return `media:${parsed.origin}${parsed.pathname}`;
-    } catch {
-      return `media:${String(asset.mediaUrl).split('?')[0]}`;
-    }
-  }
-  if (asset?.thumbnailUrl) return `thumb:${asset.thumbnailUrl}`;
-  return null;
-}
-
-function mergeVideoAsset(map, asset) {
-  if (!asset) return;
-  const key = stableAssetKey(asset);
-  if (!key) return;
-  const existing = map.get(key) || {};
-  map.set(key, {
-    ...existing,
-    ...Object.fromEntries(Object.entries(asset).filter(([, value]) => value !== null && value !== undefined && value !== '')),
-    metadata: { ...(existing.metadata || {}), ...(asset.metadata || {}) }
-  });
-}
-
 function getFrameEvidence(map, frame) {
   if (!frame) return null;
   let evidence = map.get(frame);
   if (!evidence) {
-    evidence = { packages: new Set(), videos: new Map() };
+    evidence = { packages: new Set() };
     map.set(frame, evidence);
   }
   return evidence;
 }
 
-function buildSafeVideoAttribution(frameEvidence, videoMap) {
-  const claims = new Map();
-
-  for (const evidence of frameEvidence.values()) {
-    // Discovery is broad, but video ownership remains strict. Only one explicit
-    // Play destination in the exact same frame can claim a video.
-    if (evidence.packages.size !== 1 || evidence.videos.size === 0) continue;
-    const [packageName] = [...evidence.packages];
-    for (const [key, asset] of evidence.videos.entries()) {
-      if (!claims.has(key)) claims.set(key, { asset, packages: new Set() });
-      const claim = claims.get(key);
-      claim.asset = { ...claim.asset, ...asset };
-      claim.packages.add(packageName);
-    }
-  }
-
-  const packageAssets = new Map();
-  const assigned = new Set();
-  for (const [key, claim] of claims.entries()) {
-    if (claim.packages.size !== 1) continue;
-    const [packageName] = [...claim.packages];
-    if (!packageAssets.has(packageName)) packageAssets.set(packageName, new Map());
-    mergeVideoAsset(packageAssets.get(packageName), claim.asset);
-    assigned.add(key);
-  }
-
-  const unassigned = [];
-  for (const [key, asset] of videoMap.entries()) {
-    if (!assigned.has(key)) unassigned.push(asset);
-  }
-
-  return {
-    packageAssets: new Map([...packageAssets.entries()].map(([pkg, assets]) => [pkg, [...assets.values()]])),
-    unassigned,
-    assignedCount: assigned.size
-  };
-}
-
-async function inspectCreativeFrames(adPage, videoMap, frameEvidence, recordPackages) {
+async function inspectCreativeFrames(adPage, frameEvidence, recordPackages) {
   for (const frame of adPage.frames()) {
     const isCreativeFrame = frame !== adPage.mainFrame() && !(frame.url() || '').includes('/sadbundle/');
 
@@ -457,40 +373,8 @@ async function inspectCreativeFrames(adPage, videoMap, frameEvidence, recordPack
   }
 }
 
-async function hasSlowAdRenderer(adPage, videoMap, sawVideoRendererSignal) {
-  if (sawVideoRendererSignal || videoMap.size > 0) return true;
-
-  const rendererPattern = /boq-ads-ui|SearchAdsViewerRenderingUi|single-ad-render(?:ing)?|single-ad-canvas|GetCreativeById|ads\/preview\/content\.js|googlevideo\.com|youtube\.com/i;
-  for (const frame of adPage.frames()) {
-    if (rendererPattern.test(frame.url() || '')) return true;
-
-    try {
-      const hints = await frame.evaluate(() => {
-        const scriptSources = Array.from(document.scripts || [])
-          .map(script => script.src || '')
-          .join(' ');
-        const hasAppAdSlot = Boolean(document.querySelector(
-          '#single-ad-canvas, [data-aavs], [data-ta-slot], video'
-        ));
-        return {
-          title: document.title || '',
-          scriptSources,
-          hasAppAdSlot
-        };
-      });
-
-      if (
-        rendererPattern.test((hints.title || '') + ' ' + (hints.scriptSources || '')) ||
-        hints.hasAppAdSlot
-      ) return true;
-    } catch {}
-  }
-
-  return false;
-}
-
 const EXTRACTION_CACHE_Queue = createBoundedQueue(
-  async job => persistCreativeExtractionCache(videoPool, job),
+  async job => persistCreativeExtractionCache(extractionPool, job),
   {
     concurrency: 3,
     maxPending: 64,
@@ -561,7 +445,7 @@ async function verifyPackageOnPlayStore(pkg) {
 
   const pending = (async () => {
     try {
-      const dbHit = await videoPool
+      const dbHit = await extractionPool
         .query('SELECT 1 FROM games WHERE package_name = $1 LIMIT 1', [lower])
         .catch(() => ({ rowCount: 0 }));
       if (dbHit.rowCount > 0) {
@@ -621,7 +505,7 @@ async function resolveAdvertiserIdViaRpc(queryText) {
   if (/^AR[0-9]{15,}$/i.test(cleanQuery)) return cleanQuery.toUpperCase();
 
   try {
-    const { rows } = await videoPool.query(
+    const { rows } = await extractionPool.query(
       `SELECT ads_id
        FROM competitors
        WHERE ads_id IS NOT NULL
@@ -817,7 +701,6 @@ function isBrokenPreviewVariation(previewBody) {
 
 async function inspectCreativeViaRpcFastPath(advertiserId, creativeId, initialPreviewUrls = []) {
   const discoveredPackages = new Set();
-  const discoveredVideos = new Map();
   const triedUrls = new Set();
   let sawValidResponse = false;
   let sawNonAndroidAppStore = false;
@@ -864,7 +747,6 @@ async function inspectCreativeViaRpcFastPath(advertiserId, creativeId, initialPr
 
   return {
     packages: [...discoveredPackages],
-    videos: [...discoveredVideos.values()],
     resolved: discoveredPackages.size > 0 || sawNonAndroidAppStore || (sawValidResponse && triedUrls.size > 0 && allVariationsChecked),
     isNonAndroid: discoveredPackages.size === 0 && sawNonAndroidAppStore
   };
@@ -1409,9 +1291,9 @@ async function scanCompetitor(
     };
 
     try {
-      await ensureVideoDb();
+      await ensureExtractionDb();
       const [seenRes, cacheRes] = await Promise.all([
-        videoPool.query(
+        extractionPool.query(
           `SELECT ac.creative_id, ac.package_name
            FROM ad_creatives ac
            LEFT JOIN competitors c ON c.id = ac.competitor_id
@@ -1419,7 +1301,7 @@ async function scanCompetitor(
              AND ($1::text IS NULL OR c.ads_id = $1 OR ac.creative_id = ANY($2::text[]))`,
           [arId || null, [...adIds]]
         ),
-        getCreativeExtractionCache(videoPool, [...adIds]).catch(() => new Map())
+        getCreativeExtractionCache(extractionPool, [...adIds]).catch(() => new Map())
       ]);
       for (const row of seenRes.rows) {
         if (!row.creative_id) continue;
@@ -1457,7 +1339,7 @@ async function scanCompetitor(
       const added = await collectMoreAds();
       if (!added) break;
       try {
-        const cacheMore = await getCreativeExtractionCache(videoPool, [...adIds]).catch(() => new Map());
+        const cacheMore = await getCreativeExtractionCache(extractionPool, [...adIds]).catch(() => new Map());
         await hydrateFromCacheMap(cacheMore);
       } catch {}
       idArray = prioritizeUnseenCreatives([...adIds]).slice(0, maxAdsToInspect);
@@ -1496,7 +1378,7 @@ async function scanCompetitor(
           if (addedAds || adIds.size > previousSize) {
             const uninspected = [...adIds].filter(id => !inspectedCreativeIds.has(id));
             try {
-              const cacheBatch = await getCreativeExtractionCache(videoPool, uninspected).catch(() => new Map());
+              const cacheBatch = await getCreativeExtractionCache(extractionPool, uninspected).catch(() => new Map());
               await hydrateFromCacheMap(cacheBatch);
             } catch {}
             const remaining = prioritizeUnseenCreatives(uninspected);
@@ -1520,7 +1402,6 @@ async function scanCompetitor(
       const activeContext = await ensureBrowserContext();
       const adPage = await activeContext.newPage();
       const discovered = new Set();
-      const videoMap = new Map();
       const frameEvidence = new Map();
       const packageSources = {
         requestUrl: new Set(),
@@ -1534,10 +1415,7 @@ async function scanCompetitor(
       };
       const pendingExplicitFrameNonCom = new Map();
       let lastRelevantSignalAt = Date.now();
-      let sawVideoRendererSignal = false;
-      let slowRendererDetected = false;
       let pendingResponseBodies = 0;
-      let lastRendererCheckAt = 0;
       const activeRelevantRequests = new Set();
       const trackedCreativeRequestTypes = new Set(['document', 'xhr', 'fetch', 'script']);
 
@@ -1579,10 +1457,6 @@ async function scanCompetitor(
         try { frame = req.frame(); } catch {}
         const frameUrl = frame ? frame.url() || '' : '';
 
-        if (/boq-ads-ui|SearchAdsViewerRenderingUi|single-ad-render|GetCreativeById|ads\/preview\/content\.js|googlevideo\.com|youtube\.com/i.test(reqUrl + ' ' + frameUrl)) {
-          sawVideoRendererSignal = true;
-          slowRendererDetected = true;
-        }
         if (trackedCreativeRequestTypes.has(resourceType) && !isBackgroundTelemetryUrl(reqUrl)) {
           activeRelevantRequests.add(req);
           lastRelevantSignalAt = Date.now();
@@ -1605,11 +1479,6 @@ async function scanCompetitor(
         pendingResponseBodies += 1;
 
         try {
-          if (/boq-ads-ui|SearchAdsViewerRenderingUi|single-ad-render|GetCreativeById|ads\/preview\/content\.js|googlevideo\.com|youtube\.com/i.test(responseUrl)) {
-            sawVideoRendererSignal = true;
-            slowRendererDetected = true;
-          }
-
           const status = response.status();
           const headers = response.headers();
           if (headers['location']) {
@@ -1680,16 +1549,8 @@ async function scanCompetitor(
         }
         throwIfStopped();
 
-        const inspectAndDetectRenderer = async () => {
-          await inspectCreativeFrames(adPage, videoMap, frameEvidence, recordPackages);
-          if (!slowRendererDetected && Date.now() - lastRendererCheckAt >= 800) {
-            lastRendererCheckAt = Date.now();
-            slowRendererDetected = await hasSlowAdRenderer(adPage, videoMap, sawVideoRendererSignal);
-          }
-        };
-
         const readiness = await waitForStableSignal({
-          inspect: inspectAndDetectRenderer,
+          inspect: () => inspectCreativeFrames(adPage, frameEvidence, recordPackages),
           getSignature: () => [
             [...discovered].sort().join(','),
             [...new Set([
@@ -1697,7 +1558,6 @@ async function scanCompetitor(
               ...pendingNonComBySource.responseBody,
               ...pendingNonComBySource.frameHtml
             ])].sort().join(','),
-            [...videoMap.keys()].sort().join(','),
             adPage.frames().map(frame => frame.url()).sort().join(',')
           ].join('::'),
           getLastActivityAt: () => lastRelevantSignalAt,
@@ -2022,7 +1882,6 @@ module.exports = {
   extractBroadPackages,
   extractCandidatePackages,
   extractExplicitStorePackages,
-  buildSafeVideoAttribution,
   isValidPackage,
   isValidNonComCandidate,
   isAcceptedPackage,
