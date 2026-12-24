@@ -2160,7 +2160,7 @@ export default function MarketSummaryView({
                     <span>Reskin &amp; Rebrand Radar ({(data?.reskins || []).length})</span>
                   </h2>
                   <p className="text-xs text-text-muted mt-0.5">
-                    Titles active in this window whose package ID tokens do not match their current store title — a strong signal of competitor reskins/rebrands.
+                    Titles active in this window whose package ID tokens differ from their current store title — a reskin signal (not definitive proof), alongside confirmed title changes.
                   </p>
                 </div>
               </div>
@@ -2215,7 +2215,7 @@ export default function MarketSummaryView({
                               )}
                             </td>
                             <td className="py-3 px-3 text-text-muted max-w-[260px] truncate" title={item.reskin_reason}>
-                              <Badge tone="warning">Reskin</Badge>{" "}
+                              <Badge tone="warning">{item.reskin_confirmed ? "Rebranded" : "Possible Reskin"}</Badge>{" "}
                               <span className="ml-1 text-[11px]">{item.reskin_reason}</span>
                             </td>
                             <td className="py-3 px-3 text-right font-mono tabular-nums font-medium text-text-main">

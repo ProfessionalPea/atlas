@@ -1500,7 +1500,13 @@ function analyzeDataset({
   const windowStart = addDays(todayKey, -(windowDays - 1));
   const prevStart = addDays(todayKey, -(windowDays * 2 - 1));
 
-  const allDeduped = deduplicateGames(rows);
+  const allDedupedRaw = deduplicateGames(rows);
+  const allowedCompIds = Array.isArray(options.allowedCompetitorIds) && options.allowedCompetitorIds.length > 0
+    ? new Set(options.allowedCompetitorIds.map(Number).filter((n) => Number.isInteger(n) && n > 0))
+    : null;
+  const allDeduped = allowedCompIds
+    ? allDedupedRaw.filter((g) => (g.competitors || []).some((c) => c.competitorId != null && allowedCompIds.has(Number(c.competitorId))))
+    : allDedupedRaw;
 
   // Scope filter (competitor list ID or group_<id>)
   let scopedGames = allDeduped;
@@ -1898,15 +1904,19 @@ async function computeMarketSummary(pool, options = {}) {
       : 'last_updated_date';
   const competitorId = String(options.competitorId || 'all').trim();
   const forceFresh = options.fresh === true;
+  const allowedIds = Array.isArray(options.allowedCompetitorIds) && options.allowedCompetitorIds.length > 0
+    ? [...new Set(options.allowedCompetitorIds.map(Number).filter((n) => Number.isInteger(n) && n > 0))].sort((a, b) => a - b)
+    : null;
+  const scopeKey = allowedIds && allowedIds.length > 0 ? allowedIds.join(',') : 'all';
 
-  const cacheKey = `${windowKey}|${appType}|${dateBasis}|${competitorId}`;
+  const cacheKey = `${windowKey}|${appType}|${dateBasis}|${competitorId}|${scopeKey}`;
   const cached = summaryCache.get(cacheKey);
   if (!forceFresh && cached && cached.expiresAt > Date.now()) {
     return cached.payload;
   }
   if (!forceFresh && cached && !inflightQueries.has(cacheKey)) {
     // Stale-while-revalidate: serve warm summary immediately and refresh in background
-    void computeMarketSummary(pool, { window: windowKey, appType, dateBasis, competitorId, fresh: true }).catch(() => {});
+    void computeMarketSummary(pool, { window: windowKey, appType, dateBasis, competitorId, allowedCompetitorIds: allowedIds, fresh: true }).catch(() => {});
     return cached.payload;
   }
 
@@ -1914,7 +1924,7 @@ async function computeMarketSummary(pool, options = {}) {
     return inflightQueries.get(cacheKey);
   }
 
-  const work = fetchSummaryFromDb(pool, { window: windowKey, appType, dateBasis, competitorId, fresh: forceFresh })
+  const work = fetchSummaryFromDb(pool, { window: windowKey, appType, dateBasis, competitorId, allowedCompetitorIds: allowedIds, fresh: forceFresh })
     .then((payload) => {
       if (summaryCache.size >= MAX_CACHE_ENTRIES) {
         const oldestKey = summaryCache.keys().next().value;
@@ -1955,8 +1965,13 @@ function registerMarketSummaryRoutes({ app, pool }) {
       const competitorParam = String(req.query?.competitorId || 'all');
       const dateBasisParam = String(req.query?.dateBasis || 'release_date');
       const forceFresh = req.query?.fresh === '1';
+      const allowedCompetitorIds =
+        req.user?.role !== 'admin' && Array.isArray(req.user?.permissions?.allowedCompetitorIds) && req.user.permissions.allowedCompetitorIds.length > 0
+          ? [...new Set(req.user.permissions.allowedCompetitorIds.map(Number).filter((n) => Number.isInteger(n) && n > 0))].sort((a, b) => a - b)
+          : null;
+      const scopeKey = allowedCompetitorIds && allowedCompetitorIds.length > 0 ? allowedCompetitorIds.join(',') : 'all';
 
-      const currentEtag = `W/"summary-${summaryVersion}-${windowParam}-${appTypeParam}-${dateBasisParam}-${competitorParam}"`;
+      const currentEtag = `W/"summary-${summaryVersion}-${windowParam}-${appTypeParam}-${dateBasisParam}-${competitorParam}-${scopeKey}"`;
       res.set('ETag', currentEtag);
       res.set('Cache-Control', 'private, no-cache');
 
@@ -1970,6 +1985,7 @@ function registerMarketSummaryRoutes({ app, pool }) {
         appType: appTypeParam,
         competitorId: competitorParam,
         dateBasis: dateBasisParam,
+        allowedCompetitorIds,
         fresh: forceFresh
       });
 

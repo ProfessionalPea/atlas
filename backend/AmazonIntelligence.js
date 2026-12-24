@@ -527,8 +527,16 @@ function registerAmazonRoutes({ app, pool }) {
 
   app.get('/api/amazon/overview', async (req, res) => {
     try {
+      const allowedCompIds =
+        req.user?.role !== 'admin' && Array.isArray(req.user?.permissions?.allowedCompetitorIds) && req.user.permissions.allowedCompetitorIds.length > 0
+          ? new Set(req.user.permissions.allowedCompetitorIds.map(Number).filter((n) => Number.isInteger(n) && n > 0))
+          : null;
+      const scopeKey = allowedCompIds && allowedCompIds.size > 0
+        ? [...allowedCompIds].sort((a, b) => a - b).join(',')
+        : 'all';
+
       const clientEtag = req.get('if-none-match');
-      const currentEtag = `W/"amazon-${amazonCatalogueVersion}"`;
+      const currentEtag = `W/"amazon-${amazonCatalogueVersion}-${scopeKey}"`;
       res.set('ETag', currentEtag);
       res.set('Cache-Control', 'private, no-cache');
 
@@ -537,7 +545,7 @@ function registerAmazonRoutes({ app, pool }) {
         return res.status(304).end();
       }
 
-      if (!forceFresh && amazonOverviewCache.payload && amazonOverviewCache.expiresAt > Date.now()) {
+      if (!allowedCompIds && !forceFresh && amazonOverviewCache.payload && amazonOverviewCache.expiresAt > Date.now()) {
         return res.json(amazonOverviewCache.payload);
       }
 
@@ -695,7 +703,7 @@ function registerAmazonRoutes({ app, pool }) {
         // Table might not exist yet if not initialized
       }
 
-      const payload = {
+      const basePayload = {
         summary: {
           publisherCount: publishers.length,
           listCount: lists.length,
@@ -715,10 +723,54 @@ function registerAmazonRoutes({ app, pool }) {
         snapshots: snapsRes.rows
       };
       amazonOverviewCache = {
-        payload,
+        payload: basePayload,
         expiresAt: Date.now() + 90000
       };
-      res.json(payload);
+
+      if (!allowedCompIds || allowedCompIds.size === 0) {
+        return res.json(basePayload);
+      }
+
+      const scopedLists = lists.filter((l) => l.competitor_id != null && allowedCompIds.has(Number(l.competitor_id)));
+      const allowedPubIds = new Set();
+      scopedLists.forEach((l) => (l.publisher_ids || []).forEach((pid) => allowedPubIds.add(Number(pid))));
+      const scopedPublishers = publishers.filter((p) => allowedPubIds.has(Number(p.id)));
+      const scopedGames = games.filter((g) => allowedPubIds.has(Number(g.publisher_id)));
+      const scopedSnapshots = snapsRes.rows.filter((s) => allowedPubIds.has(Number(s.publisher_id)));
+      const scopedGroups = competitorGroups.filter((grp) =>
+        Array.isArray(grp.competitor_ids) && grp.competitor_ids.some((cid) => allowedCompIds.has(Number(cid)))
+      );
+
+      const scopedUniqueMap = new Map();
+      for (const g of scopedGames) {
+        if (!scopedUniqueMap.has(g.asin)) scopedUniqueMap.set(g.asin, g);
+      }
+      const scopedUniqueArr = [...scopedUniqueMap.values()];
+      const scopedUniqueCount = scopedUniqueArr.length;
+      const scopedFree = scopedUniqueArr.filter((g) => g.pricing === 'free').length;
+      const scopedPaid = scopedUniqueArr.filter((g) => g.pricing === 'paid').length;
+      const scopedUnknown = scopedUniqueArr.filter((g) => g.pricing === 'unknown').length;
+      const scopedReviews = scopedUniqueArr.reduce((s, g) => s + (Number(g.review_count) || 0), 0);
+
+      res.json({
+        summary: {
+          publisherCount: scopedPublishers.length,
+          listCount: scopedLists.length,
+          uniqueGames: scopedUniqueCount,
+          totalListings: scopedGames.length,
+          totalGames: scopedUniqueCount,
+          freeGames: scopedFree,
+          paidGames: scopedPaid,
+          unknownGames: scopedUnknown,
+          freeShare: scopedUniqueCount ? scopedFree / scopedUniqueCount : 0,
+          totalReviews: scopedReviews
+        },
+        lists: scopedLists,
+        competitorGroups: scopedGroups,
+        publishers: scopedPublishers,
+        games: scopedGames,
+        snapshots: scopedSnapshots
+      });
     } catch (err) {
       console.error('[Amazon Overview Error]:', err);
       res.status(500).json({ error: 'Failed to load Amazon intelligence overview.' });

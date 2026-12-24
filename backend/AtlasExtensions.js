@@ -7,14 +7,6 @@ const {
   registerIntelligenceRoutes
 } = require('./IntelligenceFeatures');
 const {
-  initializeVideoLifecycle,
-  registerVideoLifecycleRoutes
-} = require('./VideoLifecycle');
-const {
-  initializeVideoMetadata,
-  registerVideoMetadataRoutes
-} = require('./VideoLibraryMetadata');
-const {
   beginScan,
   mergeScanStatus
 } = require('./ScanDiscoveryRegistry');
@@ -408,8 +400,6 @@ async function initialize() {
   initializePromise = (async () => {
     try {
       await initializeIntelligenceFeatures(extensionPool);
-      await initializeVideoLifecycle(extensionPool);
-      await initializeVideoMetadata(extensionPool);
       await initializePlayTelemetryStorage(extensionPool);
       await initializeAmazonStorage(extensionPool);
       await initializePlayStoreStorage(extensionPool);
@@ -417,7 +407,7 @@ async function initialize() {
       await initializeMarketSummaryIndexes(extensionPool);
       await initializeCollectionsStorage(extensionPool);
       initialized = true;
-      console.log('🎬 [Atlas Intelligence] Video library + editable metadata + keyword + Play telemetry + Amazon + Play Store Intelligence + Competitor Groups storage ready.');
+      console.log('⚡ [Atlas Intelligence] Keyword intelligence + Play telemetry + Amazon + Play Store Intelligence + Competitor Groups + Collections storage ready.');
     } catch (error) {
       initialized = false;
       initializePromise = null;
@@ -432,9 +422,7 @@ const originalListen = express.application.listen;
 express.application.listen = function atlasExtensionListen(...args) {
   if (!registered) {
     registered = true;
-    registerVideoMetadataRoutes({ app: this, pool: extensionPool });
     registerIntelligenceRoutes({ app: this, pool: extensionPool, gplay });
-    registerVideoLifecycleRoutes({ app: this, pool: extensionPool });
     registerPlayTelemetryRoutes({ app: this, pool: extensionPool });
     registerAmazonRoutes({ app: this, pool: extensionPool });
     registerPlayStoreRoutes({ app: this, pool: extensionPool });

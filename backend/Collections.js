@@ -117,14 +117,18 @@ function matchesCollectionRules(item, rules = {}, nowMs = Date.now()) {
     const rawComp = String(r.competitorId).trim();
     if (rawComp.startsWith('group_')) {
       const grpId = Number(rawComp.slice(6));
-      if (!Number.isInteger(grpId) || Number(item.group_id) !== grpId) return false;
+      const hasGroup =
+        (Array.isArray(item.group_ids) && item.group_ids.some((id) => Number(id) === grpId)) ||
+        Number(item.group_id) === grpId;
+      if (!Number.isInteger(grpId) || !hasGroup) return false;
     } else {
       const targetId = Number(rawComp);
-      if (
-        Number.isInteger(targetId) &&
-        Number(item.list_id) !== targetId &&
-        Number(item.competitor_id) !== targetId
-      ) {
+      const hasListOrComp =
+        (Array.isArray(item.list_ids) && item.list_ids.some((id) => Number(id) === targetId)) ||
+        (Array.isArray(item.competitor_ids) && item.competitor_ids.some((id) => Number(id) === targetId)) ||
+        Number(item.list_id) === targetId ||
+        Number(item.competitor_id) === targetId;
+      if (Number.isInteger(targetId) && !hasListOrComp) {
         return false;
       }
     }
@@ -398,7 +402,26 @@ function serializeCollectionItem(item) {
 async function fetchCollectionsDataset(pool) {
   const [playRes, listsRes, groupsRes, customColsRes, customItemsRes] = await Promise.all([
     pool.query(`
-      SELECT DISTINCT ON (g.package_name)
+      WITH play_memberships AS (
+        SELECT
+          ag.game_id,
+          (ARRAY_AGG(pp.publisher_name ORDER BY ag.account_id ASC))[1] AS publisher_name,
+          (ARRAY_AGG(pp.display_name ORDER BY ag.account_id ASC))[1] AS publisher_display_name,
+          (ARRAY_AGG(pl.id ORDER BY pl.id ASC) FILTER (WHERE pl.id IS NOT NULL))[1] AS list_id,
+          (ARRAY_AGG(pl.name ORDER BY pl.id ASC) FILTER (WHERE pl.id IS NOT NULL))[1] AS list_name,
+          (ARRAY_AGG(pl.competitor_id ORDER BY pl.id ASC) FILTER (WHERE pl.competitor_id IS NOT NULL))[1] AS competitor_id,
+          (ARRAY_AGG(cgm.group_id ORDER BY cgm.group_id ASC) FILTER (WHERE cgm.group_id IS NOT NULL))[1] AS group_id,
+          COALESCE(ARRAY_AGG(DISTINCT pl.id) FILTER (WHERE pl.id IS NOT NULL), '{}'::int[]) AS list_ids,
+          COALESCE(ARRAY_AGG(DISTINCT pl.competitor_id) FILTER (WHERE pl.competitor_id IS NOT NULL), '{}'::int[]) AS competitor_ids,
+          COALESCE(ARRAY_AGG(DISTINCT cgm.group_id) FILTER (WHERE cgm.group_id IS NOT NULL), '{}'::int[]) AS group_ids
+        FROM account_games ag
+        LEFT JOIN play_publishers pp ON pp.id = ag.account_id
+        LEFT JOIN play_list_publishers plp ON plp.publisher_id = pp.id
+        LEFT JOIN play_lists pl ON pl.id = plp.list_id
+        LEFT JOIN competitor_group_members cgm ON cgm.competitor_id = pl.competitor_id
+        GROUP BY ag.game_id
+      )
+      SELECT
         g.id,
         g.package_name,
         g.title,
@@ -422,23 +445,29 @@ async function fetchCollectionsDataset(pool) {
         g.is_suspended,
         g.campaign_active,
         g.ad_count,
-        pp.publisher_name,
-        pp.display_name AS publisher_display_name,
-        pl.id AS list_id,
-        pl.name AS list_name,
-        pl.competitor_id,
-        cgm.group_id
+        pm.publisher_name,
+        pm.publisher_display_name,
+        pm.list_id,
+        pm.list_name,
+        pm.competitor_id,
+        pm.group_id,
+        COALESCE(pm.list_ids, '{}'::int[]) AS list_ids,
+        COALESCE(pm.competitor_ids, '{}'::int[]) AS competitor_ids,
+        COALESCE(pm.group_ids, '{}'::int[]) AS group_ids
       FROM games g
-      LEFT JOIN account_games ag ON ag.game_id = g.id
-      LEFT JOIN play_publishers pp ON pp.id = ag.account_id
-      LEFT JOIN play_list_publishers plp ON plp.publisher_id = pp.id
-      LEFT JOIN play_lists pl ON pl.id = plp.list_id
-      LEFT JOIN competitor_group_members cgm ON cgm.competitor_id = pl.competitor_id
+      LEFT JOIN play_memberships pm ON pm.game_id = g.id
       WHERE g.package_name IS NOT NULL
-      ORDER BY g.package_name, ag.account_id NULLS LAST
+      ORDER BY g.package_name
     `),
     pool.query(`SELECT id, name, competitor_id FROM play_lists ORDER BY name ASC`),
-    pool.query(`SELECT id, name FROM competitor_groups ORDER BY name ASC`).catch(() => ({ rows: [] })),
+    pool.query(`
+      SELECT g.id, g.name,
+             COALESCE(ARRAY_AGG(DISTINCT cgm.competitor_id) FILTER (WHERE cgm.competitor_id IS NOT NULL), '{}'::int[]) AS competitor_ids
+      FROM competitor_groups g
+      LEFT JOIN competitor_group_members cgm ON cgm.group_id = g.id
+      GROUP BY g.id, g.name
+      ORDER BY g.name ASC
+    `).catch(() => ({ rows: [] })),
     pool.query(`SELECT * FROM atlas_collections ORDER BY updated_at DESC, id DESC`),
     pool.query(`SELECT * FROM atlas_collection_items ORDER BY id ASC`)
   ]);
@@ -446,6 +475,18 @@ async function fetchCollectionsDataset(pool) {
   let amazonRows = [];
   try {
     const amzRes = await pool.query(`
+      WITH amz_memberships AS (
+        SELECT
+          alp.publisher_id,
+          (ARRAY_AGG(al.id ORDER BY al.id ASC) FILTER (WHERE al.id IS NOT NULL))[1] AS list_id,
+          (ARRAY_AGG(al.name ORDER BY al.id ASC) FILTER (WHERE al.id IS NOT NULL))[1] AS list_name,
+          (ARRAY_AGG(al.competitor_id ORDER BY al.id ASC) FILTER (WHERE al.competitor_id IS NOT NULL))[1] AS competitor_id,
+          COALESCE(ARRAY_AGG(DISTINCT al.id) FILTER (WHERE al.id IS NOT NULL), '{}'::int[]) AS list_ids,
+          COALESCE(ARRAY_AGG(DISTINCT al.competitor_id) FILTER (WHERE al.competitor_id IS NOT NULL), '{}'::int[]) AS competitor_ids
+        FROM amazon_list_publishers alp
+        LEFT JOIN amazon_lists al ON al.id = alp.list_id
+        GROUP BY alp.publisher_id
+      )
       SELECT DISTINCT ON (ag.asin)
         ag.asin,
         ag.publisher_id,
@@ -460,13 +501,14 @@ async function fetchCollectionsDataset(pool) {
         ag.review_count,
         ag.release_date::text AS release_date,
         ag.first_seen_at,
-        al.id AS list_id,
-        al.name AS list_name,
-        al.competitor_id
+        am.list_id,
+        am.list_name,
+        am.competitor_id,
+        COALESCE(am.list_ids, '{}'::int[]) AS list_ids,
+        COALESCE(am.competitor_ids, '{}'::int[]) AS competitor_ids
       FROM amazon_games ag
       LEFT JOIN amazon_publishers ap ON ap.id = ag.publisher_id
-      LEFT JOIN amazon_list_publishers alp ON alp.publisher_id = ap.id
-      LEFT JOIN amazon_lists al ON al.id = alp.list_id
+      LEFT JOIN amz_memberships am ON am.publisher_id = ag.publisher_id
       ORDER BY ag.asin, ag.last_seen_at DESC NULLS LAST
     `);
     amazonRows = amzRes.rows;
@@ -600,11 +642,20 @@ async function fetchCollectionsDataset(pool) {
     (a, b) => a.localeCompare(b)
   );
   const competitors = [
-    ...(groupsRes.rows || []).map((g) => ({ id: `group_${g.id}`, name: `${g.name} (Batch)` })),
-    ...(listsRes.rows || []).map((l) => ({ id: String(l.id), name: l.name }))
+    ...(groupsRes.rows || []).map((g) => ({
+      id: `group_${g.id}`,
+      name: `${g.name} (Batch)`,
+      competitorIds: Array.isArray(g.competitor_ids) ? g.competitor_ids.map(Number) : []
+    })),
+    ...(listsRes.rows || []).map((l) => ({
+      id: String(l.id),
+      name: l.name,
+      competitorId: l.competitor_id != null ? Number(l.competitor_id) : null
+    }))
   ];
 
   return {
+    version: nowMs,
     collections,
     collectionMap,
     filterOptions: { categories, competitors },
@@ -624,6 +675,7 @@ async function getCollectionsDataset(pool, forceFresh = false) {
 
   datasetCache.inflight = fetchCollectionsDataset(pool)
     .then((data) => {
+      collectionsVersion = data.version || Date.now();
       datasetCache.data = data;
       datasetCache.expiresAt = Date.now() + COLLECTIONS_CACHE_TTL_MS;
       return data;
@@ -654,21 +706,67 @@ function toSummaryEntry(entry) {
   };
 }
 
+function getAllowedCompetitorSet(req) {
+  if (req.user?.role === 'admin') return null;
+  const ids = req.user?.permissions?.allowedCompetitorIds;
+  if (!Array.isArray(ids) || ids.length === 0) return null;
+  const normalized = ids.map(Number).filter((n) => Number.isInteger(n) && n > 0);
+  return normalized.length > 0 ? new Set(normalized) : null;
+}
+
+function scopeKeyFromSet(allowedSet) {
+  if (!allowedSet) return 'all';
+  return [...allowedSet].sort((a, b) => a - b).join(',');
+}
+
+function itemMatchesAllowedCompetitors(item, allowedSet) {
+  if (!allowedSet) return true;
+  if (Array.isArray(item.competitor_ids) && item.competitor_ids.some((id) => allowedSet.has(Number(id)))) {
+    return true;
+  }
+  return item.competitor_id != null && allowedSet.has(Number(item.competitor_id));
+}
+
 function registerCollectionsRoutes({ app, pool }) {
   app.get('/api/collections', async (req, res) => {
     try {
       const forceFresh = req.query?.fresh === '1';
-      const currentEtag = `W/"collections-${collectionsVersion}"`;
+      const allowedSet = getAllowedCompetitorSet(req);
+      const scopeKey = scopeKeyFromSet(allowedSet);
+      const dataset = await getCollectionsDataset(pool, forceFresh);
+      const currentEtag = `W/"collections-${dataset.version || collectionsVersion}-${scopeKey}"`;
       res.set('ETag', currentEtag);
       res.set('Cache-Control', 'private, no-cache');
       if (!forceFresh && req.get('if-none-match') === currentEtag) {
         return res.status(304).end();
       }
 
-      const dataset = await getCollectionsDataset(pool, forceFresh);
+      const scopedCollections = allowedSet
+        ? dataset.collections.map((entry) => {
+            const scopedItems = entry.items.filter((item) => itemMatchesAllowedCompetitors(item, allowedSet));
+            return toSummaryEntry({
+              ...entry,
+              items: scopedItems,
+              metrics: aggregateCollectionMetrics(scopedItems)
+            });
+          })
+        : dataset.collections.map(toSummaryEntry);
+
+      const scopedCompetitors = allowedSet
+        ? (dataset.filterOptions.competitors || []).filter((c) => {
+            if (Array.isArray(c.competitorIds)) {
+              return c.competitorIds.some((id) => allowedSet.has(Number(id)));
+            }
+            return c.competitorId != null && allowedSet.has(Number(c.competitorId));
+          })
+        : dataset.filterOptions.competitors;
+
       return res.json({
-        collections: dataset.collections.map(toSummaryEntry),
-        filterOptions: dataset.filterOptions,
+        collections: scopedCollections,
+        filterOptions: {
+          ...dataset.filterOptions,
+          competitors: scopedCompetitors
+        },
         generatedAt: dataset.generatedAt
       });
     } catch (err) {
@@ -680,14 +778,22 @@ function registerCollectionsRoutes({ app, pool }) {
   app.get('/api/collections/:id', async (req, res) => {
     try {
       const idParam = String(req.params.id || '').trim();
+      const allowedSet = getAllowedCompetitorSet(req);
       const dataset = await getCollectionsDataset(pool, req.query?.fresh === '1');
       const entry = dataset.collectionMap.get(idParam);
       if (!entry) {
         return res.status(404).json({ error: 'Collection not found.' });
       }
+      const scopedItems = allowedSet
+        ? entry.items.filter((item) => itemMatchesAllowedCompetitors(item, allowedSet))
+        : entry.items;
+      const scopedEntry = allowedSet
+        ? { ...entry, items: scopedItems, metrics: aggregateCollectionMetrics(scopedItems) }
+        : entry;
+
       return res.json({
-        collection: toSummaryEntry(entry),
-        items: entry.items.map(serializeCollectionItem)
+        collection: toSummaryEntry(scopedEntry),
+        items: scopedItems.map(serializeCollectionItem)
       });
     } catch (err) {
       console.error('[Collection Detail GET Error]:', err);
@@ -699,6 +805,7 @@ function registerCollectionsRoutes({ app, pool }) {
     if (req.user?.role !== 'admin') {
       return res.status(403).json({ error: 'Forbidden: Admin access required.' });
     }
+    const client = await pool.connect();
     try {
       const name = String(req.body?.name || '').trim();
       if (!name) return res.status(400).json({ error: 'Collection name is required.' });
@@ -708,15 +815,18 @@ function registerCollectionsRoutes({ app, pool }) {
       const icon = String(req.body?.icon || 'layers').trim() || 'layers';
       const rules = req.body?.rules && typeof req.body.rules === 'object' ? req.body.rules : {};
 
-      const dupRes = await pool.query(
+      await client.query('BEGIN');
+
+      const dupRes = await client.query(
         `SELECT id, name FROM atlas_collections WHERE LOWER(TRIM(name)) = LOWER(TRIM($1)) LIMIT 1`,
         [name]
       );
       if (dupRes.rows.length > 0) {
+        await client.query('ROLLBACK');
         return res.status(409).json({ error: `A collection named "${dupRes.rows[0].name}" already exists.` });
       }
 
-      const ins = await pool.query(
+      const ins = await client.query(
         `INSERT INTO atlas_collections (name, description, kind, icon, rules_json, created_by)
          VALUES ($1, $2, $3, $4, $5::jsonb, $6)
          RETURNING *`,
@@ -726,24 +836,35 @@ function registerCollectionsRoutes({ app, pool }) {
 
       const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
       if (kind === 'manual' && rawItems.length > 0) {
+        const stores = [];
+        const keys = [];
         for (const raw of rawItems) {
           const store = raw?.store === 'amazon' ? 'amazon' : 'play';
           const itemKey = String(raw?.itemKey || raw || '').trim();
           if (!itemKey) continue;
-          await pool.query(
+          stores.push(store);
+          keys.push(store === 'amazon' ? itemKey.toUpperCase() : itemKey.toLowerCase());
+        }
+        if (stores.length > 0) {
+          await client.query(
             `INSERT INTO atlas_collection_items (collection_id, store, item_key)
-             VALUES ($1, $2, $3)
+             SELECT $1, t.store, t.item_key
+             FROM UNNEST($2::text[], $3::text[]) AS t(store, item_key)
              ON CONFLICT (collection_id, store, item_key) DO NOTHING`,
-            [created.id, store, store === 'amazon' ? itemKey.toUpperCase() : itemKey.toLowerCase()]
+            [created.id, stores, keys]
           );
         }
       }
 
+      await client.query('COMMIT');
       invalidateCollectionsCache();
       return res.json({ status: 'created', collection: created });
     } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
       console.error('[Collections POST Error]:', err);
       return res.status(500).json({ error: 'Failed to create collection.' });
+    } finally {
+      client.release();
     }
   });
 

@@ -4499,10 +4499,10 @@ function PlayStoreIntelligenceView({
                                     title={
                                       g.previous_title
                                         ? `Rebranded from "${g.previous_title}"${g.title_changed_at ? ` (${String(g.title_changed_at).slice(0, 10)})` : ""}`
-                                        : g.reskin_reason || "Package ID does not match current title"
+                                        : `Possible reskin signal: ${g.reskin_reason || "Package ID differs from current title"} (not definitive proof)`
                                     }
                                   >
-                                    Reskin
+                                    {g.reskin_confirmed ? "Rebranded" : "Possible Reskin"}
                                   </Badge>
                                 )}
                                 {(g.has_campaign || g.campaign_active) && releaseStatus !== "SUSPENDED" && !g.is_suspended && (

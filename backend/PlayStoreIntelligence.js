@@ -561,6 +561,7 @@ const playHttpWaitQueue = [];
 let playHttpBackoffMs = 0;
 let playHttpCooldownUntil = 0;
 let playHttpNextAllowedAt = 0;
+let playHttpSuccessStreak = 0;
 
 function acquirePlayHttpSlot() {
   if (playHttpInFlight < PLAY_SCAN_MAX_INFLIGHT_HTTP) {
@@ -594,10 +595,16 @@ async function withPlayHttpSlot(fn) {
       await new Promise((r) => setTimeout(r, waitMs));
     }
     const result = await fn();
-    playHttpBackoffMs = 0;
+    if (Date.now() >= playHttpCooldownUntil) {
+      playHttpSuccessStreak += 1;
+      if (playHttpSuccessStreak >= 5) {
+        playHttpBackoffMs = 0;
+      }
+    }
     return result;
   } catch (err) {
     if (/429|too many requests|rate.?limit/i.test(String(err?.message || ''))) {
+      playHttpSuccessStreak = 0;
       playHttpBackoffMs = Math.min(15000, Math.max(2000, playHttpBackoffMs ? playHttpBackoffMs * 2 : 2000));
       playHttpCooldownUntil = Date.now() + playHttpBackoffMs;
     }
@@ -3061,8 +3068,11 @@ function registerPlayStoreRoutes({ app, pool }) {
           ? new Set(req.user.permissions.allowedCompetitorIds.map(Number))
           : null;
 
+      const scopeKey = allowedCompIds && allowedCompIds.size > 0
+        ? [...allowedCompIds].sort((a, b) => a - b).join(',')
+        : 'all';
       const clientEtag = req.get('if-none-match');
-      const currentEtag = `W/"play-${playCatalogueVersion}"`;
+      const currentEtag = `W/"play-${playCatalogueVersion}-${scopeKey}"`;
       if (!allowedCompIds) {
         res.set('ETag', currentEtag);
         res.set('Cache-Control', 'private, no-cache');

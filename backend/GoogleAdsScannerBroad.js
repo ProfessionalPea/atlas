@@ -4,12 +4,9 @@ const { chromium } = require('playwright');
 const { getDatabasePool } = require('./Security');
 const {
   initializeIntelligenceFeatures,
-  persistVideoAssets,
   getCreativeExtractionCache,
-  persistCreativeExtractionCache,
-  touchCreativeVideoAssets
+  persistCreativeExtractionCache
 } = require('./IntelligenceFeatures');
-const { extractVideoAssets } = require('./GoogleAdsScannerV2');
 const { isGoogleHost, classifyGoogleResponse, createBoundedQueue, waitForStableSignal } = require('./ScannerResilience');
 const { createScanAccounting, resolveTargetUniqueGames, resolveMaxAdsToInspect } = require('./ScanAccounting');
 
@@ -417,48 +414,6 @@ function buildSafeVideoAttribution(frameEvidence, videoMap) {
   };
 }
 
-async function persistCreativeVideos(creativeId, advertiserId, attribution, allAssets) {
-  if (!Array.isArray(allAssets) || allAssets.length === 0) return;
-  try {
-    await ensureVideoDb();
-    for (const [packageName, assets] of attribution.packageAssets.entries()) {
-      if (!assets.length) continue;
-      await persistVideoAssets(videoPool, {
-        creativeId,
-        packageName,
-        gameId: null,
-        competitorId: null,
-        advertiserId,
-        assets
-      });
-    }
-
-    if (attribution.unassigned.length) {
-      await persistVideoAssets(videoPool, {
-        creativeId,
-        packageName: '',
-        gameId: null,
-        competitorId: null,
-        advertiserId,
-        assets: attribution.unassigned
-      });
-    }
-  } catch (error) {
-    console.warn(`🎬 [Broad Scanner] Video persistence skipped for ${creativeId}:`, error.message);
-  }
-}
-
-const videoPersistenceQueue = createBoundedQueue(
-  async job => persistCreativeVideos(job.creativeId, job.advertiserId, job.attribution, job.allAssets),
-  {
-    concurrency: 3,
-    maxPending: 256,
-    onError(error, job) {
-      console.warn('[Broad Scanner] Queued video persistence failed for ' + job.creativeId + ': ' + error.message);
-    }
-  }
-);
-
 async function inspectCreativeFrames(adPage, videoMap, frameEvidence, recordPackages) {
   for (const frame of adPage.frames()) {
     const isCreativeFrame = frame !== adPage.mainFrame() && !(frame.url() || '').includes('/sadbundle/');
@@ -467,13 +422,9 @@ async function inspectCreativeFrames(adPage, videoMap, frameEvidence, recordPack
       const html = await frame.content();
       recordPackages(html, 'frameHtml', isCreativeFrame ? frame : null);
 
-      const assets = extractVideoAssets(html);
-      for (const asset of assets) mergeVideoAsset(videoMap, asset);
-
       if (isCreativeFrame) {
         const evidence = getFrameEvidence(frameEvidence, frame);
         for (const pkg of extractExplicitStorePackages(html)) evidence.packages.add(pkg);
-        for (const asset of assets) mergeVideoAsset(evidence.videos, asset);
       }
     } catch {}
 
@@ -889,10 +840,6 @@ async function inspectCreativeViaRpcFastPath(advertiserId, creativeId, initialPr
         for (const pkg of verified) {
           if (pkg) discoveredPackages.add(pkg);
         }
-      }
-
-      if (/googlevideo\.com|youtube\.com|youtu\.be|MediaFile|<video/i.test(res.body)) {
-        for (const asset of extractVideoAssets(res.body)) mergeVideoAsset(discoveredVideos, asset);
       }
 
       if (discoveredPackages.size > 0) return true;
@@ -1519,7 +1466,6 @@ async function scanCompetitor(
     emitProgress(0, maxAdsToInspect, '> Intercepted an initial batch of ' + idArray.length + ' ads. Continuing discovery only if more unique games are needed.');
 
     results.length = 0;
-    let queuedVideoPersistenceTasks = 0;
     const sourceDiscoveryTotals = { requestUrl: 0, responseBody: 0, frameHtml: 0 };
     const FAST_RPC_CONCURRENCY = Math.max(1, Math.min(4, Number(process.env.ATLAS_FAST_SCAN_CONCURRENCY) || 2));
     const FAST_RPC_BASE_DELAY_MS = Math.max(100, Math.min(3000, Number(process.env.ATLAS_FAST_SCAN_DELAY_MS) || 400));
@@ -1649,28 +1595,6 @@ async function scanCompetitor(
           const evidence = getFrameEvidence(frameEvidence, frame);
           for (const pkg of extractExplicitStorePackages(reqUrl)) evidence.packages.add(pkg);
         }
-
-        if (/youtube\.com\/embed\/|youtu\.be\/|youtube\.com\/watch/i.test(reqUrl)) {
-          const urlAssets = extractVideoAssets(reqUrl);
-          for (const asset of urlAssets) {
-            sawVideoRendererSignal = true;
-            slowRendererDetected = true;
-            mergeVideoAsset(videoMap, asset);
-            if (isCreativeFrame) {
-              mergeVideoAsset(getFrameEvidence(frameEvidence, frame).videos, asset);
-            }
-          }
-        }
-
-        const media = parseMediaRequest(reqUrl);
-        if (media) {
-          sawVideoRendererSignal = true;
-          slowRendererDetected = true;
-          mergeVideoAsset(videoMap, media);
-          if (isCreativeFrame) {
-            mergeVideoAsset(getFrameEvidence(frameEvidence, frame).videos, media);
-          }
-        }
       };
 
       const responseHandler = async response => {
@@ -1715,15 +1639,6 @@ async function scanCompetitor(
             extractPreviewUrlsFromJsonText(body, responseUrl.includes('GetCreativeById') ? adId : null);
           }
           if (!assessment.suspicious) recordPackages(body, 'responseBody');
-
-          if (/googlevideo\.com|youtube\.com|youtu\.be|MediaFile|<video/i.test(body)) {
-            const assets = extractVideoAssets(body);
-            for (const asset of assets) mergeVideoAsset(videoMap, asset);
-            if (assets.length) {
-              sawVideoRendererSignal = true;
-              slowRendererDetected = true;
-            }
-          }
         } catch (error) {
           const msg = String(error?.message || '');
           if (!/No data found for resource|navigated away|redirect responses|Target closed/i.test(msg)) {
@@ -1787,14 +1702,14 @@ async function scanCompetitor(
           ].join('::'),
           getLastActivityAt: () => lastRelevantSignalAt,
           getPendingCount: () => activeRelevantRequests.size + pendingResponseBodies,
-          shouldExtendWait: () => slowRendererDetected || sawVideoRendererSignal || videoMap.size > 0,
+          shouldExtendWait: () => false,
           getStopError,
           minWaitMs: 1200,
           stableForMs: 950,
           quietForMs: 750,
           pollIntervalMs: 600,
           normalMaxWaitMs: 4500,
-          slowMaxWaitMs: 9000
+          slowMaxWaitMs: 4500
         });
 
         if (readiness.status === 'max-wait') {
@@ -1838,21 +1753,10 @@ async function scanCompetitor(
 
         for (const pkg of uniqueInAd) globallyDiscovered.add(String(pkg).trim().toLowerCase());
 
-        const attribution = buildSafeVideoAttribution(frameEvidence, videoMap);
-        const videoAssets = [...videoMap.values()];
-        if (videoAssets.length) {
-          await videoPersistenceQueue.enqueue({
-            creativeId: adId,
-            advertiserId: arId,
-            attribution,
-            allAssets: videoAssets
-          });
-          queuedVideoPersistenceTasks += 1;
-        }
         EXTRACTION_CACHE_Queue.enqueue({
           creativeId: adId,
           packageNames: uniqueInAd,
-          videoCount: videoAssets.length
+          videoCount: 0
         }).catch(() => {});
 
         if (uniqueInAd.length) {
@@ -1861,7 +1765,7 @@ async function scanCompetitor(
               creativeId: adId,
               package: pkg,
               discoveredPackages: uniqueInAd,
-              videoAssets: attribution.packageAssets.get(pkg) || []
+              videoAssets: []
             });
             await onPackageFound(pkg);
           }
@@ -1927,7 +1831,6 @@ async function scanCompetitor(
           const uniqueInAd = [...cachedPackages];
           const packageAccounting = accounting.recordPackages(uniqueInAd);
           for (const pkg of uniqueInAd) globallyDiscovered.add(pkg);
-          touchCreativeVideoAssets(videoPool, adId).catch(() => {});
           for (const pkg of uniqueInAd) {
             results.push({
               creativeId: adId,
@@ -1960,26 +1863,12 @@ async function scanCompetitor(
           const packageAccounting = accounting.recordPackages(uniqueInAd);
           sourceDiscoveryTotals.responseBody += uniqueInAd.length;
           for (const pkg of uniqueInAd) globallyDiscovered.add(pkg);
-          const videoAssets = fastResult.videos || [];
 
-          if (videoAssets.length > 0) {
-            const attribution = {
-              packageAssets: uniqueInAd.length === 1 ? new Map([[uniqueInAd[0], videoAssets]]) : new Map(),
-              unassigned: uniqueInAd.length === 1 ? [] : videoAssets
-            };
-            videoPersistenceQueue.enqueue({
-              creativeId: adId,
-              advertiserId: arId,
-              attribution,
-              allAssets: videoAssets
-            }).catch(() => {});
-            queuedVideoPersistenceTasks += 1;
-          }
           if (uniqueInAd.length > 0) {
             EXTRACTION_CACHE_Queue.enqueue({
               creativeId: adId,
               packageNames: uniqueInAd,
-              videoCount: videoAssets.length
+              videoCount: 0
             }).catch(() => {});
           }
 
@@ -2072,7 +1961,6 @@ async function scanCompetitor(
       'request URLs=' + sourceDiscoveryTotals.requestUrl + ', response bodies=' +
       sourceDiscoveryTotals.responseBody + ', frame/DOM=' + sourceDiscoveryTotals.frameHtml + '.');
 
-    const queueSnapshot = videoPersistenceQueue.snapshot();
     const snapshot = accounting.getSnapshot();
     let completionMessage;
     if (scanStopReason === 'target_reached') {
@@ -2088,12 +1976,7 @@ async function scanCompetitor(
     } else {
       completionMessage = '> Advertiser feed exhausted after inspecting ' + snapshot.adsInspected + ' ads; found ' + snapshot.uniqueGamesFound + '/' + targetUniqueGames + ' unique games.';
     }
-    emitProgress(
-      snapshot.adsInspected,
-      maxAdsToInspect,
-      completionMessage + (queuedVideoPersistenceTasks ? ' Video metadata persistence is queued separately (' + queueSnapshot.pending + ' total queued/in progress).' : '')
-    );
-    console.log('[Broad Scanner] Async video persistence queue: ' + JSON.stringify(queueSnapshot));
+    emitProgress(snapshot.adsInspected, maxAdsToInspect, completionMessage);
     console.log('[Broad Scanner] ' + snapshot.adsInspected + ' ads inspected -> ' + snapshot.uniqueGamesFound + ' unique packages (' + results.length + ' creative/package mappings), stop reason: ' + scanStopReason + '.');
     return results;
   } catch (error) {
