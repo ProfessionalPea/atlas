@@ -1,3 +1,6 @@
+import { useColumnPreferences, AMAZON_COLUMNS } from "./components/ui/useColumnPreferences.js";
+import { SyncLine } from "./components/ui/InspectionTools.jsx";
+import { SecondaryFilters, ExportAction, FilterChips, ColumnMenu } from "./components/ui/InspectionTools.jsx";
 import { CatalogRow } from "./components/ui/StudioFlow.jsx";
 import { GameIcon, DetailHeader } from "./components/ui/GameArtwork.jsx";
 import React, { useState, useEffect, useMemo, useCallback, useRef, memo } from "react";
@@ -140,6 +143,7 @@ function getPublisherSyncState(pub) {
 }
 
 function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump }) {
+  const columns = useColumnPreferences("amazon");
   const fetcher = useCallback((url, options = {}) => {
     const token = localStorage.getItem("atlas_auth_token");
     return fetch(url, {
@@ -1559,6 +1563,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump }) {
 
   return (
     <div className="atlas-page-enter flex flex-col w-full gap-5">
+      <SyncLine active={isRefreshingOverview && !loading} />
       {/* ALL / GAMES / APPS SEGMENT SWITCHER */}
       <div className="flex items-center gap-1 border-b border-border-subtle pb-1 -mt-1">
         <a
@@ -1670,6 +1675,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump }) {
                 </button>
               </>
             )}
+            <ExportAction run={exportCsv} isAdmin={isAdmin}>
             <button
               type="button"
               onClick={exportCsv}
@@ -1678,6 +1684,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump }) {
               <AtlasIcon name="download" size={15} className="text-text-muted" />
               Export CSV ({filteredGames.length.toLocaleString()})
             </button>
+            </ExportAction>
           </>
         }
       />
@@ -2481,6 +2488,11 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump }) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <FilterChips filters={[
+              selectedPublisher !== "all" && { label: publisherSelectOptions.find(o => String(o.value) === String(selectedPublisher))?.label || "Selected account", clear: () => setSelectedPublisher("all") },
+              selectedPricing !== "all" && { label: pricingSelectOptions.find(o => o.value === selectedPricing)?.label || selectedPricing, clear: () => setSelectedPricing("all") },
+            ]} />
+            <SecondaryFilters>
             <AtlasSelect
               value={selectedPublisher}
               onChange={(val) => setSelectedPublisher(val)}
@@ -2500,6 +2512,8 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump }) {
               searchable={false}
             />
 
+            </SecondaryFilters>
+            <ColumnMenu columns={AMAZON_COLUMNS} {...columns} />
             <AtlasSelect
               value={sortBy}
               onChange={(val) => setSortBy(val)}
@@ -2531,7 +2545,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump }) {
         ) : (
           <>
             <div className="catalog-scroll overflow-x-auto border border-border-subtle rounded-xl max-h-[540px] overflow-y-auto">
-              <table className="w-full text-left text-xs">
+              <table className="research-table research-amazon w-full text-left text-xs" data-hidden-columns={columns.attribute}>
                 <thead className="bg-input-bg text-text-muted uppercase tracking-wider text-[11px] sticky top-0 z-10 border-b border-border-subtle">
                   <tr>
                     <th className="py-3 px-4 font-semibold">Game</th>
@@ -3584,7 +3598,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump }) {
                 exit={{ x: "100%" }}
                 transition={{ type: "tween", duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
                 onClick={(e) => e.stopPropagation()}
-                className="w-full max-w-lg bg-surface-solid border-l border-border-subtle h-full overflow-y-auto p-6 shadow-2xl"
+                className="amazon-inspection w-full max-w-lg bg-surface-solid border-l border-border-subtle h-full overflow-y-auto p-6 shadow-2xl"
               >
                 <div key={activeGameDrawer.asin} className="atlas-tab-swap flex flex-col gap-5">
                   <DetailHeader game={activeGameDrawer} className="flex items-start justify-between gap-3">

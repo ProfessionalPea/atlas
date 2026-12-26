@@ -1,3 +1,4 @@
+import { SyncLine } from "./components/ui/InspectionTools.jsx";
 import { GameIcon } from "./components/ui/GameArtwork.jsx";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -1006,6 +1007,7 @@ export default function CollectionsView({ isAdmin = false, onOpenCountryScan = n
 
     return (
       <div className="atlas-page-enter flex flex-col gap-5 max-w-[1440px] mx-auto w-full">
+      <SyncLine active={refreshing} />
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-start gap-3 min-w-0">
             <a

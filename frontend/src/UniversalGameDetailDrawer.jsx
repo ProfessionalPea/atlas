@@ -1,5 +1,7 @@
+import { StudioContext } from "./components/ui/StudioContext";
+import { InspectionNav, HistoryPanel } from "./components/ui/InspectionTools.jsx";
 import { DetailHeader } from "./components/ui/GameArtwork.jsx";
-import { useState, useEffect, useMemo, useRef } from "react";
+import { useState, useEffect, useMemo, useRef, useContext, useId } from "react";
 import { createPortal } from "react-dom";
 import { motion } from "framer-motion";
 import AtlasFeedback from "./AtlasFeedback.jsx";
@@ -27,9 +29,17 @@ export default function UniversalGameDetailDrawer({
   allGames = [],
   isAdmin = false
 }) {
+  const studio = useContext(StudioContext);
+  const inspectionId = useId();
+  const [selection, setSelection] = useState({ pkg: null, tab: "Overview" });
+  const section = selection.pkg === game?.package_name ? selection.tab : "Overview";
+  const selectSection = tab => setSelection({ pkg: game?.package_name, tab });
+  const [videosError, setVideosError] = useState(false);
+  const [videoPackage, setVideoPackage] = useState(null);
   const [keywordTarget, setKeywordTarget] = useState(null);
   const [videos, setVideos] = useState([]);
   const [videosLoading, setVideosLoading] = useState(false);
+  const isVideoPending = videosLoading || (studio && videoPackage !== game?.package_name);
   const videoCacheRef = useRef(new Map());
   const drawerScrollRef = useRef(null);
 
@@ -170,6 +180,7 @@ export default function UniversalGameDetailDrawer({
   }, [keywordTarget, onClose]);
 
   useEffect(() => {
+    if (studio && section !== "Creatives") return;
     const pkg = game?.package_name;
     if (!pkg) {
       setVideos([]);
@@ -177,23 +188,29 @@ export default function UniversalGameDetailDrawer({
       return;
     }
 
+    setVideoPackage(pkg);
     if (videoCacheRef.current.has(pkg)) {
+      setVideosError(false);
       setVideos(videoCacheRef.current.get(pkg));
       setVideosLoading(false);
       return;
     }
 
     let active = true;
+    const controller = new AbortController();
+    setVideos([]);
+    setVideosError(false);
     setVideosLoading(true);
     const token = localStorage.getItem("atlas_auth_token") || localStorage.getItem("atlas_token") || "";
 
     fetch(`${API_BASE}/api/video-assets?packageName=${encodeURIComponent(pkg)}`, {
+      signal: controller.signal,
       headers: {
         Accept: "application/json",
         ...(token ? { "x-atlas-token": token, Authorization: `Bearer ${token}` } : {})
       }
     })
-      .then((res) => (res.ok ? res.json() : []))
+      .then((res) => { if (!res.ok) throw new Error("Video creatives unavailable"); return res.json(); })
       .then((data) => {
         if (!active) return;
         const list = Array.isArray(data) ? data : [];
@@ -203,14 +220,16 @@ export default function UniversalGameDetailDrawer({
       })
       .catch(() => {
         if (!active) return;
+        setVideosError(true);
         setVideos([]);
         setVideosLoading(false);
       });
 
     return () => {
       active = false;
+      controller.abort();
     };
-  }, [game?.package_name]);
+  }, [game?.package_name, studio, section]);
 
   const siblings = useMemo(() => {
     if (!game || !allGames || allGames.length === 0) return [];
@@ -262,7 +281,7 @@ export default function UniversalGameDetailDrawer({
             exit={{ x: "100%" }}
             transition={{ type: "tween", duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
             onClick={(e) => e.stopPropagation()}
-            className="relative z-10 w-full max-w-lg bg-surface-solid border-l border-border-subtle h-full overflow-y-auto p-5 sm:p-6 shadow-xl custom-scrollbar"
+            className={`relative z-10 w-full ${studio ? "max-w-[580px] inspection-drawer" : "max-w-lg"} bg-surface-solid border-l border-border-subtle h-full overflow-y-auto p-5 sm:p-6 shadow-xl custom-scrollbar`}
           >
             <div key={game.package_name} className="atlas-tab-swap flex flex-col gap-5">
               {/* Header */}
@@ -364,6 +383,18 @@ export default function UniversalGameDetailDrawer({
                 </button>
               </DetailHeader>
 
+              {studio && <InspectionNav tabs={["Overview", "Performance", "Creatives", "Availability"]} active={section} select={selectSection} idPrefix={inspectionId} />}
+              {studio && section === "Performance" && <section role="tabpanel" id={inspectionId + "-Performance"} aria-labelledby={inspectionId + "-tab-Performance"} className="inspection-overview">
+                <HistoryPanel points={game.sparkline} />
+                <div className="inspection-metric"><div className="text-xs text-text-muted">Recorded installs</div><strong className="text-xl tabular-nums">{realInstallsVal}</strong></div>
+                <div className="inspection-metric"><div className="text-xs text-text-muted">Daily install change</div><strong className="text-xl tabular-nums">{game.installs_delta_1d != null ? velocityVal.toLocaleString(undefined, {signDisplay:"exceptZero"}) : "Not available"}</strong></div>
+              </section>}
+              {studio && section === "Availability" && <section role="tabpanel" id={inspectionId + "-Availability"} aria-labelledby={inspectionId + "-tab-Availability"} className="inspection-metric flex flex-col gap-3">
+                <div className="text-xs text-text-muted">Country availability</div>
+                {countryLiveCount != null ? <><strong className="text-3xl tabular-nums">{countryLiveCount} <span className="text-sm text-text-muted font-normal">/ 176 countries live</span></strong><progress className="availability-progress" value={countryLiveCount} max={176} /></> : <p className="text-sm text-text-muted">No country scan data for this title.</p>}
+                {(countryLiveCount != null || isAdmin) && <button type="button" onClick={() => onOpenCountryScan?.(game.package_name)} className="h-9 rounded-lg bg-btn-primary text-btn-primary-fg text-sm font-medium">{countryLiveCount != null ? "View country details" : "Scan 176 countries"}</button>}
+              </section>}
+              <div className={studio ? "inspection-overview" : "contents"} hidden={studio && section !== "Overview"} role={studio ? "tabpanel" : undefined} id={studio ? inspectionId + "-Overview" : undefined} aria-labelledby={studio ? inspectionId + "-tab-Overview" : undefined}>
               {/* Monetization Override */}
               {isAdmin &&
                 (game.release_status === "PRE_REGISTERED" ||
@@ -608,26 +639,29 @@ export default function UniversalGameDetailDrawer({
                 </a>
               </div>
 
+              </div>
               {/* Video Creatives */}
-              {(videosLoading || videos.length > 0) && (
-                <div className="flex flex-col gap-3 border-t border-border-subtle pt-4">
+              {(studio ? section === "Creatives" : videosLoading || videos.length > 0) && (
+                <div className="flex flex-col gap-3 border-t border-border-subtle pt-4" role={studio ? "tabpanel" : undefined} id={studio ? inspectionId + "-Creatives" : undefined} aria-labelledby={studio ? inspectionId + "-tab-Creatives" : undefined}>
                   <div className="flex items-center justify-between gap-2">
                     <h4 className="text-[13px] font-semibold text-text-main flex items-center gap-1.5">
                       <AtlasIcon name="video_library" size={15} className="text-text-muted" />
                       Video Creatives
                     </h4>
-                    {!videosLoading && (
+                    {!isVideoPending && (
                       <span className="font-mono text-xs text-text-muted tabular-nums">
                         {videos.length} found
                       </span>
                     )}
                   </div>
 
-                  {videosLoading ? (
+                  {isVideoPending ? (
                     <div className="h-24 rounded-xl border border-border-subtle bg-input-bg/50 flex items-center justify-center gap-2 text-xs text-text-muted">
                       <AtlasIcon name="progress_activity" size={16} className="animate-spin" />
                       Loading video creatives...
                     </div>
+                  ) : videos.length === 0 ? (
+                    <div className="inspection-metric text-sm text-text-muted">{videosError ? "Creatives could not be loaded. Switch tabs and try again." : "No video creatives recorded for this title."}</div>
                   ) : (
                     <div className="flex overflow-x-auto gap-3 pb-2 snap-x snap-mandatory custom-scrollbar">
                       {videos.map((asset) => {
@@ -682,7 +716,7 @@ export default function UniversalGameDetailDrawer({
               )}
 
               {/* Sibling Games */}
-              {siblings.length > 0 && (
+              {(!studio || section === "Overview") && siblings.length > 0 && (
                 <div className="flex flex-col gap-2.5 border-t border-border-subtle pt-4">
                   <h4 className="text-[13px] font-semibold text-text-main">
                     Other Titles by {publisherDisplayName} ({siblings.length})
@@ -699,6 +733,8 @@ export default function UniversalGameDetailDrawer({
                           {s.icon ? (
                             <img
                               src={s.icon}
+                              loading="lazy"
+                              decoding="async"
                               alt=""
                               className="w-6 h-6 rounded-md object-cover shrink-0 border border-border-subtle"
                             />

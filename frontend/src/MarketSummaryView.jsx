@@ -1,3 +1,4 @@
+import { SyncLine } from "./components/ui/InspectionTools.jsx";
 import { Scene } from "./components/ui/StudioFlow.jsx";
 import { GameIcon } from "./components/ui/GameArtwork.jsx";
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
@@ -789,6 +790,7 @@ export default function MarketSummaryView({
 
   return (
     <div className="atlas-tab-swap flex flex-col gap-5 pb-12">
+      <SyncLine active={refreshing || (loading && !!data)} />
       {/* CALM HEADER & PROGRESSIVE FILTERS */}
       <header className="workspace-heading flex flex-col lg:flex-row lg:items-end justify-between gap-3">
         <div className="workspace-title min-w-0">
@@ -851,10 +853,10 @@ export default function MarketSummaryView({
               </div>
             )}
 
-            {loading && data && (
+            {(refreshing || loading) && data && (
               <span className="inline-flex items-center gap-1 text-xs text-text-muted">
                 <AtlasIcon name="progress_activity" size={13} className="animate-spin" />
-                <span>Updating</span>
+                <span>Updating · previous results</span>
               </span>
             )}
           </div>
