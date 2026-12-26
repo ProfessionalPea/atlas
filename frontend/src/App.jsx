@@ -4,6 +4,7 @@ import { cn } from "./lib/utils";
 import PlayStoreIntelligenceView from "./PlayStoreIntelligenceView.jsx";
 import UniversalGameDetailDrawer from "./UniversalGameDetailDrawer.jsx";
 import AtlasIcon from "./components/ui/AtlasIcon.jsx";
+import "./studio.css";
 import AppearanceMenu from "./components/ui/AppearanceMenu.jsx";
 import { Badge, KpiStrip, PageHeader } from "./components/ui/UiPrimitives.jsx";
 import { getCachedCatalogue, getMemoryCatalogue, setCachedCatalogue } from "./lib/atlasCache.js";
@@ -850,6 +851,15 @@ function App() {
     return "dark";
   });
   const [accent, setAccent] = useState(() => (localStorage.getItem("atlas_accent") === "mono" ? "mono" : "cobalt"));
+  const [studio, setStudio] = useState(() => {
+    try { return localStorage.getItem("atlas_layout") === "studio"; }
+    catch { return false; }
+  });
+  const changeLayout = (enabled) => {
+    setStudio(enabled);
+    try { localStorage.setItem("atlas_layout", enabled ? "studio" : "classic"); }
+    catch { /* Keep the in-session choice when storage is disabled. */ }
+  };
   const [sidebarPinned, setSidebarPinned] = useState(() => localStorage.getItem("atlas_sidebar_pinned") === "true");
   const [sidebarHovered, setSidebarHovered] = useState(false);
 
@@ -2674,7 +2684,7 @@ function App() {
           className="w-full max-w-[400px] bg-surface-solid border border-border-subtle rounded-xl p-6 sm:p-8 shadow-sm"
         >
           <div className="flex items-center gap-3 mb-7">
-            <img src="/atlas-logo.png" alt="Atlas" className="h-9 w-9 object-contain rounded-lg" />
+            <img src="/favicon.svg" alt="Atlas" className="h-9 w-9 object-contain rounded-lg" />
             <div>
               <div className="text-base font-semibold tracking-tight text-text-main">Atlas</div>
               <div className="text-xs text-text-muted">Game market intelligence</div>
@@ -2734,7 +2744,7 @@ function App() {
     );
   }
   return (
-    <div className="bg-bg-base text-text-main min-h-screen relative overflow-x-hidden pb-24 md:pb-0">
+    <div data-layout={studio ? "studio" : "classic"} data-section={activeTab} className="bg-bg-base text-text-main min-h-screen relative overflow-x-hidden pb-24 md:pb-0">
       {/* TOP WORKSPACE HEADER */}
       <header className="fixed top-0 left-0 right-0 h-14 z-50 bg-surface-solid/95 backdrop-blur-md border-b border-border-subtle flex items-center px-3 sm:px-4 gap-3">
         <div className="flex items-center gap-2.5 min-w-0 sm:w-[192px]">
@@ -2744,7 +2754,7 @@ function App() {
             className="flex items-center gap-2.5 min-w-0 rounded-lg focus-visible:outline-none"
             title="Return to Dashboard"
           >
-            <img src="/atlas-logo.png" alt="Atlas Logo" className="h-7 w-7 object-contain rounded-md" />
+            <img src="/favicon.svg" alt="Atlas Logo" className="h-7 w-7 object-contain rounded-md" />
             <span className="text-[15px] font-semibold tracking-tight text-text-main hidden sm:block">Atlas</span>
           </a>
         </div>
@@ -2944,6 +2954,8 @@ function App() {
           )}
 
           <AppearanceMenu
+            studio={studio}
+            onChangeLayout={changeLayout}
             theme={theme}
             accent={accent}
             onChangeTheme={(nextTheme) => applyAppearance(nextTheme, accent)}
@@ -3086,6 +3098,8 @@ function App() {
             <a
               key={tab.id}
               href={TAB_TO_PATH[tab.id]}
+              aria-label={tab.label}
+              aria-current={activeTab === tab.id ? "page" : undefined}
               title={!isSidebarExpanded ? tab.label : undefined}
               onClick={(e) => handleTabLinkClick(e, tab.id)}
               className={cn(
@@ -3116,6 +3130,8 @@ function App() {
                 <a
                   key={tab.id}
                   href={TAB_TO_PATH[tab.id]}
+                  aria-label={tab.label}
+                  aria-current={activeTab === tab.id ? "page" : undefined}
                   title={!isSidebarExpanded ? tab.label : undefined}
                   onClick={(e) => handleTabLinkClick(e, tab.id)}
                   className={cn(

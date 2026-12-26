@@ -788,8 +788,8 @@ export default function MarketSummaryView({
   return (
     <div className="atlas-tab-swap flex flex-col gap-5 pb-12">
       {/* CALM HEADER & PROGRESSIVE FILTERS */}
-      <header className="flex flex-col lg:flex-row lg:items-end justify-between gap-3">
-        <div className="min-w-0">
+      <header className="workspace-heading flex flex-col lg:flex-row lg:items-end justify-between gap-3">
+        <div className="workspace-title min-w-0">
           <div className="flex items-center gap-2.5 flex-wrap">
             <h1 className="text-[20px] sm:text-[22px] font-semibold tracking-[-0.02em] text-text-main">
               Summary

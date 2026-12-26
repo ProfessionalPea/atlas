@@ -37,7 +37,7 @@ const ACCENT_OPTIONS = [
   }
 ];
 
-export default function AppearanceMenu({ theme, accent, onChangeTheme, onChangeAccent }) {
+export default function AppearanceMenu({ theme, accent, studio, onChangeLayout, onChangeTheme, onChangeAccent }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef(null);
 
@@ -87,8 +87,29 @@ export default function AppearanceMenu({ theme, accent, onChangeTheme, onChangeA
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 4, scale: 0.98 }}
             transition={{ duration: 0.13, ease: [0.16, 1, 0.3, 1] }}
-            className="absolute right-0 top-11 w-64 rounded-xl bg-surface-solid border border-border-subtle shadow-lg p-2 z-[75]"
+            className="absolute right-0 top-11 w-64 max-h-[calc(100dvh-4rem)] overflow-y-auto rounded-xl bg-surface-solid border border-border-subtle shadow-lg p-2 z-[75]"
           >
+            {onChangeLayout && (
+              <div className="mb-2 border-b border-border-subtle pb-2">
+                <div className="px-2.5 py-1.5 text-[11px] font-medium uppercase tracking-wider text-text-muted">
+                  Workspace layout
+                </div>
+                <div className="flex gap-1 rounded-lg bg-input-bg p-1">
+                  {["Classic", "Studio"].map((label) => {
+                    const enabled = label === "Studio";
+                    return (
+                      <button key={label} type="button" role="menuitemradio"
+                        aria-checked={studio === enabled}
+                        onClick={() => onChangeLayout(enabled)}
+                        className={`flex-1 rounded-md py-2 text-[13px] font-medium ${studio === enabled
+                          ? "bg-surface-solid text-text-main shadow-sm" : "text-text-muted"}`}>
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
             <div className="px-2.5 py-1.5 text-[11px] font-medium uppercase tracking-wider text-text-muted">
               Theme
             </div>
@@ -130,7 +151,8 @@ export default function AppearanceMenu({ theme, accent, onChangeTheme, onChangeA
             <div className="space-y-0.5">
               {ACCENT_OPTIONS.map((opt) => {
                 const active = accent === opt.id;
-                const swatch = opt.swatchColor || (isDark ? opt.swatchDark : opt.swatchLight);
+                const coral = studio && opt.id === "cobalt";
+                const swatch = coral ? "#f86b59" : opt.swatchColor || (isDark ? opt.swatchDark : opt.swatchLight);
                 return (
                   <button
                     key={opt.id}
@@ -150,7 +172,7 @@ export default function AppearanceMenu({ theme, accent, onChangeTheme, onChangeA
                         style={{ backgroundColor: swatch }}
                         aria-hidden="true"
                       />
-                      <span className="truncate">{opt.label}</span>
+                      <span className="truncate">{coral ? "Studio Coral" : opt.label}</span>
                     </span>
                     {active && <Check size={14} strokeWidth={2} className="shrink-0" />}
                   </button>
