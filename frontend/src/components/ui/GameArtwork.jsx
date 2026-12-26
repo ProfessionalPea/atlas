@@ -1,6 +1,6 @@
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { StudioContext } from "./StudioContext";
+import { StudioContext, RecentContext } from "./StudioContext";
 
 // Draw only decoded pixels. No second fetch or cross-origin pixel readback.
 function paint(canvas, image) {
@@ -11,14 +11,27 @@ function paint(canvas, image) {
     0, 0, canvas.width, canvas.height);
 }
 
-export function DetailHeader({ children, icon, className }) {
+export function DetailHeader({ children, game, className }) {
+  const icon = game.icon;
+  const recentRef = useContext(RecentContext);
+  useEffect(() => {
+    if (!recentRef || !(game.asin || game.package_name)) return;
+    recentRef.current = [game, ...recentRef.current.filter(item =>
+      game.asin ? item.asin !== game.asin : item.package_name !== game.package_name
+    )].slice(0, 4);
+  }, [recentRef, game]);
+  const tint = useRef(null);
   const studio = useContext(StudioContext);
   const header = useRef(null);
   const canvas = useRef(null);
   useLayoutEffect(() => {
     if (!studio || !icon) return;
     const image = header.current.querySelector("img");
-    const draw = () => paint(canvas.current, image);
+    const draw = () => {
+      paint(canvas.current, image);
+      // Downsample in the browser. Even cross-origin art can be drawn without reading pixels.
+      paint(tint.current, image);
+    };
     if (image?.complete) draw();
     else image?.addEventListener("load", draw);
     return () => image?.removeEventListener("load", draw);
@@ -26,6 +39,7 @@ export function DetailHeader({ children, icon, className }) {
   return (
     <div ref={header} className={studio ? "game-cinema " + className : className}>
       {studio && <canvas key={icon} ref={canvas} width="96" height="96" aria-hidden="true" />}
+      {studio && icon && <canvas className="game-tint" ref={tint} key={"accent-"+icon} width="6" height="1" aria-hidden="true" />}
       {children}
     </div>
   );

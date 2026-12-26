@@ -37,7 +37,7 @@ const ACCENT_OPTIONS = [
   }
 ];
 
-export default function AppearanceMenu({ theme, accent, studio, onChangeLayout, animateScenes, onChangeMotion, onChangeTheme, onChangeAccent }) {
+export default function AppearanceMenu({ theme, accent, studio, onChangeLayout, compact, onDensity, animateScenes, onChangeMotion, onChangeTheme, onChangeAccent }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef(null);
 
@@ -108,6 +108,10 @@ export default function AppearanceMenu({ theme, accent, studio, onChangeLayout, 
                     );
                   })}
                 </div>
+                <label className="flex items-center gap-2 px-2 pt-2 text-xs">
+                  <input type="checkbox" checked={compact} onChange={event => onDensity(event.target.checked)} />
+                  Compact rows
+                </label>
                 {studio && (
                   <label className="flex items-center gap-2 px-2 pt-2 text-xs motion-reduce:hidden">
                     <input type="checkbox" checked={animateScenes}

@@ -1,3 +1,4 @@
+import { CatalogRow } from "./components/ui/StudioFlow.jsx";
 import { GameIcon, DetailHeader } from "./components/ui/GameArtwork.jsx";
 import React, { useState, useEffect, useMemo, useCallback, useRef, memo } from "react";
 import { createPortal } from "react-dom";
@@ -138,7 +139,7 @@ function getPublisherSyncState(pub) {
   };
 }
 
-function AmazonIntelligenceView({ isAdmin = false }) {
+function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump }) {
   const fetcher = useCallback((url, options = {}) => {
     const token = localStorage.getItem("atlas_auth_token");
     return fetch(url, {
@@ -223,6 +224,11 @@ function AmazonIntelligenceView({ isAdmin = false }) {
 
   // Drawers & Modals (Layered z-index: Drawer z-[90], Modals z-[100], Confirmations z-[110])
   const [activeGameDrawer, setActiveGameDrawer] = useState(null);
+  useEffect(() => {
+    if (!jump) return;
+    setActiveGameDrawer(jump);
+    consumeJump();
+  }, [jump, consumeJump]);
   const [showScannerModal, setShowScannerModal] = useState(false);
   const [listModal, setListModal] = useState(null); // { mode: 'create' | 'edit', listId: 'new' | number, name, description, publisherIds: number[] }
   const [groupModal, setGroupModal] = useState(null); // { mode: 'create' | 'edit', groupId: 'new' | number, name, description, competitorIds: number[] }
@@ -1717,7 +1723,7 @@ function AmazonIntelligenceView({ isAdmin = false }) {
         )}
 
       {/* INLINE FILTER & SCOPE TOOLBAR */}
-      <div className="flex flex-col gap-3 border-y border-border-subtle py-3">
+      <div className="catalog-scope flex flex-col gap-3 border-y border-border-subtle py-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5">
             {/* Competitor List Dropdown */}
@@ -2524,7 +2530,7 @@ function AmazonIntelligenceView({ isAdmin = false }) {
           <TableSkeleton rows={8} cols={7} />
         ) : (
           <>
-            <div className="overflow-x-auto border border-border-subtle rounded-xl max-h-[540px] overflow-y-auto">
+            <div className="catalog-scroll overflow-x-auto border border-border-subtle rounded-xl max-h-[540px] overflow-y-auto">
               <table className="w-full text-left text-xs">
                 <thead className="bg-input-bg text-text-muted uppercase tracking-wider text-[11px] sticky top-0 z-10 border-b border-border-subtle">
                   <tr>
@@ -2585,7 +2591,7 @@ function AmazonIntelligenceView({ isAdmin = false }) {
                 </thead>
                 <tbody className="divide-y divide-border-subtle">
                   {filteredGames.slice(0, visibleRowCount).map((g) => (
-                    <tr
+                    <CatalogRow game={g}
                       key={`${g.asin}-${g.publisher_id || g.publisher_name}`}
                       onClick={() => setActiveGameDrawer(g)}
                       className="hover:bg-input-bg/50 cursor-pointer transition-colors"
@@ -2655,7 +2661,7 @@ function AmazonIntelligenceView({ isAdmin = false }) {
                       <td className="py-2.5 px-4 text-right font-mono text-text-muted tabular-nums">
                         {g.release_date ? String(g.release_date).slice(0, 10) : "Unknown"}
                       </td>
-                    </tr>
+                    </CatalogRow>
                   ))}
                 </tbody>
               </table>
@@ -3581,7 +3587,7 @@ function AmazonIntelligenceView({ isAdmin = false }) {
                 className="w-full max-w-lg bg-surface-solid border-l border-border-subtle h-full overflow-y-auto p-6 shadow-2xl"
               >
                 <div key={activeGameDrawer.asin} className="atlas-tab-swap flex flex-col gap-5">
-                  <DetailHeader icon={activeGameDrawer.icon} className="flex items-start justify-between gap-3">
+                  <DetailHeader game={activeGameDrawer} className="flex items-start justify-between gap-3">
                     <div className="flex items-center gap-3.5">
                       {activeGameDrawer.icon && (
                         <img

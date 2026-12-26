@@ -1,3 +1,4 @@
+import { Scene } from "./components/ui/StudioFlow.jsx";
 import { GameIcon } from "./components/ui/GameArtwork.jsx";
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { API_BASE } from "./apiConfig";
@@ -791,7 +792,7 @@ export default function MarketSummaryView({
       {/* CALM HEADER & PROGRESSIVE FILTERS */}
       <header className="workspace-heading flex flex-col lg:flex-row lg:items-end justify-between gap-3">
         <div className="workspace-title min-w-0">
-          <span className="studio-frame" aria-hidden="true" />
+          <Scene />
           <div className="flex items-center gap-2.5 flex-wrap">
             <h1 className="text-[20px] sm:text-[22px] font-semibold tracking-[-0.02em] text-text-main">
               Summary
