@@ -1,51 +1,177 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import AtlasIcon from "./AtlasIcon";
 
-// Scroll and pointer effects never update React state or resize the document.
-export function StudioBar({ title, motion }) {
+// Keep the scroll-linked artwork local to two small composited layers. Read layout
+// only when the active scene mounts or resizes; no per-scroll root style writes.
+export function StudioBar({ title, motion, section }) {
   const bar = useRef(null);
+  const strip = useRef(null);
+  const stripImage = useRef(null);
   useLayoutEffect(() => {
-    const root = bar.current.closest('[data-layout]');
+    const button = bar.current;
+    const header = button.closest("header");
+    const root = header.closest("[data-layout]");
+    const clip = strip.current;
+    const image = stripImage.current;
     const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+    let source = null;
+    let geometry = null;
     let frame = 0;
+    let measurePending = true;
+    let lastY = -1;
+    let lastProgress = -1;
+    let lastPaused = null;
+
+    const write = (node, prop, value) => {
+      if (node.style[prop] !== value) node.style[prop] = value;
+    };
+    function restoreSource() {
+      if (!source) return;
+      source.style.removeProperty("opacity");
+      source.removeAttribute("data-scene-paused");
+    }
     function sync() {
       frame = 0;
-      const progress = Math.min(1, Math.max(0, window.scrollY / 150));
-      root.toggleAttribute("data-condensed", progress >= .85);
-      const fold = String(motion && !reduced.matches ? progress : 0);
-      if (root.style.getPropertyValue("--fold") !== fold) root.style.setProperty("--fold", fold);
+      const y = Math.max(0, window.scrollY);
+      if (measurePending) {
+        measurePending = false;
+        const next = root.querySelector("main .studio-frame");
+        if (next !== source) {
+          if (source) observer.unobserve(source);
+          restoreSource();
+          source = next;
+          if (source) observer.observe(source);
+        }
+        const rect = source?.getBoundingClientRect();
+        const head = header.getBoundingClientRect();
+        geometry = rect?.width > 0 && rect.height > 0 ? {
+          height: rect.height,
+          top: rect.top + y,
+          barHeight: head.height,
+          travel: head.height + Math.max(0, (rect.height - head.height) * .58),
+        } : null;
+        if (geometry) {
+          write(clip, "left", `${rect.left - head.left}px`);
+          write(clip, "width", `${rect.width}px`);
+          write(image, "height", `${Math.max(rect.height, head.height)}px`);
+        }
+        lastY = -1;
+        lastProgress = -1;
+        lastPaused = null;
+      }
+      if (y === lastY) return;
+      lastY = y;
+      if (!geometry) {
+        write(clip, "opacity", "0");
+        header.removeAttribute("data-scene-folded");
+        return;
+      }
+      const { top, barHeight, travel } = geometry;
+      const start = Math.max(0, top - barHeight);
+      const p = Math.max(0, Math.min(1, (y - start) / travel));
+      const paused = y > 0;
+      if (source && paused !== lastPaused) {
+        lastPaused = paused;
+        source.toggleAttribute("data-scene-paused", paused);
+      }
+      // Scrolling deep in a catalog must not keep writing identical styles.
+      if (p === lastProgress) return;
+      lastProgress = p;
+      const animated = motion && !reduced.matches;
+      const folded = p >= .84;
+      const show = animated ? Math.min(1, p * 2.5) : folded ? 1 : 0;
+      const imageY = barHeight - travel * (animated ? p : 1);
+      // The header reveals exactly the next slice of the same hero art as it moves
+      // behind the bar, then holds a central crop. The original frame isn't resized.
+      write(image, "transform", `translate3d(0,${imageY.toFixed(2)}px,0)`);
+      write(clip, "opacity", show.toFixed(3));
+      if (source) {
+        write(source, "opacity", animated ? Math.max(0, 1 - Math.max(0, p - .66) / .34).toFixed(3) : "1");
+      }
+      header.toggleAttribute("data-scene-folded", folded);
     }
     const schedule = () => { if (!frame) frame = requestAnimationFrame(sync); };
+    const measure = () => { measurePending = true; schedule(); };
+    const observer = new ResizeObserver(measure);
+    observer.observe(header);
+    // The scene may be inside a lazily loaded route.
+    const entrance = e => {
+      if (e.animationName === "atlasPageEnter" && e.target.contains(source)) measure();
+    };
     sync();
     window.addEventListener("scroll", schedule, { passive: true });
-    reduced.addEventListener("change", schedule);
+    window.addEventListener("resize", measure, { passive: true });
+    document.addEventListener("atlas-scene-change", measure);
+    document.addEventListener("animationend", entrance);
+    reduced.addEventListener("change", measure);
     return () => {
+      observer.disconnect();
       cancelAnimationFrame(frame);
       window.removeEventListener("scroll", schedule);
-      reduced.removeEventListener("change", schedule);
-      root.removeAttribute("data-condensed");
-      root.style.removeProperty("--fold");
+      window.removeEventListener("resize", measure);
+      document.removeEventListener("atlas-scene-change", measure);
+      document.removeEventListener("animationend", entrance);
+      reduced.removeEventListener("change", measure);
+      restoreSource();
+      header.removeAttribute("data-scene-folded");
+      clip.style.removeProperty("opacity");
     };
-  }, [motion]);
-  return <button type="button" className="studio-bar" ref={bar} title="Back to top"
-    onClick={() => window.scrollTo({ top: 0, behavior: motion && !matchMedia("(prefers-reduced-motion: reduce)").matches ? "smooth" : "instant" })}>
-    {title} ↑
-  </button>;
+  }, [motion, section]);
+  return <>
+    <span className="studio-header-scene" ref={strip} aria-hidden="true">
+      <span className="studio-header-image" ref={stripImage} />
+    </span>
+    <button type="button" className="studio-bar" ref={bar} title="Back to top"
+      onClick={() => window.scrollTo({ top: 0, behavior: motion && !matchMedia("(prefers-reduced-motion: reduce)").matches ? "smooth" : "instant" })}>
+      {title} ↑
+    </button>
+  </>;
 }
 
 export function Scene() {
-  function move(event) {
+  const scene = useRef(null);
+  const pointer = useRef({ frame: 0, rect: null, scroll: 0, x: 0, y: 0 });
+  useLayoutEffect(() => {
+    document.dispatchEvent(new Event("atlas-scene-change"));
+    const state = pointer.current;
+    return () => {
+      cancelAnimationFrame(state.frame);
+      document.dispatchEvent(new Event("atlas-scene-change"));
+    };
+  }, []);
+  function enter(event) {
     if (event.pointerType !== "mouse") return;
-    const el = event.currentTarget;
-    const rect = el.getBoundingClientRect();
-    el.style.setProperty("--pan-x", (event.clientX - rect.left) / rect.width * 6 - 3 + "px");
-    el.style.setProperty("--pan-y", (event.clientY - rect.top) / rect.height * 4 - 2 + "px");
+    const state = pointer.current;
+    state.rect = event.currentTarget.getBoundingClientRect();
+    state.scroll = window.scrollY;
   }
-  return <span className="studio-frame" aria-hidden="true" onPointerMove={move}
-    onPointerLeave={e => {
-      e.currentTarget.style.removeProperty("--pan-x");
-      e.currentTarget.style.removeProperty("--pan-y");
-    }} />;
+  function move(event) {
+    if (event.pointerType !== "mouse" || event.currentTarget.hasAttribute("data-scene-paused")) return;
+    const state = pointer.current;
+    if (!state.rect) enter(event);
+    state.x = event.clientX;
+    state.y = event.clientY;
+    if (state.frame) return;
+    state.frame = requestAnimationFrame(() => {
+      state.frame = 0;
+      const el = scene.current;
+      if (!el || el.hasAttribute("data-scene-paused") || !state.rect) return;
+      const { left, top, width, height } = state.rect;
+      const clamp = n => Math.max(-1, Math.min(1, n));
+      el.style.setProperty("--pan-x", clamp((state.x - left) / width * 2 - 1) * 3 + "px");
+      el.style.setProperty("--pan-y", clamp((state.y - top + window.scrollY - state.scroll) / height * 2 - 1) * 2 + "px");
+    });
+  }
+  function leave(event) {
+    const state = pointer.current;
+    cancelAnimationFrame(state.frame);
+    state.frame = 0;
+    state.rect = null;
+    event.currentTarget.style.removeProperty("--pan-x");
+    event.currentTarget.style.removeProperty("--pan-y");
+  }
+  return <span ref={scene} className="studio-frame" aria-hidden="true" onPointerEnter={enter}
+    onPointerMove={move} onPointerLeave={leave} onPointerCancel={leave} />;
 }
 
 export function CommandPalette({ close, actions, search, openGame, openSearch, recent, canPlay }) {

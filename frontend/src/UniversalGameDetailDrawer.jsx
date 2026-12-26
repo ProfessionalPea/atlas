@@ -1,3 +1,4 @@
+import { PlayDossierMetrics, DossierPortfolio } from "./components/ui/GameDossier.jsx";
 import { StudioContext } from "./components/ui/StudioContext";
 import { InspectionNav, HistoryPanel } from "./components/ui/InspectionTools.jsx";
 import { DetailHeader } from "./components/ui/GameArtwork.jsx";
@@ -34,13 +35,7 @@ export default function UniversalGameDetailDrawer({
   const [selection, setSelection] = useState({ pkg: null, tab: "Overview" });
   const section = selection.pkg === game?.package_name ? selection.tab : "Overview";
   const selectSection = tab => setSelection({ pkg: game?.package_name, tab });
-  const [videosError, setVideosError] = useState(false);
-  const [videoPackage, setVideoPackage] = useState(null);
   const [keywordTarget, setKeywordTarget] = useState(null);
-  const [videos, setVideos] = useState([]);
-  const [videosLoading, setVideosLoading] = useState(false);
-  const isVideoPending = videosLoading || (studio && videoPackage !== game?.package_name);
-  const videoCacheRef = useRef(new Map());
   const drawerScrollRef = useRef(null);
 
   const [manualOverrideStatus, setManualOverrideStatus] = useState(game?.manual_price_status || "AUTO");
@@ -59,8 +54,8 @@ export default function UniversalGameDetailDrawer({
     setManualMessage(null);
     setShowMonetizationEditor(false);
     setCollectionsMenuOpen(false);
-    drawerScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
-  }, [game?.package_name, game?.manual_price_status, game?.manual_price_note]);
+    drawerScrollRef.current?.scrollTo({ top: 0, behavior: studio ? "instant" : "smooth" });
+  }, [game?.package_name, game?.manual_price_status, game?.manual_price_note, studio]);
 
   const handleOpenCollectionsMenu = async () => {
     const nextOpen = !collectionsMenuOpen;
@@ -179,58 +174,6 @@ export default function UniversalGameDetailDrawer({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [keywordTarget, onClose]);
 
-  useEffect(() => {
-    if (studio && section !== "Creatives") return;
-    const pkg = game?.package_name;
-    if (!pkg) {
-      setVideos([]);
-      setVideosLoading(false);
-      return;
-    }
-
-    setVideoPackage(pkg);
-    if (videoCacheRef.current.has(pkg)) {
-      setVideosError(false);
-      setVideos(videoCacheRef.current.get(pkg));
-      setVideosLoading(false);
-      return;
-    }
-
-    let active = true;
-    const controller = new AbortController();
-    setVideos([]);
-    setVideosError(false);
-    setVideosLoading(true);
-    const token = localStorage.getItem("atlas_auth_token") || localStorage.getItem("atlas_token") || "";
-
-    fetch(`${API_BASE}/api/video-assets?packageName=${encodeURIComponent(pkg)}`, {
-      signal: controller.signal,
-      headers: {
-        Accept: "application/json",
-        ...(token ? { "x-atlas-token": token, Authorization: `Bearer ${token}` } : {})
-      }
-    })
-      .then((res) => { if (!res.ok) throw new Error("Video creatives unavailable"); return res.json(); })
-      .then((data) => {
-        if (!active) return;
-        const list = Array.isArray(data) ? data : [];
-        videoCacheRef.current.set(pkg, list);
-        setVideos(list);
-        setVideosLoading(false);
-      })
-      .catch(() => {
-        if (!active) return;
-        setVideosError(true);
-        setVideos([]);
-        setVideosLoading(false);
-      });
-
-    return () => {
-      active = false;
-      controller.abort();
-    };
-  }, [game?.package_name, studio, section]);
-
   const siblings = useMemo(() => {
     if (!game || !allGames || allGames.length === 0) return [];
     const pubName = (game.publisher_name || game.developer_name || "").trim().toLowerCase();
@@ -260,6 +203,237 @@ export default function UniversalGameDetailDrawer({
       : game.installs || (game.min_installs ? Number(game.min_installs).toLocaleString() : "0");
   const velocityVal = Number(game.installs_delta_1d || 0);
   const countryLiveCount = game.country_scan?.liveCount ?? game.country_scan?.counts?.live;
+  const playStoreUrl = game.url || `https://play.google.com/store/apps/details?id=${encodeURIComponent(game.package_name)}`;
+
+  const monetizationEditor = isAdmin &&(game.release_status === "PRE_REGISTERED" ||
+                  game.pricing === "tba" ||
+                  game.price_status === "PRICE_TBA" ||
+                  game.is_manual_price ||
+                  game.monetization_hint === "LIKELY_PAID" ||
+                  showMonetizationEditor) && (
+                  <div className="bg-input-bg/50 border border-border-subtle rounded-xl p-3.5 flex flex-col gap-2.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-text-main flex items-center gap-1.5">
+                        <AtlasIcon name="tune" size={15} className="text-text-muted" />
+                        Monetization Override
+                      </span>
+                      {game.is_manual_price && (
+                        <Badge tone="warning">
+                          Manual ({game.manual_price_by || "admin"})
+                        </Badge>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={manualOverrideStatus}
+                        onChange={(e) => setManualOverrideStatus(e.target.value)}
+                        className="h-9 px-2.5 rounded-lg bg-surface-solid border border-border-subtle text-xs font-medium text-text-main focus:border-accent focus:outline-none min-w-[130px] flex-1"
+                      >
+                        <option value="AUTO">Auto</option>
+                        <option value="PAID">Paid</option>
+                        <option value="FREE">Free</option>
+                      </select>
+                      <input
+                        type="text"
+                        value={manualOverrideNote}
+                        onChange={(e) => setManualOverrideNote(e.target.value)}
+                        placeholder="Note (optional)..."
+                        className="h-9 px-2.5 rounded-lg bg-surface-solid border border-border-subtle text-xs text-text-main focus:border-accent focus:outline-none min-w-[130px] flex-1"
+                      />
+                      <button
+                        type="button"
+                        disabled={isSavingManual}
+                        onClick={handleSaveManualPricing}
+                        className="h-9 px-3.5 rounded-lg bg-btn-primary hover:bg-btn-primary-hover text-btn-primary-fg font-medium text-xs transition-colors disabled:opacity-50 shrink-0"
+                      >
+                        {isSavingManual ? "Saving..." : "Apply"}
+                      </button>
+                    </div>
+                    {manualMessage && (
+                      <div
+                        className={`text-xs font-medium ${
+                          manualMessage.type === "success" ? "text-sem-success" : "text-sem-danger"
+                        }`}
+                      >
+                        {manualMessage.text}
+                      </div>
+                    )}
+                  </div>
+                );
+  const refreshTelemetry = isAdmin && (
+                  <button
+                    type="button"
+                    disabled={isRefreshing}
+                    onClick={(e) => onRefreshTelemetry && onRefreshTelemetry(game, e)}
+                    className="h-9 px-3 rounded-lg bg-surface-solid border border-border-subtle hover:bg-input-bg text-text-main text-xs font-medium transition-colors flex items-center justify-center gap-1.5 disabled:opacity-50"
+                  >
+                    <AtlasIcon
+                      name="refresh"
+                      size={15}
+                      className={`text-text-muted ${isRefreshing ? "animate-spin" : ""}`}
+                    />
+                    {isRefreshing ? "Refreshing..." : "Refresh Telemetry"}
+                  </button>
+                );
+  const countryAction = countryLiveCount != null ? (
+                  <button
+                    type="button"
+                    onClick={() => onOpenCountryScan && onOpenCountryScan(game.package_name)}
+                    className="h-9 px-3 rounded-lg bg-surface-solid border border-border-subtle hover:bg-input-bg text-text-main text-xs font-medium transition-colors flex items-center justify-center gap-1.5"
+                  >
+                    <AtlasIcon name="public" size={15} className="text-text-muted" />
+                    Live in {countryLiveCount}/176 Countries
+                  </button>
+                ) : isAdmin ? (
+                  <button
+                    type="button"
+                    onClick={() => onOpenCountryScan && onOpenCountryScan(game.package_name)}
+                    className="h-9 px-3 rounded-lg bg-surface-solid border border-border-subtle hover:bg-input-bg text-text-main text-xs font-medium transition-colors flex items-center justify-center gap-1.5"
+                  >
+                    <AtlasIcon name="public" size={15} className="text-text-muted" />
+                    Scan 176 Countries
+                  </button>
+                ) : (
+                  <div className="h-9 px-3 rounded-lg bg-input-bg border border-border-subtle text-text-muted text-xs font-medium flex items-center justify-center gap-1.5 select-none">
+                    <AtlasIcon name="public" size={15} />
+                    No country scan data
+                  </div>
+                );
+  const keywordsAction = (<button
+                  type="button"
+                  data-atlas-keywords="1"
+                  onClick={() =>
+                    setKeywordTarget({
+                      packageName: game.package_name,
+                      title: game.title || game.package_name
+                    })
+                  }
+                  className="h-9 px-3 rounded-lg bg-surface-solid border border-border-subtle hover:bg-input-bg text-text-main text-xs font-medium transition-colors flex items-center justify-center gap-1.5"
+                >
+                  <AtlasIcon name="key" size={15} className="text-text-muted" />
+                  Keywords Intelligence
+                </button>);
+  const collectionAction = isAdmin && game.package_name && (
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => void handleOpenCollectionsMenu()}
+                      className="w-full h-9 px-3 rounded-lg bg-surface-solid border border-border-subtle hover:bg-input-bg text-text-main text-xs font-medium transition-colors flex items-center justify-center gap-1.5"
+                    >
+                      <AtlasIcon name="playlist_add" size={15} className="text-text-muted" />
+                      Add to Collection
+                    </button>
+
+                    {collectionsMenuOpen && (
+                      <div className={`bg-surface-solid border border-border-subtle rounded-xl p-2 space-y-1 ${studio ? "dossier-collections-menu" : "absolute left-0 right-0 sm:right-auto sm:w-64 top-full mt-1.5 z-30 shadow-xl"}`}>
+                        <div className="px-2 py-1 text-[11px] font-medium text-text-muted uppercase tracking-wider border-b border-border-subtle">
+                          Manual Collections
+                        </div>
+                        {collectionsLoading ? (
+                          <div className="py-3 text-center text-xs text-text-muted">Loading...</div>
+                        ) : manualCollections.length === 0 ? (
+                          <div className="px-2 py-2.5 text-xs text-text-muted">
+                            No manual collections yet. Create one in the Collections tab.
+                          </div>
+                        ) : (
+                          manualCollections.map((col) => {
+                            const colId = col.numericId || col.id;
+                            const inCollection =
+                              Array.isArray(col.itemKeys) &&
+                              col.itemKeys.includes(`play:${String(game.package_name).toLowerCase()}`);
+                            return (
+                              <button
+                                key={col.id}
+                                type="button"
+                                disabled={togglingCollectionId === colId}
+                                onClick={() => void handleToggleCollectionItem(col)}
+                                className="w-full px-2.5 py-1.5 rounded-lg hover:bg-input-bg text-left text-xs text-text-main flex items-center justify-between gap-2 disabled:opacity-50"
+                              >
+                                <span className="truncate">{col.name}</span>
+                                {inCollection && (
+                                  <AtlasIcon name="check" size={14} className="text-sem-success shrink-0" />
+                                )}
+                              </button>
+                            );
+                          })
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+  const classicMetrics = (<div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                <div className="bg-input-bg/50 border border-border-subtle rounded-lg p-3">
+                  <div className="text-xs text-text-muted">Package ID</div>
+                  <div className="flex items-center justify-between gap-1.5 mt-1">
+                    <div
+                      className="text-xs font-mono font-medium text-text-main truncate"
+                      title={game.package_name}
+                    >
+                      {game.package_name}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => AtlasFeedback.copy(game.package_name, "Package ID")}
+                      title="Copy package ID"
+                      aria-label={`Copy ${game.package_name}`}
+                      className="p-1 rounded-md hover:bg-surface-solid text-text-muted hover:text-text-main transition-colors shrink-0"
+                    >
+                      <AtlasIcon name="content_copy" size={13} />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="bg-input-bg/50 border border-border-subtle rounded-lg p-3">
+                  <div className="text-xs text-text-muted">Real Installs</div>
+                  <div className="text-[13px] font-mono font-semibold text-sem-success mt-1 tabular-nums">
+                    {realInstallsVal}
+                  </div>
+                </div>
+
+                <div className="bg-input-bg/50 border border-border-subtle rounded-lg p-3">
+                  <div className="text-xs text-text-muted">Daily Velocity</div>
+                  <div className="text-[13px] font-mono font-semibold text-text-main mt-1 tabular-nums">
+                    {velocityVal > 0 ? `+${velocityVal.toLocaleString()}/d` : "—"}
+                  </div>
+                </div>
+
+                <div className="bg-input-bg/50 border border-border-subtle rounded-lg p-3">
+                  <div className="text-xs text-text-muted">Rating &amp; Reviews</div>
+                  <div className="text-[13px] font-medium text-text-main mt-1 flex items-center gap-1 tabular-nums">
+                    <AtlasIcon name="star" size={13} className="text-sem-warning" />
+                    <span>{game.rating ? Number(game.rating).toFixed(2) : "—"}</span>
+                    <span className="text-xs text-text-muted">
+                      ({Number(game.ratings_count || game.review_count || 0).toLocaleString()})
+                    </span>
+                  </div>
+                </div>
+
+                <div className="bg-input-bg/50 border border-border-subtle rounded-lg p-3">
+                  <div className="text-xs text-text-muted">Play Launch Date</div>
+                  <div className="text-[13px] font-mono font-medium text-text-main mt-1 tabular-nums">
+                    {formattedRelease}
+                  </div>
+                </div>
+
+                <div className="bg-input-bg/50 border border-border-subtle rounded-lg p-3">
+                  <div className="text-xs text-text-muted">First Seen</div>
+                  <div className="text-[13px] font-mono font-medium text-text-main mt-1 tabular-nums">
+                    {firstSeenText}
+                  </div>
+                </div>
+              </div>);
+  const classicStoreLink = (<a href={playStoreUrl} target="_blank" rel="noreferrer"
+                  className="h-9 px-3 rounded-lg bg-btn-primary hover:bg-btn-primary-hover text-btn-primary-fg text-xs font-medium text-center transition-colors flex items-center justify-center gap-1.5">
+                  Open on Play Store
+                  <AtlasIcon name="open_in_new" size={14} />
+                </a>);
+  const storeLink = (<a href={playStoreUrl} target="_blank" rel="noreferrer" className="inspection-store-link">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinejoin="round" width="22" height="22" aria-hidden="true">
+                  <path d="M4.5 3.2 20 12 4.5 20.8Z" /><path d="m4.5 3.2 11.1 11.3M4.5 20.8 15.6 9.5" />
+                </svg>
+                <span>Open on Play Store</span>
+                <AtlasIcon name="open_in_new" size={17} className="store-link-arrow" />
+              </a>);
 
   return (
     <>
@@ -271,7 +445,7 @@ export default function UniversalGameDetailDrawer({
             exit={{ opacity: 0 }}
             transition={{ duration: 0.16 }}
             onClick={onClose}
-            className="fixed inset-0 bg-black/55 backdrop-blur-[2px]"
+            className={studio ? "fixed inset-0 bg-black/60" : "fixed inset-0 bg-black/55 backdrop-blur-[2px]"}
           />
 
           <motion.aside
@@ -281,12 +455,12 @@ export default function UniversalGameDetailDrawer({
             exit={{ x: "100%" }}
             transition={{ type: "tween", duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
             onClick={(e) => e.stopPropagation()}
-            className={`relative z-10 w-full ${studio ? "max-w-[580px] inspection-drawer" : "max-w-lg"} bg-surface-solid border-l border-border-subtle h-full overflow-y-auto p-5 sm:p-6 shadow-xl custom-scrollbar`}
+            className={`relative z-10 w-full ${studio ? "max-w-[600px] inspection-drawer dossier-drawer" : "max-w-lg p-5 sm:p-6"} bg-surface-solid border-l border-border-subtle h-full overflow-y-auto shadow-xl custom-scrollbar`}
           >
-            <div key={game.package_name} className="atlas-tab-swap flex flex-col gap-5">
+            <div key={game.package_name} className={studio ? "dossier-shell" : "atlas-tab-swap flex flex-col gap-5"}>
               {/* Header */}
               <DetailHeader game={game} className="flex items-start justify-between gap-3">
-                <div className="flex items-start gap-3.5 min-w-0">
+                <div className="dossier-identity flex items-start gap-3.5 min-w-0">
                   {game.icon ? (
                     <img
                       src={game.icon}
@@ -294,12 +468,12 @@ export default function UniversalGameDetailDrawer({
                       className="w-14 h-14 rounded-xl object-cover border border-border-subtle shrink-0"
                     />
                   ) : (
-                    <div className="w-14 h-14 rounded-xl bg-input-bg border border-border-subtle flex items-center justify-center shrink-0 text-text-muted">
+                    <div className="dossier-no-icon w-14 h-14 rounded-xl bg-input-bg border border-border-subtle flex items-center justify-center shrink-0 text-text-muted">
                       <AtlasIcon name="sports_esports" size={26} />
                     </div>
                   )}
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 flex-wrap">
+                  <div className="dossier-identity-copy min-w-0">
+                    <div className="dossier-badges flex items-center gap-1.5 flex-wrap">
                       {(game.competitor_name || (Array.isArray(game.competitor_names) && game.competitor_names[0])) && (
                         <Badge
                           tone="accent"
@@ -370,7 +544,7 @@ export default function UniversalGameDetailDrawer({
                     >
                       {game.title || game.package_name}
                     </h3>
-                    <div className="text-[13px] text-text-muted truncate">{publisherDisplayName}</div>
+                    <div className="dossier-publisher text-[13px] text-text-muted truncate">{publisherDisplayName}</div>
                   </div>
                 </div>
                 <button
@@ -383,340 +557,50 @@ export default function UniversalGameDetailDrawer({
                 </button>
               </DetailHeader>
 
-              {studio && <InspectionNav tabs={["Overview", "Performance", "Creatives", "Availability"]} active={section} select={selectSection} idPrefix={inspectionId} />}
-              {studio && section === "Performance" && <section role="tabpanel" id={inspectionId + "-Performance"} aria-labelledby={inspectionId + "-tab-Performance"} className="inspection-overview">
-                <HistoryPanel points={game.sparkline} />
-                <div className="inspection-metric"><div className="text-xs text-text-muted">Recorded installs</div><strong className="text-xl tabular-nums">{realInstallsVal}</strong></div>
-                <div className="inspection-metric"><div className="text-xs text-text-muted">Daily install change</div><strong className="text-xl tabular-nums">{game.installs_delta_1d != null ? velocityVal.toLocaleString(undefined, {signDisplay:"exceptZero"}) : "Not available"}</strong></div>
-              </section>}
-              {studio && section === "Availability" && <section role="tabpanel" id={inspectionId + "-Availability"} aria-labelledby={inspectionId + "-tab-Availability"} className="inspection-metric flex flex-col gap-3">
-                <div className="text-xs text-text-muted">Country availability</div>
-                {countryLiveCount != null ? <><strong className="text-3xl tabular-nums">{countryLiveCount} <span className="text-sm text-text-muted font-normal">/ 176 countries live</span></strong><progress className="availability-progress" value={countryLiveCount} max={176} /></> : <p className="text-sm text-text-muted">No country scan data for this title.</p>}
-                {(countryLiveCount != null || isAdmin) && <button type="button" onClick={() => onOpenCountryScan?.(game.package_name)} className="h-9 rounded-lg bg-btn-primary text-btn-primary-fg text-sm font-medium">{countryLiveCount != null ? "View country details" : "Scan 176 countries"}</button>}
-              </section>}
-              <div className={studio ? "inspection-overview" : "contents"} hidden={studio && section !== "Overview"} role={studio ? "tabpanel" : undefined} id={studio ? inspectionId + "-Overview" : undefined} aria-labelledby={studio ? inspectionId + "-tab-Overview" : undefined}>
-              {/* Monetization Override */}
-              {isAdmin &&
-                (game.release_status === "PRE_REGISTERED" ||
-                  game.pricing === "tba" ||
-                  game.price_status === "PRICE_TBA" ||
-                  game.is_manual_price ||
-                  game.monetization_hint === "LIKELY_PAID" ||
-                  showMonetizationEditor) && (
-                  <div className="bg-input-bg/50 border border-border-subtle rounded-xl p-3.5 flex flex-col gap-2.5 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-medium text-text-main flex items-center gap-1.5">
-                        <AtlasIcon name="tune" size={15} className="text-text-muted" />
-                        Monetization Override
-                      </span>
-                      {game.is_manual_price && (
-                        <Badge tone="warning">
-                          Manual ({game.manual_price_by || "admin"})
-                        </Badge>
-                      )}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <select
-                        value={manualOverrideStatus}
-                        onChange={(e) => setManualOverrideStatus(e.target.value)}
-                        className="h-9 px-2.5 rounded-lg bg-surface-solid border border-border-subtle text-xs font-medium text-text-main focus:border-accent focus:outline-none min-w-[130px] flex-1"
-                      >
-                        <option value="AUTO">Auto</option>
-                        <option value="PAID">Paid</option>
-                        <option value="FREE">Free</option>
-                      </select>
-                      <input
-                        type="text"
-                        value={manualOverrideNote}
-                        onChange={(e) => setManualOverrideNote(e.target.value)}
-                        placeholder="Note (optional)..."
-                        className="h-9 px-2.5 rounded-lg bg-surface-solid border border-border-subtle text-xs text-text-main focus:border-accent focus:outline-none min-w-[130px] flex-1"
-                      />
-                      <button
-                        type="button"
-                        disabled={isSavingManual}
-                        onClick={handleSaveManualPricing}
-                        className="h-9 px-3.5 rounded-lg bg-btn-primary hover:bg-btn-primary-hover text-btn-primary-fg font-medium text-xs transition-colors disabled:opacity-50 shrink-0"
-                      >
-                        {isSavingManual ? "Saving..." : "Apply"}
-                      </button>
-                    </div>
-                    {manualMessage && (
-                      <div
-                        className={`text-xs font-medium ${
-                          manualMessage.type === "success" ? "text-sem-success" : "text-sem-danger"
-                        }`}
-                      >
-                        {manualMessage.text}
+              {studio && <div className="dossier-toolbar">
+                {storeLink}
+                <InspectionNav tabs={["Overview", "Performance", "Availability"]} active={section} select={selectSection} idPrefix={inspectionId} />
+              </div>}
+              <div className={studio ? "dossier-content" : "contents"}>
+                {studio && section === "Performance" && <section role="tabpanel" id={inspectionId + "-Performance"} aria-labelledby={inspectionId + "-tab-Performance"} className="inspection-overview">
+                  <HistoryPanel points={game.sparkline} />
+                  <dl className="dossier-facts dossier-performance-facts">
+                    <div className="dossier-fact"><dt>Recorded installs</dt><dd>{game.real_installs != null || game.installs || game.min_installs != null ? realInstallsVal : "—"}</dd></div>
+                    <div className="dossier-fact"><dt>Daily install change</dt><dd>{game.installs_delta_1d != null ? velocityVal.toLocaleString(undefined, {signDisplay:"exceptZero"}) : "Not available"}</dd></div>
+                  </dl>
+                </section>}
+                {studio && section === "Availability" && <section role="tabpanel" id={inspectionId + "-Availability"} aria-labelledby={inspectionId + "-tab-Availability"} className="inspection-metric dossier-availability">
+                  <div className="dossier-label">Country availability</div>
+                  {countryLiveCount != null ? <><strong className="dossier-country-value">{countryLiveCount} <span>/ 176 countries live</span></strong><progress className="availability-progress" value={countryLiveCount} max={176} /></> : <p className="text-sm text-text-muted">No country scan data for this title.</p>}
+                  {(countryLiveCount != null || isAdmin) && <button type="button" onClick={() => onOpenCountryScan?.(game.package_name)} className="h-10 rounded-lg bg-btn-primary text-btn-primary-fg text-sm font-medium">{countryLiveCount != null ? "View country details" : "Scan 176 countries"}</button>}
+                </section>}
+                {studio ? <section hidden={section !== "Overview"} role="tabpanel" id={inspectionId + "-Overview"} aria-labelledby={inspectionId + "-tab-Overview"} className="dossier-overview">
+                  <PlayDossierMetrics game={game} release={game.original_release_date ? String(game.original_release_date).slice(0, 10) : formattedRelease} firstSeen={firstSeenText} onCopy={() => AtlasFeedback.copy(game.package_name, "Package ID")} />
+                  <div className="dossier-actions">
+                    {countryLiveCount != null || !isAdmin ? countryAction : <div className="dossier-unscanned"><AtlasIcon name="public" size={16} /> No country scan data</div>}
+                    {keywordsAction}
+                  </div>
+                  {isAdmin && <details className="dossier-management">
+                    <summary><AtlasIcon name="settings" size={17} /> <span>Management</span><AtlasIcon name="expand_more" size={17} className="dossier-management-chevron" /></summary>
+                    <div className="dossier-management-body">
+                      <div className="dossier-admin-actions">
+                        {refreshTelemetry}
+                        {countryLiveCount == null && countryAction}
+                        {collectionAction}
                       </div>
-                    )}
-                  </div>
-                )}
-
-              {/* 6 Key Metrics Grid */}
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                <div className="bg-input-bg/50 border border-border-subtle rounded-lg p-3">
-                  <div className="text-xs text-text-muted">Package ID</div>
-                  <div className="flex items-center justify-between gap-1.5 mt-1">
-                    <div
-                      className="text-xs font-mono font-medium text-text-main truncate"
-                      title={game.package_name}
-                    >
-                      {game.package_name}
+                      {monetizationEditor}
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => AtlasFeedback.copy(game.package_name, "Package ID")}
-                      title="Copy package ID"
-                      aria-label={`Copy ${game.package_name}`}
-                      className="p-1 rounded-md hover:bg-surface-solid text-text-muted hover:text-text-main transition-colors shrink-0"
-                    >
-                      <AtlasIcon name="content_copy" size={13} />
-                    </button>
+                  </details>}
+                  <DossierPortfolio title={`Other titles by ${publisherDisplayName}`} entries={siblings} onSelect={onSelectGame} />
+                </section> : <>
+                  {monetizationEditor}
+                  {classicMetrics}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {refreshTelemetry}{countryAction}{keywordsAction}{collectionAction}{classicStoreLink}
                   </div>
-                </div>
-
-                <div className="bg-input-bg/50 border border-border-subtle rounded-lg p-3">
-                  <div className="text-xs text-text-muted">Real Installs</div>
-                  <div className="text-[13px] font-mono font-semibold text-sem-success mt-1 tabular-nums">
-                    {realInstallsVal}
-                  </div>
-                </div>
-
-                <div className="bg-input-bg/50 border border-border-subtle rounded-lg p-3">
-                  <div className="text-xs text-text-muted">Daily Velocity</div>
-                  <div className="text-[13px] font-mono font-semibold text-text-main mt-1 tabular-nums">
-                    {velocityVal > 0 ? `+${velocityVal.toLocaleString()}/d` : "—"}
-                  </div>
-                </div>
-
-                <div className="bg-input-bg/50 border border-border-subtle rounded-lg p-3">
-                  <div className="text-xs text-text-muted">Rating &amp; Reviews</div>
-                  <div className="text-[13px] font-medium text-text-main mt-1 flex items-center gap-1 tabular-nums">
-                    <AtlasIcon name="star" size={13} className="text-sem-warning" />
-                    <span>{game.rating ? Number(game.rating).toFixed(2) : "—"}</span>
-                    <span className="text-xs text-text-muted">
-                      ({Number(game.ratings_count || game.review_count || 0).toLocaleString()})
-                    </span>
-                  </div>
-                </div>
-
-                <div className="bg-input-bg/50 border border-border-subtle rounded-lg p-3">
-                  <div className="text-xs text-text-muted">Play Launch Date</div>
-                  <div className="text-[13px] font-mono font-medium text-text-main mt-1 tabular-nums">
-                    {formattedRelease}
-                  </div>
-                </div>
-
-                <div className="bg-input-bg/50 border border-border-subtle rounded-lg p-3">
-                  <div className="text-xs text-text-muted">First Seen</div>
-                  <div className="text-[13px] font-mono font-medium text-text-main mt-1 tabular-nums">
-                    {firstSeenText}
-                  </div>
-                </div>
-              </div>
-
-              {/* Action Buttons (max 1 primary button) */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {isAdmin && (
-                  <button
-                    type="button"
-                    disabled={isRefreshing}
-                    onClick={(e) => onRefreshTelemetry && onRefreshTelemetry(game, e)}
-                    className="h-9 px-3 rounded-lg bg-surface-solid border border-border-subtle hover:bg-input-bg text-text-main text-xs font-medium transition-colors flex items-center justify-center gap-1.5 disabled:opacity-50"
-                  >
-                    <AtlasIcon
-                      name="refresh"
-                      size={15}
-                      className={`text-text-muted ${isRefreshing ? "animate-spin" : ""}`}
-                    />
-                    {isRefreshing ? "Refreshing..." : "Refresh Telemetry"}
-                  </button>
-                )}
-
-                {countryLiveCount != null ? (
-                  <button
-                    type="button"
-                    onClick={() => onOpenCountryScan && onOpenCountryScan(game.package_name)}
-                    className="h-9 px-3 rounded-lg bg-surface-solid border border-border-subtle hover:bg-input-bg text-text-main text-xs font-medium transition-colors flex items-center justify-center gap-1.5"
-                  >
-                    <AtlasIcon name="public" size={15} className="text-text-muted" />
-                    Live in {countryLiveCount}/176 Countries
-                  </button>
-                ) : isAdmin ? (
-                  <button
-                    type="button"
-                    onClick={() => onOpenCountryScan && onOpenCountryScan(game.package_name)}
-                    className="h-9 px-3 rounded-lg bg-surface-solid border border-border-subtle hover:bg-input-bg text-text-main text-xs font-medium transition-colors flex items-center justify-center gap-1.5"
-                  >
-                    <AtlasIcon name="public" size={15} className="text-text-muted" />
-                    Scan 176 Countries
-                  </button>
-                ) : (
-                  <div className="h-9 px-3 rounded-lg bg-input-bg border border-border-subtle text-text-muted text-xs font-medium flex items-center justify-center gap-1.5 select-none">
-                    <AtlasIcon name="public" size={15} />
-                    No country scan data
-                  </div>
-                )}
-
-                <button
-                  type="button"
-                  data-atlas-keywords="1"
-                  onClick={() =>
-                    setKeywordTarget({
-                      packageName: game.package_name,
-                      title: game.title || game.package_name
-                    })
-                  }
-                  className="h-9 px-3 rounded-lg bg-surface-solid border border-border-subtle hover:bg-input-bg text-text-main text-xs font-medium transition-colors flex items-center justify-center gap-1.5"
-                >
-                  <AtlasIcon name="key" size={15} className="text-text-muted" />
-                  Keywords Intelligence
-                </button>
-
-                {isAdmin && game.package_name && (
-                  <div className="relative">
-                    <button
-                      type="button"
-                      onClick={() => void handleOpenCollectionsMenu()}
-                      className="w-full h-9 px-3 rounded-lg bg-surface-solid border border-border-subtle hover:bg-input-bg text-text-main text-xs font-medium transition-colors flex items-center justify-center gap-1.5"
-                    >
-                      <AtlasIcon name="playlist_add" size={15} className="text-text-muted" />
-                      Add to Collection
-                    </button>
-
-                    {collectionsMenuOpen && (
-                      <div className="absolute left-0 right-0 sm:right-auto sm:w-64 top-full mt-1.5 z-30 bg-surface-solid border border-border-subtle rounded-xl shadow-xl p-2 space-y-1">
-                        <div className="px-2 py-1 text-[11px] font-medium text-text-muted uppercase tracking-wider border-b border-border-subtle">
-                          Manual Collections
-                        </div>
-                        {collectionsLoading ? (
-                          <div className="py-3 text-center text-xs text-text-muted">Loading...</div>
-                        ) : manualCollections.length === 0 ? (
-                          <div className="px-2 py-2.5 text-xs text-text-muted">
-                            No manual collections yet. Create one in the Collections tab.
-                          </div>
-                        ) : (
-                          manualCollections.map((col) => {
-                            const colId = col.numericId || col.id;
-                            const inCollection =
-                              Array.isArray(col.itemKeys) &&
-                              col.itemKeys.includes(`play:${String(game.package_name).toLowerCase()}`);
-                            return (
-                              <button
-                                key={col.id}
-                                type="button"
-                                disabled={togglingCollectionId === colId}
-                                onClick={() => void handleToggleCollectionItem(col)}
-                                className="w-full px-2.5 py-1.5 rounded-lg hover:bg-input-bg text-left text-xs text-text-main flex items-center justify-between gap-2 disabled:opacity-50"
-                              >
-                                <span className="truncate">{col.name}</span>
-                                {inCollection && (
-                                  <AtlasIcon name="check" size={14} className="text-sem-success shrink-0" />
-                                )}
-                              </button>
-                            );
-                          })
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                <a
-                  href={
-                    game.url ||
-                    `https://play.google.com/store/apps/details?id=${encodeURIComponent(
-                      game.package_name
-                    )}`
-                  }
-                  target="_blank"
-                  rel="noreferrer"
-                  className="h-9 px-3 rounded-lg bg-btn-primary hover:bg-btn-primary-hover text-btn-primary-fg text-xs font-medium text-center transition-colors flex items-center justify-center gap-1.5"
-                >
-                  Open on Play Store
-                  <AtlasIcon name="open_in_new" size={14} />
-                </a>
-              </div>
-
-              </div>
-              {/* Video Creatives */}
-              {(studio ? section === "Creatives" : videosLoading || videos.length > 0) && (
-                <div className="flex flex-col gap-3 border-t border-border-subtle pt-4" role={studio ? "tabpanel" : undefined} id={studio ? inspectionId + "-Creatives" : undefined} aria-labelledby={studio ? inspectionId + "-tab-Creatives" : undefined}>
-                  <div className="flex items-center justify-between gap-2">
-                    <h4 className="text-[13px] font-semibold text-text-main flex items-center gap-1.5">
-                      <AtlasIcon name="video_library" size={15} className="text-text-muted" />
-                      Video Creatives
-                    </h4>
-                    {!isVideoPending && (
-                      <span className="font-mono text-xs text-text-muted tabular-nums">
-                        {videos.length} found
-                      </span>
-                    )}
-                  </div>
-
-                  {isVideoPending ? (
-                    <div className="h-24 rounded-xl border border-border-subtle bg-input-bg/50 flex items-center justify-center gap-2 text-xs text-text-muted">
-                      <AtlasIcon name="progress_activity" size={16} className="animate-spin" />
-                      Loading video creatives...
-                    </div>
-                  ) : videos.length === 0 ? (
-                    <div className="inspection-metric text-sm text-text-muted">{videosError ? "Creatives could not be loaded. Switch tabs and try again." : "No video creatives recorded for this title."}</div>
-                  ) : (
-                    <div className="flex overflow-x-auto gap-3 pb-2 snap-x snap-mandatory custom-scrollbar">
-                      {videos.map((asset) => {
-                        const watchUrl =
-                          asset.youtubeUrl || (!asset.mediaUrlExpired ? asset.mediaUrl : null);
-                        const thumbnail = asset.thumbnailUrl || game.header_image || game.icon;
-                        return (
-                          <a
-                            key={asset.assetKey || asset.id}
-                            href={watchUrl || "#"}
-                            target={watchUrl ? "_blank" : undefined}
-                            rel={watchUrl ? "noreferrer" : undefined}
-                            onClick={(e) => {
-                              if (!watchUrl) e.preventDefault();
-                            }}
-                            className="group/video relative w-[184px] h-[112px] shrink-0 rounded-xl overflow-hidden snap-start border border-border-subtle bg-black"
-                            title={watchUrl ? "Watch video creative" : "Video link unavailable"}
-                          >
-                            {thumbnail ? (
-                              <img
-                                loading="lazy"
-                                decoding="async"
-                                src={thumbnail}
-                                alt="Video creative"
-                                className="absolute inset-0 w-full h-full object-cover opacity-90 group-hover/video:opacity-100 transition-opacity"
-                              />
-                            ) : (
-                              <div className="absolute inset-0 flex items-center justify-center text-white/60">
-                                <AtlasIcon name="movie" size={24} />
-                              </div>
-                            )}
-                            <div className="absolute inset-0 bg-black/35" />
-                            <div className="absolute inset-0 flex items-center justify-center">
-                              <span className="w-9 h-9 rounded-full bg-black/70 border border-white/25 text-white flex items-center justify-center">
-                                <AtlasIcon name="play_arrow" size={16} className="ml-0.5" />
-                              </span>
-                            </div>
-                            <div className="absolute left-2.5 right-2.5 bottom-2 flex items-center justify-between gap-2 text-white">
-                              <span className="text-xs font-medium truncate">
-                                {asset.source === "youtube" ? "YouTube" : "Direct"}
-                              </span>
-                              <span className="text-xs bg-black/65 rounded-md px-1.5 py-0.5 shrink-0 tabular-nums">
-                                {Number(asset.adCount) || 0} ads
-                              </span>
-                            </div>
-                          </a>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              )}
-
+                </>}
               {/* Sibling Games */}
-              {(!studio || section === "Overview") && siblings.length > 0 && (
+              {!studio && siblings.length > 0 && (
                 <div className="flex flex-col gap-2.5 border-t border-border-subtle pt-4">
                   <h4 className="text-[13px] font-semibold text-text-main">
                     Other Titles by {publisherDisplayName} ({siblings.length})
@@ -754,6 +638,7 @@ export default function UniversalGameDetailDrawer({
                   </div>
                 </div>
               )}
+              </div>
             </div>
           </motion.aside>
         </div>,

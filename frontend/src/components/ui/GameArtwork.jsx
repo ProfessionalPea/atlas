@@ -1,6 +1,7 @@
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { StudioContext, RecentContext } from "./StudioContext";
+import { API_BASE } from "../../apiConfig";
 
 // Draw only decoded pixels. No second fetch or cross-origin pixel readback.
 function paint(canvas, image) {
@@ -20,32 +21,54 @@ export function DetailHeader({ children, game, className }) {
       game.asin ? item.asin !== game.asin : item.package_name !== game.package_name
     )].slice(0, 4);
   }, [recentRef, game]);
-  const tint = useRef(null);
   const studio = useContext(StudioContext);
-  const [artworkFor, setArtworkFor] = useState(null);
-  const artworkKey = game.header_image ? `${game.package_name || game.asin}:${game.header_image}` : null;
-  const artworkVisible = !!artworkKey && artworkFor === artworkKey;
+  const [artworkPreference, setArtworkPreference] = useState(null);
+  const [failedArtwork, setFailedArtwork] = useState(null);
+  const [storedArtwork, setStoredArtwork] = useState(null);
+  const pkg = game.package_name;
+  const suppliedArtwork = typeof game.header_image === "string" && game.header_image.trim() ? game.header_image : null;
+  useEffect(() => {
+    if (!studio || !pkg || suppliedArtwork) return;
+    const controller = new AbortController();
+    const token = localStorage.getItem("atlas_auth_token");
+    fetch(`${API_BASE}/api/play/games/${encodeURIComponent(pkg)}/artwork`, {
+      signal: controller.signal,
+      headers: { "ngrok-skip-browser-warning": "true", ...(token ? { "x-atlas-token": token } : {}) }
+    }).then(res => res.ok ? res.json() : null).then(data => {
+      if (!controller.signal.aborted && typeof data?.header_image === "string") {
+        setStoredArtwork({ pkg, url: data.header_image });
+      }
+    }).catch(() => {}); // The icon treatment is the instant, failure-safe default.
+    return () => controller.abort();
+  }, [studio, pkg, suppliedArtwork]);
+  const artworkUrl = suppliedArtwork || (storedArtwork?.pkg === pkg ? storedArtwork?.url : null);
+  const artworkKey = artworkUrl ? `${pkg || game.asin}:${artworkUrl}` : null;
+  // Only request stored artwork after opening the drawer. On metered/slow
+  // connections the same one-click reveal remains available.
+  const connection = typeof navigator !== "undefined" ? navigator.connection : null;
+  const conserveData = connection?.saveData || /(^|slow-)2g$/.test(connection?.effectiveType || "");
+  const artworkVisible = !!artworkKey && failedArtwork !== artworkKey &&
+    (artworkPreference?.key === artworkKey ? artworkPreference.visible : !conserveData);
   const header = useRef(null);
   const canvas = useRef(null);
   useLayoutEffect(() => {
     if (!studio || !icon) return;
-    const image = header.current.querySelector("img");
-    const draw = () => {
-      paint(canvas.current, image);
-      // Downsample in the browser. Even cross-origin art can be drawn without reading pixels.
-      paint(tint.current, image);
-    };
+    const image = header.current.querySelector(".dossier-identity img");
+    const draw = () => paint(canvas.current, image);
     if (image?.complete) draw();
     else image?.addEventListener("load", draw);
     return () => image?.removeEventListener("load", draw);
   }, [studio, icon]);
+  const toggleArtwork = () => {
+    setFailedArtwork(null);
+    setArtworkPreference({ key: artworkKey, visible: !artworkVisible });
+  };
   return (
-    <div ref={header} className={studio ? "game-cinema " + className : className}>
-      {studio && <canvas key={icon} ref={canvas} width="96" height="96" aria-hidden="true" />}
-      {studio && icon && <canvas className="game-tint" ref={tint} key={"accent-"+icon} width="6" height="1" aria-hidden="true" />}
+    <div ref={header} className={studio ? "game-cinema game-dossier-hero " + className : className}>
+      {studio && <canvas className="dossier-icon-art" key={icon} ref={canvas} width="192" height="192" aria-hidden="true" />}
+      {studio && artworkVisible && <img key={artworkKey} src={artworkUrl} alt="" className="inspection-feature" decoding="async" fetchPriority="low" onError={() => setFailedArtwork(artworkKey)} />}
       {children}
-      {studio && artworkVisible && <img src={game.header_image} alt="" className="inspection-feature" decoding="async" onError={() => setArtworkFor(null)} />}
-      {studio && artworkKey && <button type="button" className="inspection-art-toggle" aria-pressed={artworkVisible} onClick={() => setArtworkFor(artworkVisible ? null : artworkKey)}>{artworkVisible ? "Use icon artwork" : "Show store artwork"}</button>}
+      {studio && artworkKey && <button type="button" className="inspection-art-toggle" aria-pressed={artworkVisible} onClick={toggleArtwork}>{artworkVisible ? "Use icon artwork" : "Show store artwork"}</button>}
     </div>
   );
 }
