@@ -19,7 +19,7 @@ export function Badge({ tone = "neutral", children, className = "", title }) {
   );
 }
 
-export function PageHeader({ title, subtitle, badge = null, actions = null, className = "" }) {
+export function PageHeader({ title, subtitle, aside = null, badge = null, actions = null, className = "" }) {
   return (
     <div className={`workspace-heading flex flex-col md:flex-row md:items-end justify-between gap-4 ${className}`}>
       <div className="workspace-title min-w-0">
@@ -29,6 +29,7 @@ export function PageHeader({ title, subtitle, badge = null, actions = null, clas
           </h1>
           {badge}
         </div>
+        {aside}
         {subtitle && (
           <p className="text-[13px] text-text-muted mt-1">{subtitle}</p>
         )}

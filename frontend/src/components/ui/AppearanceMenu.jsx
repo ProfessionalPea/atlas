@@ -37,7 +37,7 @@ const ACCENT_OPTIONS = [
   }
 ];
 
-export default function AppearanceMenu({ theme, accent, studio, onChangeLayout, onChangeTheme, onChangeAccent }) {
+export default function AppearanceMenu({ theme, accent, studio, onChangeLayout, animateScenes, onChangeMotion, onChangeTheme, onChangeAccent }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef(null);
 
@@ -108,6 +108,13 @@ export default function AppearanceMenu({ theme, accent, studio, onChangeLayout, 
                     );
                   })}
                 </div>
+                {studio && (
+                  <label className="flex items-center gap-2 px-2 pt-2 text-xs motion-reduce:hidden">
+                    <input type="checkbox" checked={animateScenes}
+                      onChange={(event) => onChangeMotion(event.target.checked)} />
+                    Animate artwork
+                  </label>
+                )}
               </div>
             )}
             <div className="px-2.5 py-1.5 text-[11px] font-medium uppercase tracking-wider text-text-muted">

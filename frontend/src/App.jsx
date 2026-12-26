@@ -52,6 +52,12 @@ function AmazonAppstoreIcon({ className = "w-5 h-5" }) {
 // NGROK URL / API base live in apiConfig.js (shared by all modules)
 import { API_BASE } from "./apiConfig.js";
 
+function focusTeamPanel() {
+  const panel = document.getElementById("team-access");
+  panel?.focus({ preventScroll: true });
+  panel?.scrollIntoView({ block: "start" });
+}
+
 const AUTH_TOKEN_KEY = "atlas_auth_token";
 const AUTH_USER_KEY = "atlas_auth_user";
 const COUNTRY_SCAN_JOB_KEY = "atlas_country_scan_job";
@@ -852,24 +858,41 @@ function App() {
   });
   const [accent, setAccent] = useState(() => (localStorage.getItem("atlas_accent") === "mono" ? "mono" : "cobalt"));
   const [studio, setStudio] = useState(() => {
-    try { return localStorage.getItem("atlas_layout") === "studio"; }
-    catch { return false; }
+    try { return localStorage.getItem("atlas_layout") !== "classic"; }
+    catch { return true; }
   });
+  const [animateScenes, setAnimateScenes] = useState(() => localStorage.getItem("atlas_motion") !== "off");
+  const changeMotion = (enabled) => {
+    setAnimateScenes(enabled);
+    try { localStorage.setItem("atlas_motion", enabled ? "on" : "off"); }
+    catch { /* Session only */ }
+  };
   const changeLayout = (enabled) => {
     setStudio(enabled);
     try { localStorage.setItem("atlas_layout", enabled ? "studio" : "classic"); }
     catch { /* Keep the in-session choice when storage is disabled. */ }
   };
-  const [sidebarPinned, setSidebarPinned] = useState(() => localStorage.getItem("atlas_sidebar_pinned") === "true");
+  const [pinPreferences, setPinPreferences] = useState(() => ({
+    studio: localStorage.getItem("atlas_studio_pinned") !== "false",
+    classic: localStorage.getItem("atlas_sidebar_pinned") === "true"
+  }));
+  const layout = studio ? "studio" : "classic";
+  const sidebarPinned = pinPreferences[layout];
   const [sidebarHovered, setSidebarHovered] = useState(false);
+  const toggleSidebarPin = () => {
+    const next = !sidebarPinned;
+    setPinPreferences({ ...pinPreferences, [layout]: next });
+    try {
+      localStorage.setItem(studio ? "atlas_studio_pinned" : "atlas_sidebar_pinned", String(next));
+    } catch { /* Session only */ }
+  };
 
-  const toggleSidebarPin = useCallback(() => {
-    setSidebarPinned((prev) => {
-      const next = !prev;
-      try { localStorage.setItem("atlas_sidebar_pinned", next ? "true" : "false"); } catch {}
-      return next;
-    });
-  }, []);
+  const jumpToTeam = useRef(false);
+  useEffect(() => {
+    if (!jumpToTeam.current || activeTab !== "settings") return;
+    focusTeamPanel();
+    jumpToTeam.current = false;
+  }, [activeTab]);
 
   const handleLogout = useCallback(() => {
     localStorage.removeItem(AUTH_TOKEN_KEY);
@@ -2664,6 +2687,15 @@ function App() {
 
   const isSidebarExpanded = sidebarPinned || sidebarHovered;
 
+  const workspaceTabs = [
+    { id: "summary", icon: "monitoring", label: "Summary" },
+    { id: "collections", icon: "layers", label: "Collections" },
+    { id: "playStore", customIcon: GooglePlayIcon, label: "Play Store" },
+    { id: "amazon", customIcon: AmazonAppstoreIcon, label: "Amazon" },
+    { id: "automated", icon: "track_changes", label: "Targets" }
+  ];
+  if (studio) workspaceTabs.unshift(...workspaceTabs.splice(2, 2));
+
   // FULL-SCREEN SECURITY GATE FOR UNAUTHENTICATED USERS
   if (!authToken || !currentUser) {
     return (
@@ -2744,14 +2776,14 @@ function App() {
     );
   }
   return (
-    <div data-layout={studio ? "studio" : "classic"} data-section={activeTab} className="bg-bg-base text-text-main min-h-screen relative overflow-x-hidden pb-24 md:pb-0">
+    <div data-layout={layout} data-motion={animateScenes} data-pinned={sidebarPinned} data-section={activeTab} className="bg-bg-base text-text-main min-h-screen relative overflow-x-hidden pb-24 md:pb-0">
       {/* TOP WORKSPACE HEADER */}
       <header className="fixed top-0 left-0 right-0 h-14 z-50 bg-surface-solid/95 backdrop-blur-md border-b border-border-subtle flex items-center px-3 sm:px-4 gap-3">
         <div className="flex items-center gap-2.5 min-w-0 sm:w-[192px]">
           <a
             href={TAB_TO_PATH[isAdmin ? "dashboard" : getFirstAllowedTab(currentUser)] || "/playstore"}
             onClick={(e) => handleTabLinkClick(e, isAdmin ? "dashboard" : getFirstAllowedTab(currentUser), { scrollTop: true })}
-            className="flex items-center gap-2.5 min-w-0 rounded-lg focus-visible:outline-none"
+            className="atlas-home flex items-center gap-2.5 min-w-0 rounded-lg focus-visible:outline-none"
             title="Return to Dashboard"
           >
             <img src="/favicon.svg" alt="Atlas Logo" className="h-7 w-7 object-contain rounded-md" />
@@ -2759,7 +2791,7 @@ function App() {
           </a>
         </div>
 
-        <div className="flex-1 flex justify-center min-w-0">
+        <div className="atlas-search flex-1 flex justify-center min-w-0">
           <div className="hidden sm:block relative w-full max-w-[540px]" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center h-9 rounded-lg bg-input-bg border border-border-subtle focus-within:border-accent focus-within:bg-surface-solid transition-colors px-3 gap-2.5">
               <AtlasIcon name="search" size={16} className="text-text-muted" />
@@ -2956,6 +2988,8 @@ function App() {
           <AppearanceMenu
             studio={studio}
             onChangeLayout={changeLayout}
+            animateScenes={animateScenes}
+            onChangeMotion={changeMotion}
             theme={theme}
             accent={accent}
             onChangeTheme={(nextTheme) => applyAppearance(nextTheme, accent)}
@@ -3088,13 +3122,7 @@ function App() {
         </div>
 
         <nav className="flex-1 overflow-y-auto custom-scrollbar p-2 flex flex-col gap-1">
-          {[
-            { id: "summary", icon: "monitoring", label: "Summary" },
-            { id: "collections", icon: "layers", label: "Collections" },
-            { id: "playStore", customIcon: GooglePlayIcon, label: "Play Store" },
-            { id: "amazon", customIcon: AmazonAppstoreIcon, label: "Amazon" },
-            { id: "automated", icon: "track_changes", label: "Targets" }
-          ].filter((tab) => isTabAllowedForUser(tab.id)).map((tab) => (
+          {workspaceTabs.filter((tab) => isTabAllowedForUser(tab.id)).map((tab) => (
             <a
               key={tab.id}
               href={TAB_TO_PATH[tab.id]}
@@ -3115,7 +3143,9 @@ function App() {
               ) : (
                 <AtlasIcon name={tab.icon} size={18} />
               )}
-              {isSidebarExpanded && <span className="truncate">{tab.label}</span>}
+              {isSidebarExpanded && <span className="truncate">{studio ? ({
+                playStore: "Play Store Intelligence", amazon: "Amazon Intelligence", summary: "Market Summary"
+              }[tab.id] || tab.label) : tab.label}</span>}
             </a>
           ))}
 
@@ -3125,7 +3155,7 @@ function App() {
               {[
                 { id: "dashboard", icon: "dashboard", label: "Dashboard" },
                 { id: "countryScans", icon: "public", label: "Country Scans" },
-                { id: "settings", icon: "settings", label: "Settings" }
+                ...(studio ? [] : [{ id: "settings", icon: "settings", label: "Settings" }])
               ].map((tab) => (
                 <a
                   key={tab.id}
@@ -3147,6 +3177,29 @@ function App() {
                 </a>
               ))}
             </>
+          )}
+          {studio && <div aria-hidden="true" className="studio-ridge" />}
+          {studio && isAdmin && (
+            <div className="studio-tools">
+              <a href={TAB_TO_PATH.settings} aria-label="Settings"
+                aria-current={activeTab === "settings" ? "page" : undefined}
+                onClick={(e) => handleTabLinkClick(e, "settings", { scrollTop: true })}>
+                <AtlasIcon name="settings" size={18} />
+                {isSidebarExpanded && "Settings"}
+              </a>
+              <button type="button" aria-label="Team & Access"
+                onClick={() => {
+                  if (activeTab === "settings") {
+                    focusTeamPanel();
+                  } else {
+                    jumpToTeam.current = true;
+                    navigateToTab("settings");
+                  }
+                }}>
+                <AtlasIcon name="group" size={18} />
+                {isSidebarExpanded && "Team & Access"}
+              </button>
+            </div>
           )}
         </nav>
 
@@ -4057,9 +4110,11 @@ function App() {
                 </div>
               </form>
 
-              <Suspense fallback={<div className="py-8 text-center text-xs text-text-muted">Loading Users...</div>}>
-                <UserManagementPanel currentUserId={currentUser?.id} />
-              </Suspense>
+              <section id="team-access" aria-label="Team & Access" tabIndex={-1} className="scroll-mt-20">
+                <Suspense fallback={<div className="py-8 text-center text-xs text-text-muted">Loading Users...</div>}>
+                  <UserManagementPanel currentUserId={currentUser?.id} />
+                </Suspense>
+              </section>
             </div>
           )}
 
@@ -4104,6 +4159,7 @@ function App() {
           {/* PLAY STORE INTELLIGENCE TAB */}
           {activeTab === "playStore" && (
             <PlayStoreIntelligenceView
+              studio={studio}
               onOpenCountryScan={(pkg) => handleViewSavedCountryScan(pkg)}
               initialSearchQuery={playStoreSearchQuery}
               onConsumeInitialSearch={() => setPlayStoreSearchQuery("")}
@@ -4132,14 +4188,8 @@ function App() {
 
       {/* MOBILE BOTTOM NAVIGATION */}
       <nav className="fixed bottom-0 left-0 right-0 z-50 md:hidden bg-surface-solid/95 backdrop-blur-md border-t border-border-subtle px-2 pb-[env(safe-area-inset-bottom)]">
-        <div className="h-16 flex items-center justify-around">
-          {[
-            { id: "summary", icon: "monitoring", label: "Summary" },
-            { id: "collections", icon: "layers", label: "Collections" },
-            { id: "playStore", customIcon: GooglePlayIcon, label: "Play Store" },
-            { id: "amazon", customIcon: AmazonAppstoreIcon, label: "Amazon" },
-            { id: "automated", icon: "track_changes", label: "Targets" }
-          ]
+        <div className="h-16 flex items-center justify-around overflow-x-auto">
+          {workspaceTabs
             .filter((tab) => isTabAllowedForUser(tab.id))
             .concat(
               isAdmin
