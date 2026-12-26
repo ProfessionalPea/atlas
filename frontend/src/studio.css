@@ -312,32 +312,70 @@ html.dark[data-accent="cobalt"] :is([data-layout="studio"], .inspection-drawer, 
 }
 [data-motion="false"] .motion-safe\:animate-pulse { animation: none; }
 
-/* Fold the banner into the fixed search bar without shifting the scroll position. */
+/* The hero slides into a clipped strip of the same cached artwork.
+   The search, logo and account controls stay stationary and above the artwork. */
 .studio-bar { display: none; }
 [data-layout="studio"] { overflow-x: clip; }
+[data-layout="studio"] > header {
+  background: rgb(var(--bg-base));
+  backdrop-filter: none;
+}
+[data-layout="studio"] > header[data-scene-folded] { box-shadow: 0 1px 0 rgb(var(--border-subtle)); }
+[data-layout="studio"] > header > :first-child { position: relative; z-index: 2; }
+[data-layout="studio"] > header .studio-header-controls { z-index: 3; flex: 0 0 auto; width: auto; }
+[data-layout="studio"] > header .studio-header-controls > button[aria-label="How Atlas works"] { background: rgb(var(--surface-solid)); }
+[data-layout="studio"] .atlas-search > div { position: relative; z-index: 2; }
+[data-layout="studio"] .atlas-search > button { position: relative; z-index: 2; }
+[data-layout="studio"] .studio-header-scene {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0;
+}
+[data-layout="studio"] .studio-header-image {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  background: var(--scene) center / cover no-repeat;
+}
+[data-layout="studio"] .studio-header-scene::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, rgb(var(--bg-base)), rgb(var(--bg-base) / 0) 18%, rgb(var(--bg-base) / 0) 76%, rgb(var(--bg-base)));
+}
+[data-layout="studio"] .studio-frame { will-change: opacity; }
 @media (min-width: 768px) {
-  [data-layout="studio"] .workspace-title > :is(div,p,.studio-frame) {
-    transform-origin: left top;
-    scale: calc(1 - .08 * var(--fold, 0));
-    opacity: calc(1 - var(--fold, 0));
-  }
-  [data-condensed] > header { box-shadow: 0 1px 0 rgb(var(--border-subtle)); }
   [data-layout="studio"] .atlas-search { align-items: center; }
+}
+@media (min-width: 1100px) {
   [data-layout="studio"] .studio-bar {
     display: block;
-    font: bold 18px Georgia, serif;
+    flex: 0 1 170px;
+    min-width: 0;
+    margin-left: 12px;
+    padding: 6px 9px;
+    font: bold 15px Georgia, serif;
     overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
-    max-width: 0;
     visibility: hidden;
     opacity: 0;
+    border-radius: 7px;
+    background: rgb(var(--bg-base) / .94);
+    text-align: left;
   }
-  [data-condensed] .studio-bar {
+  [data-layout="studio"] header[data-scene-folded] .studio-bar {
     visibility: visible;
-    max-width: 165px;
-    margin-right: 14px;
     opacity: 1;
   }
+}
+@media (max-width: 767px) {
+  [data-layout="studio"] .atlas-search > button { background: rgb(var(--surface-solid)); border-radius: 8px; }
 }
 @media (min-width: 1080px) and (min-height: 690px) {
   [data-layout="studio"] .catalog-scope {
@@ -349,7 +387,7 @@ html.dark[data-accent="cobalt"] :is([data-layout="studio"], .inspection-drawer, 
 }
 @media (prefers-reduced-motion: no-preference) {
   [data-layout="studio"][data-motion="true"] .studio-bar {
-    transition: max-width .19s ease, opacity .18s ease, margin .19s ease;
+    transition: opacity .15s ease;
   }
   [data-layout="studio"][data-motion="true"] .studio-frame { pointer-events: auto; }
   [data-layout="studio"][data-motion="true"] .studio-frame::before {
@@ -365,9 +403,10 @@ html.dark[data-accent="cobalt"] :is([data-layout="studio"], .inspection-drawer, 
     transform: translateX(-100%);
     animation: studio-reflection 14s ease-in-out 1s infinite;
   }
-  [data-condensed][data-layout="studio"][data-motion="true"] .studio-frame::before,
-  [data-condensed][data-layout="studio"][data-motion="true"] .studio-frame::after {
+  [data-layout="studio"][data-motion="true"] .studio-frame[data-scene-paused]::before,
+  [data-layout="studio"][data-motion="true"] .studio-frame[data-scene-paused]::after {
     animation-play-state: paused;
+    transition: none;
   }
 }
 @keyframes studio-reflection {
@@ -454,7 +493,7 @@ body:has(.atlas-commands[open]) { overflow: hidden; }
 .inspection-export:hover { background: rgb(var(--input-bg)); }
 .filter-chip { display: inline-flex; align-items: center; gap: 6px; border-radius: 99px; padding: 5px 9px; font-size: 12px; background: rgb(var(--input-bg)); color: rgb(var(--text-main)); }
 .filter-chip:hover { background: rgb(var(--accent) / .12); }
-.inspection-nav { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 3px; padding: 4px; border-radius: 10px; background: rgb(var(--input-bg)); }
+.inspection-nav { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 3px; padding: 4px; border-radius: 10px; background: rgb(var(--input-bg)); }
 .inspection-nav button { min-height: 36px; border-radius: 7px; padding: 4px; font-size: 12px; color: rgb(var(--text-muted)); }
 .inspection-nav button[aria-selected="true"] { background: rgb(var(--surface-solid)); color: rgb(var(--text-main)); box-shadow: 0 1px 3px #0001; font-weight: 650; }
 .inspection-overview:not([hidden]) { display: flex; flex-direction: column; gap: 16px; }
@@ -514,3 +553,23 @@ body:has(.atlas-commands[open]) { overflow: hidden; }
 [data-layout="studio"] .research-amazon[data-hidden-columns*="|Rating|"] :is(th,td):nth-child(5) { display: none; }
 [data-layout="studio"] .research-amazon[data-hidden-columns*="|Reviews|"] :is(th,td):nth-child(6) { display: none; }
 [data-layout="studio"] .research-amazon[data-hidden-columns*="|Launch date|"] :is(th,td):nth-child(7) { display: none; }
+
+/* Store navigation is the primary research action, distinct from scan/admin controls. */
+.inspection-store-link {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-height: 46px;
+  padding: 0 16px;
+  border-radius: 10px;
+  background: #08724f;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 650;
+  text-decoration: none;
+  transition: background-color .15s ease;
+}
+.inspection-store-link:hover { background: #065e42; }
+.inspection-store-link:active { background: #054b35; }
+.inspection-store-link:focus-visible { outline: 2px solid #0b966b; outline-offset: 3px; }
+.inspection-store-link .store-link-arrow { margin-left: auto; }

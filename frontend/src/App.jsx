@@ -810,8 +810,6 @@ function App() {
   const [countryPerformanceSort, setCountryPerformanceSort] = useState("atlas_desc");
   const [selectedGameCountryScan, setSelectedGameCountryScan] = useState(null);
   const [selectedGameCountryLoading, setSelectedGameCountryLoading] = useState(false);
-  const [selectedGameVideos, setSelectedGameVideos] = useState([]);
-  const [selectedGameVideosLoading, setSelectedGameVideosLoading] = useState(false);
   const [countryScanLibrary, setCountryScanLibrary] = useState(() => initialDashCache?.countryScanLibrary || []);
   const [countryLibrarySearch, setCountryLibrarySearch] = useState("");
   const deferredCountryLibrarySearch = useDeferredValue(countryLibrarySearch);
@@ -846,7 +844,6 @@ function App() {
     try { localStorage.setItem(COUNTRY_SCAN_ANNOUNCED_KEY, JSON.stringify([...set].slice(-50))); } catch {}
   }, []);
   const selectedGamePackageRef = useRef(null);
-  const selectedGameVideosCacheRef = useRef(new Map());
   const telemetryCacheRef = useRef(new Map());
   const [telemetryRefreshingPkg, setTelemetryRefreshingPkg] = useState(null);
   const lastHandledTerminalRef = useRef(null);
@@ -913,7 +910,15 @@ function App() {
     const main = document.querySelector("main");
     if (main) observer.observe(main);
     const track = e => {
-      if (!restoring && (e.target === document || e.target?.matches?.("main .catalog-scroll"))) snapshot();
+      if (restoring) return;
+      const current = positions.get(activeTab);
+      if (!current) return;
+      if (e.target === document) {
+        current.y = window.scrollY;
+      } else if (e.target instanceof Element && e.target.classList.contains("catalog-scroll")) {
+        current.x = e.target.scrollLeft;
+        current.innerY = e.target.scrollTop;
+      }
     };
     const interrupt = () => { if (restoring) finish(); };
     window.addEventListener("scroll", track, { capture: true, passive: true });
@@ -1302,7 +1307,6 @@ function App() {
         setLastScanTime(displayTime);
         localStorage.setItem("atlas_last_scan_time", displayTime);
         lastHandledTerminalRef.current = terminalKey;
-        selectedGameVideosCacheRef.current.clear();
         void loadAllData();
       }
 
@@ -1313,7 +1317,6 @@ function App() {
     if (state === "cancelled" || status.isCancelled || state === "error" || status.isError || status.fatalError) {
       if (isNewTerminalState) {
         lastHandledTerminalRef.current = terminalKey;
-        selectedGameVideosCacheRef.current.clear();
         void loadAllData();
       }
 
@@ -1536,7 +1539,6 @@ function App() {
       const resolvedPkg = deleted?.package_name || packageName;
 
       if (resolvedPkg) {
-        selectedGameVideosCacheRef.current.delete(resolvedPkg);
         setLatestScanPackages(prev => {
           const next = (prev || []).filter(pkg => pkg !== resolvedPkg);
           localStorage.setItem("atlas_latest_packages", JSON.stringify(next));
@@ -2423,47 +2425,6 @@ function App() {
     return () => { cancelled = true; };
   }, [isDrawerOpen, selectedGame?.package_name, selectedGame?.is_suspended, selectedGame?.suspension_country_scan, fetchLatestCountryScan]);
 
-  useEffect(() => {
-    if (!isDrawerOpen || !selectedGame?.package_name) {
-      setSelectedGameVideos([]);
-      setSelectedGameVideosLoading(false);
-      return undefined;
-    }
-
-    const packageName = selectedGame.package_name;
-    const cachedEntry = selectedGameVideosCacheRef.current.get(packageName);
-    if (cachedEntry && cachedEntry.expiresAt > Date.now()) {
-      setSelectedGameVideos(cachedEntry.data);
-      setSelectedGameVideosLoading(false);
-      return undefined;
-    }
-
-    let cancelled = false;
-    setSelectedGameVideos([]);
-    setSelectedGameVideosLoading(true);
-
-    fetchJson(API_BASE + "/api/video-assets?packageName=" + encodeURIComponent(packageName))
-      .then(payload => {
-        const list = Array.isArray(payload) ? payload : [];
-        selectedGameVideosCacheRef.current.set(packageName, {
-          expiresAt: Date.now() + 15000,
-          data: list
-        });
-        if (!cancelled) setSelectedGameVideos(list);
-      })
-      .catch(error => {
-        if (!cancelled) {
-          console.warn("Game video lookup failed:", error?.message || error);
-          setSelectedGameVideos([]);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setSelectedGameVideosLoading(false);
-      });
-
-    return () => { cancelled = true; };
-  }, [isDrawerOpen, selectedGame?.package_name]);
-
   const applyTelemetryToState = useCallback((updatedGame) => {
     if (!updatedGame?.package_name) return;
     const pkg = updatedGame.package_name;
@@ -2717,7 +2678,6 @@ function App() {
 
   const handleGameClick = useCallback((game) => {
     setSelectedGameCountryScan(null);
-    setSelectedGameVideos([]);
     setSelectedGame(game);
     setIsDrawerOpen(true);
   }, []);
@@ -2897,8 +2857,6 @@ function App() {
         </div>
 
         <div className="atlas-search flex-1 flex justify-center min-w-0">
-          {studio && <StudioBar motion={animateScenes} title={workspaceTabs.find(t => t.id === activeTab)?.label ||
-            ({ settings: "Settings", countryScans: "Country scans", dashboard: "Dashboard" })[activeTab]} />}
           <button type="button" aria-label="Open commands" onClick={() => setPalette(recent.current)} className="sm:hidden p-2"><AtlasIcon name="search" size={17} /></button>
           <div className="hidden sm:block relative w-full max-w-[540px]" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center h-9 rounded-lg bg-input-bg border border-border-subtle focus-within:border-accent focus-within:bg-surface-solid transition-colors px-3 gap-2.5">
@@ -3064,9 +3022,11 @@ function App() {
               )}
             </AnimatePresence>
           </div>
+          {studio && <StudioBar motion={animateScenes} section={activeTab} title={workspaceTabs.find(t => t.id === activeTab)?.label ||
+            ({ settings: "Settings", countryScans: "Country scans", dashboard: "Dashboard" })[activeTab]} />}
         </div>
 
-        <div className="relative flex items-center justify-end gap-2 sm:w-[320px]" onClick={(e) => e.stopPropagation()}>
+        <div className="studio-header-controls relative flex items-center justify-end gap-2 sm:w-[320px]" onClick={(e) => e.stopPropagation()}>
           {isAdmin && activeTab === "dashboard" && (
             <div className="hidden lg:flex items-center bg-input-bg rounded-lg p-1 border border-border-subtle">
               <button

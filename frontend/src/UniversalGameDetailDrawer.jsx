@@ -34,13 +34,7 @@ export default function UniversalGameDetailDrawer({
   const [selection, setSelection] = useState({ pkg: null, tab: "Overview" });
   const section = selection.pkg === game?.package_name ? selection.tab : "Overview";
   const selectSection = tab => setSelection({ pkg: game?.package_name, tab });
-  const [videosError, setVideosError] = useState(false);
-  const [videoPackage, setVideoPackage] = useState(null);
   const [keywordTarget, setKeywordTarget] = useState(null);
-  const [videos, setVideos] = useState([]);
-  const [videosLoading, setVideosLoading] = useState(false);
-  const isVideoPending = videosLoading || (studio && videoPackage !== game?.package_name);
-  const videoCacheRef = useRef(new Map());
   const drawerScrollRef = useRef(null);
 
   const [manualOverrideStatus, setManualOverrideStatus] = useState(game?.manual_price_status || "AUTO");
@@ -179,58 +173,6 @@ export default function UniversalGameDetailDrawer({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [keywordTarget, onClose]);
 
-  useEffect(() => {
-    if (studio && section !== "Creatives") return;
-    const pkg = game?.package_name;
-    if (!pkg) {
-      setVideos([]);
-      setVideosLoading(false);
-      return;
-    }
-
-    setVideoPackage(pkg);
-    if (videoCacheRef.current.has(pkg)) {
-      setVideosError(false);
-      setVideos(videoCacheRef.current.get(pkg));
-      setVideosLoading(false);
-      return;
-    }
-
-    let active = true;
-    const controller = new AbortController();
-    setVideos([]);
-    setVideosError(false);
-    setVideosLoading(true);
-    const token = localStorage.getItem("atlas_auth_token") || localStorage.getItem("atlas_token") || "";
-
-    fetch(`${API_BASE}/api/video-assets?packageName=${encodeURIComponent(pkg)}`, {
-      signal: controller.signal,
-      headers: {
-        Accept: "application/json",
-        ...(token ? { "x-atlas-token": token, Authorization: `Bearer ${token}` } : {})
-      }
-    })
-      .then((res) => { if (!res.ok) throw new Error("Video creatives unavailable"); return res.json(); })
-      .then((data) => {
-        if (!active) return;
-        const list = Array.isArray(data) ? data : [];
-        videoCacheRef.current.set(pkg, list);
-        setVideos(list);
-        setVideosLoading(false);
-      })
-      .catch(() => {
-        if (!active) return;
-        setVideosError(true);
-        setVideos([]);
-        setVideosLoading(false);
-      });
-
-    return () => {
-      active = false;
-      controller.abort();
-    };
-  }, [game?.package_name, studio, section]);
-
   const siblings = useMemo(() => {
     if (!game || !allGames || allGames.length === 0) return [];
     const pubName = (game.publisher_name || game.developer_name || "").trim().toLowerCase();
@@ -260,6 +202,7 @@ export default function UniversalGameDetailDrawer({
       : game.installs || (game.min_installs ? Number(game.min_installs).toLocaleString() : "0");
   const velocityVal = Number(game.installs_delta_1d || 0);
   const countryLiveCount = game.country_scan?.liveCount ?? game.country_scan?.counts?.live;
+  const playStoreUrl = game.url || `https://play.google.com/store/apps/details?id=${encodeURIComponent(game.package_name)}`;
 
   return (
     <>
@@ -383,7 +326,14 @@ export default function UniversalGameDetailDrawer({
                 </button>
               </DetailHeader>
 
-              {studio && <InspectionNav tabs={["Overview", "Performance", "Creatives", "Availability"]} active={section} select={selectSection} idPrefix={inspectionId} />}
+              {studio && <a href={playStoreUrl} target="_blank" rel="noreferrer" className="inspection-store-link">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinejoin="round" width="22" height="22" aria-hidden="true">
+                  <path d="M4.5 3.2 20 12 4.5 20.8Z" /><path d="m4.5 3.2 11.1 11.3M4.5 20.8 15.6 9.5" />
+                </svg>
+                <span>Open on Play Store</span>
+                <AtlasIcon name="open_in_new" size={17} className="store-link-arrow" />
+              </a>}
+              {studio && <InspectionNav tabs={["Overview", "Performance", "Availability"]} active={section} select={selectSection} idPrefix={inspectionId} />}
               {studio && section === "Performance" && <section role="tabpanel" id={inspectionId + "-Performance"} aria-labelledby={inspectionId + "-tab-Performance"} className="inspection-overview">
                 <HistoryPanel points={game.sparkline} />
                 <div className="inspection-metric"><div className="text-xs text-text-muted">Recorded installs</div><strong className="text-xl tabular-nums">{realInstallsVal}</strong></div>
@@ -623,98 +573,14 @@ export default function UniversalGameDetailDrawer({
                   </div>
                 )}
 
-                <a
-                  href={
-                    game.url ||
-                    `https://play.google.com/store/apps/details?id=${encodeURIComponent(
-                      game.package_name
-                    )}`
-                  }
-                  target="_blank"
-                  rel="noreferrer"
-                  className="h-9 px-3 rounded-lg bg-btn-primary hover:bg-btn-primary-hover text-btn-primary-fg text-xs font-medium text-center transition-colors flex items-center justify-center gap-1.5"
-                >
+                {!studio && <a href={playStoreUrl} target="_blank" rel="noreferrer"
+                  className="h-9 px-3 rounded-lg bg-btn-primary hover:bg-btn-primary-hover text-btn-primary-fg text-xs font-medium text-center transition-colors flex items-center justify-center gap-1.5">
                   Open on Play Store
                   <AtlasIcon name="open_in_new" size={14} />
-                </a>
+                </a>}
               </div>
 
               </div>
-              {/* Video Creatives */}
-              {(studio ? section === "Creatives" : videosLoading || videos.length > 0) && (
-                <div className="flex flex-col gap-3 border-t border-border-subtle pt-4" role={studio ? "tabpanel" : undefined} id={studio ? inspectionId + "-Creatives" : undefined} aria-labelledby={studio ? inspectionId + "-tab-Creatives" : undefined}>
-                  <div className="flex items-center justify-between gap-2">
-                    <h4 className="text-[13px] font-semibold text-text-main flex items-center gap-1.5">
-                      <AtlasIcon name="video_library" size={15} className="text-text-muted" />
-                      Video Creatives
-                    </h4>
-                    {!isVideoPending && (
-                      <span className="font-mono text-xs text-text-muted tabular-nums">
-                        {videos.length} found
-                      </span>
-                    )}
-                  </div>
-
-                  {isVideoPending ? (
-                    <div className="h-24 rounded-xl border border-border-subtle bg-input-bg/50 flex items-center justify-center gap-2 text-xs text-text-muted">
-                      <AtlasIcon name="progress_activity" size={16} className="animate-spin" />
-                      Loading video creatives...
-                    </div>
-                  ) : videos.length === 0 ? (
-                    <div className="inspection-metric text-sm text-text-muted">{videosError ? "Creatives could not be loaded. Switch tabs and try again." : "No video creatives recorded for this title."}</div>
-                  ) : (
-                    <div className="flex overflow-x-auto gap-3 pb-2 snap-x snap-mandatory custom-scrollbar">
-                      {videos.map((asset) => {
-                        const watchUrl =
-                          asset.youtubeUrl || (!asset.mediaUrlExpired ? asset.mediaUrl : null);
-                        const thumbnail = asset.thumbnailUrl || game.header_image || game.icon;
-                        return (
-                          <a
-                            key={asset.assetKey || asset.id}
-                            href={watchUrl || "#"}
-                            target={watchUrl ? "_blank" : undefined}
-                            rel={watchUrl ? "noreferrer" : undefined}
-                            onClick={(e) => {
-                              if (!watchUrl) e.preventDefault();
-                            }}
-                            className="group/video relative w-[184px] h-[112px] shrink-0 rounded-xl overflow-hidden snap-start border border-border-subtle bg-black"
-                            title={watchUrl ? "Watch video creative" : "Video link unavailable"}
-                          >
-                            {thumbnail ? (
-                              <img
-                                loading="lazy"
-                                decoding="async"
-                                src={thumbnail}
-                                alt="Video creative"
-                                className="absolute inset-0 w-full h-full object-cover opacity-90 group-hover/video:opacity-100 transition-opacity"
-                              />
-                            ) : (
-                              <div className="absolute inset-0 flex items-center justify-center text-white/60">
-                                <AtlasIcon name="movie" size={24} />
-                              </div>
-                            )}
-                            <div className="absolute inset-0 bg-black/35" />
-                            <div className="absolute inset-0 flex items-center justify-center">
-                              <span className="w-9 h-9 rounded-full bg-black/70 border border-white/25 text-white flex items-center justify-center">
-                                <AtlasIcon name="play_arrow" size={16} className="ml-0.5" />
-                              </span>
-                            </div>
-                            <div className="absolute left-2.5 right-2.5 bottom-2 flex items-center justify-between gap-2 text-white">
-                              <span className="text-xs font-medium truncate">
-                                {asset.source === "youtube" ? "YouTube" : "Direct"}
-                              </span>
-                              <span className="text-xs bg-black/65 rounded-md px-1.5 py-0.5 shrink-0 tabular-nums">
-                                {Number(asset.adCount) || 0} ads
-                              </span>
-                            </div>
-                          </a>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              )}
-
               {/* Sibling Games */}
               {(!studio || section === "Overview") && siblings.length > 0 && (
                 <div className="flex flex-col gap-2.5 border-t border-border-subtle pt-4">
