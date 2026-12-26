@@ -113,3 +113,34 @@ test('matchesCollectionRules evaluates multi-group and multi-list membership arr
   assert.equal(matchesCollectionRules(multiItem, { competitorId: '200' }), true);
   assert.equal(matchesCollectionRules(multiItem, { competitorId: 'group_3' }), false);
 });
+
+test('collections starts both optional reads together and tolerates a missing Amazon source', async () => {
+  const { registerCollectionsRoutes, invalidateCollectionsCache } = require('./Collections');
+  let list;
+  const app = {
+    get(path, handler) { if (path === '/api/collections') list = handler; },
+    post() {}, patch() {}, delete() {}
+  };
+  let releaseAmazon;
+  let countryStarted = false;
+  const pool = {
+    async query(sql) {
+      if (sql.includes('WITH amz_memberships')) {
+        await new Promise(resolve => { releaseAmazon = resolve; });
+        throw new Error('Amazon unavailable');
+      }
+      if (sql.includes('WITH latest_cs')) countryStarted = true;
+      return { rows: [] };
+    }
+  };
+  registerCollectionsRoutes({ app, pool });
+  const response = list({ query: { fresh: '1' }, user: { role: 'admin' } },
+    { set() {}, json: payload => payload });
+  await new Promise(resolve => setImmediate(resolve));
+  const concurrent = countryStarted;
+  releaseAmazon();
+  const payload = await response;
+  invalidateCollectionsCache();
+  assert.equal(concurrent, true);
+  assert.ok(Array.isArray(payload.collections));
+});

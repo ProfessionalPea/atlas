@@ -72,14 +72,22 @@ html.dark[data-accent="cobalt"] [data-layout="studio"] {
   padding: 16px 50% 16px 0;
   background: rgb(var(--bg-base));
 }
-[data-layout="studio"] .workspace-title::before {
-  content: "";
+[data-layout="studio"] .studio-frame {
+  overflow: hidden;
   position: absolute;
   inset: 0 0 0 48%;
   border-radius: 0 16px 16px 0;
-  background: var(--scene) center / cover no-repeat;
   clip-path: polygon(16% 0,100% 0,100% 100%,0 100%);
   pointer-events: none;
+}
+[data-layout="studio"] .studio-frame::before {
+  content: "";
+  position: absolute;
+  inset: -7px;
+  background: var(--scene) center / cover no-repeat;
+}
+@media (min-width: 1024px), (min-width: 600px) and (min-resolution: 1.5dppx) {
+  [data-section="playStore"] { --scene: url('/studio/controller.webp'); }
 }
 [data-layout="studio"] .workspace-title h1 {
   font: bold clamp(32px, 3.5vw, 54px)/.99 Georgia, "Times New Roman", serif;
@@ -92,18 +100,18 @@ html.dark[data-accent="cobalt"] [data-layout="studio"] {
     min-height: 92px;
     padding: 10px 43% 10px 0;
   }
-  [data-layout="studio"] .workspace-title::before { left: 56%; }
+  [data-layout="studio"] .studio-frame { left: 56%; }
   [data-layout="studio"] .workspace-title h1 { font-size: clamp(23px, 5vw, 32px); }
   [data-layout="studio"] .workspace-title p { font-size: 12px; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  [data-layout="studio"][data-motion="true"] .workspace-title::before {
+  [data-layout="studio"][data-motion="true"] .studio-frame::before {
     animation: studio-arrive 1.2s ease-out both, studio-float 9s ease-in-out infinite;
   }
 }
 @keyframes studio-arrive {
-  from { opacity: 0; background-position: 25% 32%; clip-path: polygon(38% 0,100% 0,100% 100%,22% 100%); }
-  to { opacity: 1; background-position: 50% 50%; }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 /* Leave the longer admin toolbar free to wrap below the artwork. */
@@ -136,11 +144,11 @@ html.dark[data-accent="cobalt"] [data-layout="studio"] {
 }
 
 @keyframes studio-float {
-  0%, 100% { transform: translateY(2px) scale(1); }
-  50% { transform: translateY(-3px) scale(1.012); }
+  0%, 100% { transform: translate(-3px, 3px); }
+  50% { transform: translate(4px, -4px) scale(1.018); }
 }
-[data-layout="studio"] .workspace-heading:hover .workspace-title::before {
-  animation-play-state: running, paused;
+@media (prefers-reduced-motion: no-preference) {
+  [data-layout="studio"] > aside nav a:active { transform: scale(.98); }
 }
 [data-layout="studio"] > aside nav > a { flex-shrink: 0; }
 .studio-ridge {
@@ -168,7 +176,7 @@ html.dark[data-accent="cobalt"] [data-layout="studio"] {
   white-space: nowrap;
 }
 .studio-tools > :hover { background: #303349; }
-.publisher-jump { display: none; }
+
 
 @media (min-width: 768px) {
   [data-layout="studio"] { --rail: 64px; }
@@ -196,33 +204,9 @@ html.dark[data-accent="cobalt"] [data-layout="studio"] {
   [data-layout="studio"] .workspace-heading { order: -1; }
   [data-layout="studio"][data-section="playStore"] .workspace-title h1 { max-width: 10ch; }
   [data-layout="studio"][data-section="playStore"] .workspace-title p { max-width: 36ch; }
-  [data-layout="studio"][data-section="playStore"] .workspace-title::before { left: 40%; }
+  [data-layout="studio"][data-section="playStore"] .studio-frame { left: 40%; }
   [data-layout="studio"][data-section="playStore"] .workspace-title { padding-right: 57%; }
   [data-layout="studio"] .play-reader-heading { min-height: 190px; }
-}
-@media (min-width: 1180px) {
-  [data-layout="studio"][data-section="playStore"] .workspace-title::before {
-    background: linear-gradient(112deg, transparent 58%, #101329 86%), var(--scene) center / cover no-repeat;
-  }
-  .publisher-jump {
-    display: grid;
-    position: absolute;
-    right: 16px;
-    top: 50%;
-    transform: translateY(-50%);
-    text-align: left;
-    padding: 16px;
-    gap: 7px;
-    border: 1px solid #ffffff30;
-    border-radius: 12px;
-    color: white;
-    background: #171927f5;
-    box-shadow: 0 8px 20px #10132935;
-    font-size: 13px;
-    font-weight: 600;
-  }
-  .publisher-jump small { color: #ffb3a8; font-size: 12px; font-weight: 500; }
-  .publisher-jump:hover { background: #292c44; }
 }
 @media (max-width: 767px) {
   [data-layout="studio"][data-section="playStore"] .workspace-title p { display: none; }

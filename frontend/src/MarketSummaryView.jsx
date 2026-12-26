@@ -454,8 +454,8 @@ export default function MarketSummaryView({
         const payload = await res.json();
         if (controller.signal.aborted) return;
 
-        await setCachedCatalogue(cacheKey, payload, res.headers.get("etag"));
-        if (controller.signal.aborted) return;
+        // Publish to memory immediately without waiting for IndexedDB.
+        void setCachedCatalogue(cacheKey, payload, res.headers.get("etag"));
 
         setData(payload);
         setLastUpdatedAt(Date.now());
@@ -790,6 +790,7 @@ export default function MarketSummaryView({
       {/* CALM HEADER & PROGRESSIVE FILTERS */}
       <header className="workspace-heading flex flex-col lg:flex-row lg:items-end justify-between gap-3">
         <div className="workspace-title min-w-0">
+          <span className="studio-frame" aria-hidden="true" />
           <div className="flex items-center gap-2.5 flex-wrap">
             <h1 className="text-[20px] sm:text-[22px] font-semibold tracking-[-0.02em] text-text-main">
               Summary

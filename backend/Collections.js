@@ -472,9 +472,9 @@ async function fetchCollectionsDataset(pool) {
     pool.query(`SELECT * FROM atlas_collection_items ORDER BY id ASC`)
   ]);
 
-  let amazonRows = [];
-  try {
-    const amzRes = await pool.query(`
+  // Independent optional sources. Keep the existing empty fallback for each.
+  const [amazonRows, countryRows] = await Promise.all([
+    pool.query(`
       WITH amz_memberships AS (
         SELECT
           alp.publisher_id,
@@ -510,16 +510,8 @@ async function fetchCollectionsDataset(pool) {
       LEFT JOIN amazon_publishers ap ON ap.id = ag.publisher_id
       LEFT JOIN amz_memberships am ON am.publisher_id = ag.publisher_id
       ORDER BY ag.asin, ag.last_seen_at DESC NULLS LAST
-    `);
-    amazonRows = amzRes.rows;
-  } catch (_) {
-    amazonRows = [];
-  }
-
-  const unavailableByPkg = new Map();
-  const liveByPkg = new Map();
-  try {
-    const csRes = await pool.query(`
+    `).then(result => result.rows).catch(() => []),
+    pool.query(`
       WITH latest_cs AS (
         SELECT DISTINCT ON (package_name) id, package_name
         FROM package_country_scans
@@ -530,20 +522,23 @@ async function fetchCollectionsDataset(pool) {
       FROM latest_cs l
       JOIN package_country_scan_results r ON r.scan_id = l.id
       WHERE r.release_state IN ('unavailable', 'live')
-    `);
-    for (const row of csRes.rows) {
-      const pkg = String(row.package_name || '').trim().toLowerCase();
-      const code = String(row.country_code || '').trim().toUpperCase();
-      if (!pkg || !code) continue;
-      if (row.release_state === 'unavailable') {
-        if (!unavailableByPkg.has(pkg)) unavailableByPkg.set(pkg, new Set());
-        unavailableByPkg.get(pkg).add(code);
-      } else if (row.release_state === 'live') {
-        if (!liveByPkg.has(pkg)) liveByPkg.set(pkg, new Set());
-        liveByPkg.get(pkg).add(code);
-      }
+    `).then(result => result.rows).catch(() => [])
+  ]);
+
+  const unavailableByPkg = new Map();
+  const liveByPkg = new Map();
+  for (const row of countryRows) {
+    const pkg = String(row.package_name || '').trim().toLowerCase();
+    const code = String(row.country_code || '').trim().toUpperCase();
+    if (!pkg || !code) continue;
+    if (row.release_state === 'unavailable') {
+      if (!unavailableByPkg.has(pkg)) unavailableByPkg.set(pkg, new Set());
+      unavailableByPkg.get(pkg).add(code);
+    } else if (row.release_state === 'live') {
+      if (!liveByPkg.has(pkg)) liveByPkg.set(pkg, new Set());
+      liveByPkg.get(pkg).add(code);
     }
-  } catch (_) {}
+  }
 
   const playItems = playRes.rows.map((row) => {
     const key = String(row.package_name || '').trim().toLowerCase();

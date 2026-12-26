@@ -18,34 +18,40 @@ import {
 import { AtlasFeedback } from "./AtlasFeedback.jsx";
 
 const AmazonIntelligenceView = lazy(() => import("./AmazonIntelligenceView.jsx"));
-const MarketSummaryView = lazy(() => import("./MarketSummaryView.jsx"));
-const CollectionsView = lazy(() => import("./CollectionsView.jsx"));
+const loadSummary = () => import("./MarketSummaryView.jsx");
+const loadCollections = () => import("./CollectionsView.jsx");
+const MarketSummaryView = lazy(loadSummary);
+const CollectionsView = lazy(loadCollections);
+
+// Warm only the requested code chunk. Data fetching stays with the mounted view.
+function warmTab(id) {
+  if (navigator.connection?.saveData) return;
+  const load = id === "summary" ? loadSummary : id === "collections" ? loadCollections : null;
+  if (load) void load().catch(() => {}); // Navigation will retry through React.lazy.
+}
+
 const UserManagementPanel = lazy(() => import("./UserManagementPanel.jsx"));
 const ChangePasswordModal = lazy(() => import("./ChangePasswordModal.jsx"));
 
 // Atlas Build Marker: forces new content hash for cache busting
 export const ATLAS_BUILD_REV = "2026.11.26-summary-cache";
 
-// Authentic platform brand marks
 function GooglePlayIcon({ className = "w-5 h-5" }) {
   return (
-    <img
-      src="/assets/playstore.png"
-      alt="Google Play"
-      className={cn("object-contain select-none", className)}
-      loading="eager"
-    />
+    <svg aria-hidden="true" viewBox="0 0 24 24" className={className} fill="none"
+      stroke="currentColor" strokeWidth="1.65" strokeLinejoin="round">
+      <path d="M4 3.5Q4 1.7 5.7 2.6L21 11.1Q22.5 12 21 12.9L5.7 21.4Q4 22.3 4 20.5Z" />
+      <path d="m4.6 2.8 12.3 12.4M4.6 21.2 16.9 8.8" />
+    </svg>
   );
 }
 
 function AmazonAppstoreIcon({ className = "w-5 h-5" }) {
   return (
-    <img
-      src="/assets/amazon.png"
-      alt="Amazon Appstore"
-      className={cn("object-contain select-none", className)}
-      loading="eager"
-    />
+    <svg aria-hidden="true" viewBox="0 0 24 24" className={className} fill="currentColor">
+      <path fillRule="evenodd" d="M7 6C7.5.5 17 0 17 6v6q0 1 1.2 2.2l-2.4 1.7-1.5-1.8C11 17.5 6 16 6 12c0-3.8 3.7-4.8 8-5V6c0-2-3.6-2.2-4 .5Zm7 3.1c-2.7 0-4.6.7-4.6 2.6 0 3.1 4.6 2.2 4.6-1.3Z" />
+      <path d="M2 17q8 7 18 1m-3-1.6 4.8-.3-1.2 4.4" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
   );
 }
 
@@ -3126,6 +3132,8 @@ function App() {
             <a
               key={tab.id}
               href={TAB_TO_PATH[tab.id]}
+              onPointerEnter={() => warmTab(tab.id)}
+              onFocus={() => warmTab(tab.id)}
               aria-label={tab.label}
               aria-current={activeTab === tab.id ? "page" : undefined}
               title={!isSidebarExpanded ? tab.label : undefined}
@@ -4201,7 +4209,7 @@ function App() {
                 : []
             )
             .map((tab) => (
-            <a key={`mobile-${tab.id}`} href={TAB_TO_PATH[tab.id]} onClick={(e) => handleTabLinkClick(e, tab.id)} className="flex flex-col items-center gap-1 min-w-[56px]">
+            <a key={`mobile-${tab.id}`} onPointerDown={() => warmTab(tab.id)} href={TAB_TO_PATH[tab.id]} onClick={(e) => handleTabLinkClick(e, tab.id)} className="flex flex-col items-center gap-1 min-w-[56px]">
               <span className={cn(
                 "w-11 h-7 rounded-lg flex items-center justify-center transition-colors",
                 activeTab === tab.id ? "bg-primary-container text-on-primary-container" : "text-text-muted"
