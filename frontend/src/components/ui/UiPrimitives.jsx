@@ -216,7 +216,7 @@ export function TableSkeleton({ rows = 6, cols = 6 }) {
     <div className="bg-surface-solid border border-border-subtle rounded-xl overflow-hidden">
       <div className="divide-y divide-border-subtle">
         {Array.from({ length: rows }).map((_, rIdx) => (
-          <div key={rIdx} className="px-4 py-3.5 flex items-center gap-4 animate-pulse">
+          <div key={rIdx} className="px-4 py-3.5 flex items-center gap-4 motion-safe:animate-pulse">
             <div className="w-9 h-9 rounded-lg bg-input-bg shrink-0" />
             <div className="flex-1 grid gap-3" style={{ gridTemplateColumns: `repeat(${Math.max(2, cols - 1)}, minmax(0, 1fr))` }}>
               {Array.from({ length: Math.max(2, cols - 1) }).map((__, cIdx) => (
@@ -245,6 +245,40 @@ export function EmptyState({ icon = "search_off", title, description, actions = 
         <p className="text-[13px] text-text-muted mt-1 max-w-md">{description}</p>
       )}
       {actions && <div className="mt-4 flex items-center gap-2">{actions}</div>}
+    </div>
+  );
+}
+
+export function SummarySkeleton() {
+  return (
+    <div className="space-y-4" role="status" aria-label="Loading market summary">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        {Array.from({ length: 4 }, (_, index) => (
+          <div key={index} className="rounded-xl border border-border-subtle bg-surface-solid p-4 motion-safe:animate-pulse">
+            <div className="h-3 w-2/3 rounded bg-input-bg" />
+            <div className="h-7 w-1/2 rounded bg-input-bg my-3" />
+            <div className="h-3 w-4/5 rounded bg-input-bg" />
+          </div>
+        ))}
+      </div>
+      <TableSkeleton rows={5} cols={4} />
+    </div>
+  );
+}
+
+export function WorkspaceSkeleton({ title }) {
+  return (
+    <div className="space-y-5">
+      <PageHeader title={title} />
+      <div className="flex gap-3 motion-safe:animate-pulse" aria-hidden="true">
+        <div className="bg-input-bg rounded-lg h-9 w-2/5" />
+        <div className="bg-input-bg rounded-lg h-9 w-32" />
+      </div>
+      {title === "Summary" ? <SummarySkeleton /> : (
+        <div role="status" aria-label={`Loading ${title}`}>
+          <TableSkeleton rows={8} cols={title === "Collections" ? 8 : 7} />
+        </div>
+      )}
     </div>
   );
 }

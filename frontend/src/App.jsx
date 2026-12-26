@@ -1,12 +1,13 @@
 import { lazy, memo, startTransition, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
-import { motion, AnimatePresence } from "framer-motion";
+import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
 import { cn } from "./lib/utils";
 import PlayStoreIntelligenceView from "./PlayStoreIntelligenceView.jsx";
 import UniversalGameDetailDrawer from "./UniversalGameDetailDrawer.jsx";
 import AtlasIcon from "./components/ui/AtlasIcon.jsx";
 import "./studio.css";
 import AppearanceMenu from "./components/ui/AppearanceMenu.jsx";
-import { Badge, KpiStrip, PageHeader } from "./components/ui/UiPrimitives.jsx";
+import { StudioContext } from "./components/ui/StudioContext";
+import { Badge, KpiStrip, PageHeader, WorkspaceSkeleton } from "./components/ui/UiPrimitives.jsx";
 import { getCachedCatalogue, getMemoryCatalogue, setCachedCatalogue } from "./lib/atlasCache.js";
 import {
   TAB_TO_PATH,
@@ -867,6 +868,7 @@ function App() {
     try { return localStorage.getItem("atlas_layout") !== "classic"; }
     catch { return true; }
   });
+  const reduceMotion = useReducedMotion();
   const [animateScenes, setAnimateScenes] = useState(() => localStorage.getItem("atlas_motion") !== "off");
   const changeMotion = (enabled) => {
     setAnimateScenes(enabled);
@@ -2702,6 +2704,11 @@ function App() {
   ];
   if (studio) workspaceTabs.unshift(...workspaceTabs.splice(2, 2));
 
+  const selection = studio && animateScenes && !reduceMotion ? (
+    <motion.span aria-hidden="true" layoutId="studio-nav-selection" className="studio-selection"
+      transition={{ type: "tween", duration: 0.19, ease: [0.22, 1, 0.36, 1] }} />
+  ) : null;
+
   // FULL-SCREEN SECURITY GATE FOR UNAUTHENTICATED USERS
   if (!authToken || !currentUser) {
     return (
@@ -2782,6 +2789,7 @@ function App() {
     );
   }
   return (
+    <StudioContext.Provider value={studio}>
     <div data-layout={layout} data-motion={animateScenes} data-pinned={sidebarPinned} data-section={activeTab} className="bg-bg-base text-text-main min-h-screen relative overflow-x-hidden pb-24 md:pb-0">
       {/* TOP WORKSPACE HEADER */}
       <header className="fixed top-0 left-0 right-0 h-14 z-50 bg-surface-solid/95 backdrop-blur-md border-b border-border-subtle flex items-center px-3 sm:px-4 gap-3">
@@ -3146,6 +3154,7 @@ function App() {
                   : "text-text-muted hover:bg-input-bg hover:text-text-main"
               )}
             >
+              {activeTab === tab.id && selection}
               {tab.customIcon ? (
                 <tab.customIcon className="w-[18px] h-[18px] flex-shrink-0" />
               ) : (
@@ -3180,6 +3189,7 @@ function App() {
                       : "text-text-muted hover:bg-input-bg hover:text-text-main"
                   )}
                 >
+                  {activeTab === tab.id && selection}
                   <AtlasIcon name={tab.icon} size={18} />
                   {isSidebarExpanded && <span className="truncate">{tab.label}</span>}
                 </a>
@@ -3192,6 +3202,7 @@ function App() {
               <a href={TAB_TO_PATH.settings} aria-label="Settings"
                 aria-current={activeTab === "settings" ? "page" : undefined}
                 onClick={(e) => handleTabLinkClick(e, "settings", { scrollTop: true })}>
+                {activeTab === "settings" && selection}
                 <AtlasIcon name="settings" size={18} />
                 {isSidebarExpanded && "Settings"}
               </a>
@@ -4128,14 +4139,7 @@ function App() {
 
           {/* SUMMARY MARKET PULSE TAB */}
           {activeTab === "summary" && (
-            <Suspense
-              fallback={
-                <div className="py-16 text-center text-xs text-text-muted flex items-center justify-center gap-2">
-                  <AtlasIcon name="progress_activity" size={16} className="animate-spin" />
-                  <span>Loading Summary...</span>
-                </div>
-              }
-            >
+            <Suspense fallback={<WorkspaceSkeleton title="Summary" />}>
               <MarketSummaryView
                 onOpenCountryScan={(pkg) => handleViewSavedCountryScan(pkg)}
                 onSearchInPlayStore={(query) => {
@@ -4149,14 +4153,7 @@ function App() {
 
           {/* COLLECTIONS TAB */}
           {activeTab === "collections" && (
-            <Suspense
-              fallback={
-                <div className="py-16 text-center text-xs text-text-muted flex items-center justify-center gap-2">
-                  <AtlasIcon name="progress_activity" size={16} className="animate-spin" />
-                  <span>Loading Collections...</span>
-                </div>
-              }
-            >
+            <Suspense fallback={<WorkspaceSkeleton title="Collections" />}>
               <CollectionsView
                 isAdmin={isAdmin}
                 onOpenCountryScan={(pkg) => handleViewSavedCountryScan(pkg)}
@@ -4177,14 +4174,7 @@ function App() {
 
           {/* AMAZON APPSTORE INTELLIGENCE TAB */}
           {activeTab === "amazon" && (
-            <Suspense
-              fallback={
-                <div className="py-16 text-center text-xs text-text-muted flex items-center justify-center gap-2">
-                  <AtlasIcon name="progress_activity" size={16} className="animate-spin" />
-                  <span>Loading Amazon Appstore...</span>
-                </div>
-              }
-            >
+            <Suspense fallback={<WorkspaceSkeleton title="Amazon Appstore" />}>
               <AmazonIntelligenceView
                 isAdmin={isAdmin}
               />
@@ -5006,6 +4996,7 @@ function App() {
         </Suspense>
       )}
     </div>
+    </StudioContext.Provider>
   );
 }
 
