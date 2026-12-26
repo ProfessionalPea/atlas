@@ -2,6 +2,8 @@ import { useColumnPreferences, AMAZON_COLUMNS } from "./components/ui/useColumnP
 import { SyncLine } from "./components/ui/InspectionTools.jsx";
 import { SecondaryFilters, ExportAction, FilterChips, ColumnMenu } from "./components/ui/InspectionTools.jsx";
 import { CatalogRow } from "./components/ui/StudioFlow.jsx";
+import { StudioContext } from "./components/ui/StudioContext";
+import { DossierStat, DossierFact, DossierIdentifier, DossierPortfolio } from "./components/ui/GameDossier";
 import { GameIcon, DetailHeader } from "./components/ui/GameArtwork.jsx";
 import React, { useState, useEffect, useMemo, useCallback, useRef, memo } from "react";
 import { createPortal } from "react-dom";
@@ -143,6 +145,8 @@ function getPublisherSyncState(pub) {
 }
 
 function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump }) {
+  const studio = React.useContext(StudioContext);
+  const dossierScrollRef = useRef(null);
   const columns = useColumnPreferences("amazon");
   const fetcher = useCallback((url, options = {}) => {
     const token = localStorage.getItem("atlas_auth_token");
@@ -228,6 +232,9 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump }) {
 
   // Drawers & Modals (Layered z-index: Drawer z-[90], Modals z-[100], Confirmations z-[110])
   const [activeGameDrawer, setActiveGameDrawer] = useState(null);
+  useEffect(() => {
+    if (studio) dossierScrollRef.current?.scrollTo({ top: 0, behavior: "instant" });
+  }, [studio, activeGameDrawer?.asin]);
   useEffect(() => {
     if (!jump) return;
     setActiveGameDrawer(jump);
@@ -3590,7 +3597,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump }) {
               exit={{ opacity: 0 }}
               transition={{ duration: 0.16, ease: "easeOut" }}
               onClick={() => setActiveGameDrawer(null)}
-              className="fixed inset-0 z-[90] bg-black/60 backdrop-blur-sm flex justify-end"
+              className={`fixed inset-0 z-[90] bg-black/60 flex justify-end ${studio ? "" : "backdrop-blur-sm"}`}
             >
               <motion.aside
                 initial={{ x: "100%" }}
@@ -3598,26 +3605,27 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump }) {
                 exit={{ x: "100%" }}
                 transition={{ type: "tween", duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
                 onClick={(e) => e.stopPropagation()}
-                className="amazon-inspection w-full max-w-lg bg-surface-solid border-l border-border-subtle h-full overflow-y-auto p-6 shadow-2xl"
+                ref={dossierScrollRef}
+                className={`amazon-inspection w-full bg-surface-solid border-l border-border-subtle h-full overflow-y-auto shadow-2xl ${studio ? "dossier-drawer max-w-[600px]" : "max-w-lg p-6"}`}
               >
-                <div key={activeGameDrawer.asin} className="atlas-tab-swap flex flex-col gap-5">
+                <div key={activeGameDrawer.asin} className={studio ? "dossier-shell" : "atlas-tab-swap flex flex-col gap-5"}>
                   <DetailHeader game={activeGameDrawer} className="flex items-start justify-between gap-3">
-                    <div className="flex items-center gap-3.5">
-                      {activeGameDrawer.icon && (
+                    <div className="dossier-identity flex items-center gap-3.5">
+                      {activeGameDrawer.icon ? (
                         <img
                           src={activeGameDrawer.icon}
                           alt=""
                           className="w-16 h-16 rounded-xl object-cover border border-border-subtle shrink-0"
                         />
-                      )}
-                      <div>
-                        <Badge tone={activeGameDrawer.pricing === "free" ? "success" : "warning"} className="uppercase">
+                      ) : studio ? <div className="dossier-no-icon"><AtlasIcon name="sports_esports" size={26} /></div> : null}
+                      <div className="dossier-identity-copy">
+                        <div className="dossier-badges"><Badge tone={activeGameDrawer.pricing === "free" ? "success" : "warning"} className="uppercase">
                           {activeGameDrawer.pricing === "free"
                             ? "Free User-Acquisition Title"
                             : `Paid Title · $${Number(activeGameDrawer.price || 0).toFixed(2)}`}
-                        </Badge>
+                        </Badge></div>
                         <h3 className="text-[15px] font-semibold text-text-main mt-1.5">{activeGameDrawer.title}</h3>
-                        <div className="text-xs text-text-muted">{getDisplayName(activeGameDrawer.publisher_name)}</div>
+                        <div className="dossier-publisher text-xs text-text-muted">{getDisplayName(activeGameDrawer.publisher_name)}</div>
                       </div>
                     </div>
                     <button
@@ -3630,6 +3638,22 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump }) {
                     </button>
                   </DetailHeader>
 
+                  {studio && <div className="dossier-toolbar amazon-dossier-toolbar">
+                    <a href={activeGameDrawer.url || `https://www.amazon.com/dp/${encodeURIComponent(activeGameDrawer.asin)}`} target="_blank" rel="noreferrer" className="inspection-store-link amazon-store-link">
+                      <AtlasIcon name="storefront" size={20} />
+                      <span>Open Listing on Amazon Appstore</span>
+                      <AtlasIcon name="open_in_new" size={17} className="store-link-arrow" />
+                    </a>
+                  </div>}
+                  <div className={studio ? "dossier-content" : "contents"}>
+                  {studio ? <section className="dossier-metrics" aria-label="Game intelligence">
+                    <DossierStat label="Store rating" value={activeGameDrawer.rating ?? "—"} detail={`${Number(activeGameDrawer.review_count || 0).toLocaleString()} reviews`} />
+                    <dl className="dossier-facts dossier-performance-facts">
+                      <DossierFact label="Pricing">{activeGameDrawer.pricing === "free" ? "Free" : `$${Number(activeGameDrawer.price || 0).toFixed(2)}`}</DossierFact>
+                      <DossierFact label="Launch date">{activeGameDrawer.release_date ? String(activeGameDrawer.release_date).slice(0, 10) : "Unknown"}</DossierFact>
+                    </dl>
+                    <DossierIdentifier label="ASIN" value={activeGameDrawer.asin} onCopy={e => handleCopyAsin(activeGameDrawer.asin, e)} copied={copiedAsin === activeGameDrawer.asin} />
+                  </section> : <>
                   <div className="grid grid-cols-3 gap-2.5">
                     <div className="bg-input-bg border border-border-subtle rounded-lg p-3">
                       <div className="text-[11px] text-text-muted">ASIN</div>
@@ -3678,12 +3702,17 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump }) {
                     Open Listing on Amazon Appstore
                     <AtlasIcon name="open_in_new" size={15} />
                   </a>
+                  </>}
 
                   {(() => {
                     const siblings = gamesByPublisher.get(activeGameDrawer.publisher_name) || [];
                     const paidSiblings = siblings.filter((g) => g.pricing === "paid" && g.asin !== activeGameDrawer.asin);
                     const freeSiblings = siblings.filter((g) => g.pricing === "free" && g.asin !== activeGameDrawer.asin);
                     const dispPub = getDisplayName(activeGameDrawer.publisher_name);
+                    if (studio) return <>
+                      <DossierPortfolio title={`${dispPub}’s paid titles`} entries={paidSiblings} onSelect={setActiveGameDrawer} store="amazon" limit={15} description="Candidate paid games potentially promoted by this publisher’s free catalogue." />
+                      <DossierPortfolio title={`${dispPub}’s top free titles`} entries={freeSiblings} onSelect={setActiveGameDrawer} store="amazon" limit={15} />
+                    </>;
                     return (
                       <div className="flex flex-col gap-4 border-t border-border-subtle pt-4">
                         <div>
@@ -3733,6 +3762,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump }) {
                       </div>
                     );
                   })()}
+                  </div>
                 </div>
               </motion.aside>
             </motion.div>

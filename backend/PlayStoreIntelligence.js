@@ -5205,6 +5205,27 @@ function registerPlayStoreRoutes({ app, pool }) {
     return rows.length > 0;
   }
 
+  // Keep potentially large artwork URLs out of the overview payload. Only a
+  // single opened game requests its stored store banner; never scrape here.
+  app.get('/api/play/games/:packageName/artwork', async (req, res) => {
+    try {
+      let pkg;
+      try { pkg = normalizePackageName(req.params.packageName); }
+      catch { return res.status(400).json({ error: 'Invalid package name.' }); }
+      if (!(await isPackageAllowedForUser(req, pkg))) {
+        return res.status(403).json({ error: 'Forbidden: Game is outside your permitted competitors.' });
+      }
+      const { rows } = await pool.query(
+        'SELECT header_image FROM games WHERE package_name = $1 LIMIT 1', [pkg]
+      );
+      const url = rows[0]?.header_image;
+      res.set('Cache-Control', 'private, no-store');
+      return res.json({ header_image: typeof url === 'string' && /^https?:\/\//i.test(url) ? url : null });
+    } catch {
+      return res.status(500).json({ error: 'Failed to load game artwork.' });
+    }
+  });
+
   // 9. Play Store Cards Open / Closed History & Manual / Live Verification Routes
   app.get('/api/play/games/:packageName/changes', async (req, res) => {
     try {

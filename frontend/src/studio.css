@@ -573,3 +573,133 @@ body:has(.atlas-commands[open]) { overflow: hidden; }
 .inspection-store-link:active { background: #054b35; }
 .inspection-store-link:focus-visible { outline: 2px solid #0b966b; outline-offset: 3px; }
 .inspection-store-link .store-link-arrow { margin-left: auto; }
+
+/* The Studio game dossier. Keep the catalog still while the drawer is open. */
+.dossier-drawer {
+  --dossier-gutter: 24px;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+}
+.dossier-shell { min-width: 0; }
+.dossier-drawer .game-dossier-hero {
+  min-height: 218px;
+  border-radius: 0;
+  padding: 54px var(--dossier-gutter) 24px;
+  background: #171927;
+  border-bottom: 3px solid #f27668;
+}
+.dossier-drawer .game-dossier-hero > .dossier-icon-art {
+  inset: auto -6% -17% auto;
+  width: 66%;
+  height: auto;
+  aspect-ratio: 1;
+  object-fit: cover;
+  transform: rotate(-8deg);
+  filter: saturate(.78) brightness(.76) blur(2px);
+  animation: none !important;
+}
+.dossier-drawer .game-dossier-hero::before {
+  background: linear-gradient(90deg, #171927 0%, #171927df 29%, #17192787 70%, #17192729),
+    linear-gradient(0deg, #171927fa, #17192700 82%);
+}
+.dossier-drawer .game-dossier-hero > .inspection-feature { filter: brightness(.8); }
+.dossier-drawer .dossier-identity { align-items: center; gap: 16px; width: 100%; }
+.dossier-drawer .dossier-identity > img, .dossier-drawer .dossier-identity > .dossier-no-icon {
+  width: 84px; height: 84px; border-radius: 18px; flex-shrink: 0;
+  border: 1px solid #ffffff30; box-shadow: 0 8px 24px #0005;
+}
+.dossier-drawer .dossier-no-icon { display: grid; place-items: center; background: #ffffff12; }
+.dossier-drawer .dossier-identity-copy { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; }
+.dossier-drawer .dossier-identity-copy h3 { order: -2; margin: 0; font-size: clamp(24px, 3vw, 31px); font-weight: 600; white-space: normal; line-height: 1.12; letter-spacing: -.025em; }
+.dossier-drawer .dossier-publisher { order: -1; white-space: normal; color: #d8dbe6; font-size: 13px; }
+.dossier-drawer .dossier-badges { gap: 6px; margin-top: 3px; }
+.dossier-drawer .game-dossier-hero [class*="atlas-badge-"] { background: #171927b5; border-color: #ffffff36; color: #f4f4f8; font-size: 11px; }
+.dossier-drawer .game-dossier-hero .atlas-badge-success { color: #a2ebcc; }
+.dossier-drawer .game-dossier-hero .atlas-badge-warning { color: #ffd6a2; }
+.dossier-drawer .game-dossier-hero > button { right: var(--dossier-gutter); top: 16px; background: #11131cbb; border: 1px solid #ffffff24; }
+.dossier-drawer .game-dossier-hero > .inspection-art-toggle { left: var(--dossier-gutter); right: auto; }
+.dossier-toolbar { position: sticky; top: 0; z-index: 4; background: rgb(var(--surface-solid)); padding: 14px var(--dossier-gutter) 0; border-bottom: 1px solid rgb(var(--border-subtle)); }
+.dossier-toolbar.amazon-dossier-toolbar { padding-bottom: 14px; }
+.dossier-toolbar .inspection-store-link { min-height: 46px; border-radius: 8px; }
+.dossier-toolbar .inspection-nav { background: transparent; gap: 16px; border-radius: 0; padding: 0; margin-top: 7px; }
+.dossier-toolbar .inspection-nav button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; min-height: 42px; font-size: 13px; font-weight: 500; }
+.dossier-toolbar .inspection-nav button[aria-selected="true"] { border-color: rgb(var(--accent)); background: transparent; box-shadow: none; }
+.dossier-toolbar .inspection-nav button:hover { color: rgb(var(--text-main)); }
+.dossier-content { padding: 20px var(--dossier-gutter) 28px; display: flex; flex-direction: column; gap: 22px; }
+.dossier-overview:not([hidden]), .dossier-metrics { display: flex; flex-direction: column; gap: 17px; }
+.dossier-overview[hidden] { display: none; }
+.dossier-stat { background: #1b1e2e; color: #fff; border: 1px solid #ffffff10; border-radius: 13px; padding: 16px 20px 18px; }
+.dossier-stat-label { font-size: 12px; color: #c4c6d3; font-weight: 550; }
+.dossier-stat-main { display: flex; align-items: center; gap: 16px; justify-content: space-between; margin-top: 5px; min-width: 0; }
+.dossier-stat-main > strong { font-size: clamp(27px, 3vw, 38px); letter-spacing: -.045em; font-variant-numeric: tabular-nums; line-height: 1.1; overflow-wrap: anywhere; }
+.dossier-trend { flex: 0 1 126px; min-width: 56px; width: 126px; height: 44px; color: #7cd6ae; }
+.dossier-stat-note { color: #c4c6d3; font-size: 12px; margin-top: 8px; }
+.dossier-positive { color: #86e7bf; display: inline-flex; align-items: center; gap: 4px; }
+.dossier-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0; }
+.dossier-fact { padding: 2px 12px; border-left: 1px solid rgb(var(--border-subtle)); min-width: 0; }
+.dossier-fact:first-child { border: 0; padding-left: 0; }
+.dossier-fact:last-child { padding-right: 0; }
+.dossier-fact dt, .dossier-label { color: rgb(var(--text-muted)); font-size: 11px; font-weight: 500; }
+.dossier-fact dd { margin: 6px 0 0; display: flex; flex-direction: column; color: rgb(var(--text-main)); font-size: 14px; line-height: 1.25; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.dossier-rating { display: flex; align-items: center; gap: 4px; }
+.dossier-fact-note { margin-top: 3px; font-size: 11px; font-weight: 400; color: rgb(var(--text-muted)); }
+.dossier-identifier { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-block: 1px solid rgb(var(--border-subtle)); }
+.dossier-id-text { font-family: ui-monospace, monospace; font-size: 12px; margin-top: 4px; overflow-wrap: anywhere; }
+.dossier-copy { display: grid; place-items: center; width: 38px; height: 38px; flex: 0 0 auto; border: 1px solid rgb(var(--border-subtle)); border-radius: 8px; color: rgb(var(--text-muted)); }
+.dossier-copy:hover { color: rgb(var(--text-main)); background: rgb(var(--input-bg)); }
+.dossier-actions, .dossier-admin-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.dossier-actions > button, .dossier-admin-actions button { min-height: 42px; height: auto; padding: 7px 8px; }
+.dossier-unscanned { display: flex; align-items: center; justify-content: center; gap: 7px; min-height: 42px; color: rgb(var(--text-muted)); font-size: 12px; }
+.dossier-management { border-block: 1px solid rgb(var(--border-subtle)); }
+.dossier-management summary { display: flex; align-items: center; gap: 8px; list-style: none; padding-block: 12px; cursor: pointer; font-size: 13px; font-weight: 600; color: rgb(var(--text-muted)); }
+.dossier-management summary::-webkit-details-marker { display: none; }
+.dossier-management-chevron { margin-left: auto; }
+.dossier-management[open] .dossier-management-chevron { transform: rotate(180deg); }
+.dossier-management-body { padding: 0 0 14px; display: flex; flex-direction: column; gap: 12px; }
+.dossier-admin-actions > div:has(.dossier-collections-menu) { grid-column: 1 / -1; }
+.dossier-collections-menu { margin-top: 8px; }
+.dossier-portfolio { min-width: 0; }
+.dossier-portfolio h4 { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; font-size: 16px; font-weight: 650; margin-bottom: 10px; letter-spacing: -.015em; }
+.dossier-portfolio h4 > span { font-size: 12px; color: rgb(var(--text-muted)); font-weight: 500; }
+.dossier-portfolio-description { color: rgb(var(--text-muted)); font-size: 12px; margin-bottom: 8px; }
+.dossier-portfolio-list { border: 1px solid rgb(var(--border-subtle)); border-radius: 11px; overflow: hidden; }
+.dossier-portfolio-row { width: 100%; display: grid; grid-template-columns: 42px minmax(0,1fr) auto 15px; gap: 10px; align-items: center; text-align: left; padding: 9px 12px; min-height: 62px; }
+.dossier-portfolio-row + .dossier-portfolio-row { border-top: 1px solid rgb(var(--border-subtle)); }
+.dossier-portfolio-row:hover { background: rgb(var(--input-bg)); }
+.dossier-portfolio-row:focus-visible { outline-offset: -3px; }
+.dossier-portfolio-row img, .dossier-portfolio-placeholder { width: 42px; height: 42px; border-radius: 10px; object-fit: cover; background: rgb(var(--input-bg)); }
+.dossier-portfolio-placeholder { display: grid; place-items: center; color: rgb(var(--text-muted)); }
+.dossier-portfolio-identity, .dossier-portfolio-metric { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.dossier-portfolio-identity strong { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.dossier-portfolio-identity span, .dossier-portfolio-metric span { font-size: 11px; color: rgb(var(--text-muted)); }
+.dossier-portfolio-metric { text-align: right; font-variant-numeric: tabular-nums; }
+.dossier-portfolio-metric strong { font-size: 14px; font-weight: 650; }
+.dossier-portfolio-arrow { color: rgb(var(--text-muted)); }
+.dossier-portfolio-more { width: 100%; display: flex; justify-content: center; align-items: center; gap: 6px; min-height: 40px; color: rgb(var(--text-muted)); font-size: 12px; font-weight: 600; }
+.dossier-portfolio-more:hover { color: rgb(var(--text-main)); }
+.dossier-performance-facts { grid-template-columns: repeat(2,minmax(0,1fr)); }
+.dossier-availability { display: flex; flex-direction: column; gap: 12px; }
+.dossier-country-value { font-size: 30px; font-weight: 650; }
+.dossier-country-value span { font-size: 13px; color: rgb(var(--text-muted)); font-weight: 400; }
+.dossier-toolbar .amazon-store-link { background: #a45315; }
+.dossier-toolbar .amazon-store-link:hover { background: #87400f; }
+@media (max-width: 480px) {
+  .dossier-drawer { --dossier-gutter: 16px; scrollbar-gutter: auto; }
+  .dossier-drawer .game-dossier-hero { min-height: 192px; padding-block: 50px 20px; }
+  .dossier-drawer .dossier-identity { gap: 12px; }
+  .dossier-drawer .dossier-identity > img, .dossier-drawer .dossier-identity > .dossier-no-icon { width: 64px; height: 64px; border-radius: 14px; }
+  .dossier-drawer .dossier-identity-copy h3 { font-size: 25px; }
+  .dossier-stat { padding: 15px 16px; }
+  .dossier-fact { padding-inline: 8px; }
+  .dossier-fact dd { font-size: 13px; }
+  .dossier-portfolio-row { gap: 8px; padding-inline: 9px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  body:has([data-layout="studio"][data-motion="true"]) .dossier-drawer .inspection-feature {
+    animation: dossier-art-reveal .22s ease-out both;
+  }
+  body:has([data-layout="studio"][data-motion="true"]) .dossier-portfolio-row {
+    transition: background-color .12s ease;
+  }
+}
+@keyframes dossier-art-reveal { from { opacity: 0; } to { opacity: 1; } }
