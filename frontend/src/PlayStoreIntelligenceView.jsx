@@ -141,6 +141,7 @@ function getPublisherSyncState(pub) {
 }
 
 function PlayStoreIntelligenceView({
+  studio,
   onOpenCountryScan,
   initialSearchQuery = "",
   onConsumeInitialSearch,
@@ -2686,6 +2687,18 @@ function PlayStoreIntelligenceView({
       )}
       <PageHeader
         title="Play Store Intelligence"
+        subtitle={studio ? "Explore Google Play titles and compare publishers." : null}
+        aside={studio && (
+          <button className="publisher-jump" type="button" onClick={() => {
+            if (!publisherComparisonOpen) togglePublisherComparison();
+            const comparison = document.getElementById("publisher-comparison");
+            comparison?.focus({ preventScroll: true });
+            comparison?.scrollIntoView({ block: "start" });
+          }}>
+            <span>Compare publishers <span aria-hidden="true">↗</span></span>
+            <small>{comparisonPublishers.length.toLocaleString()} {comparisonPublishers.length === 1 ? "account" : "accounts"}</small>
+          </button>
+        )}
         className={isAdmin ? "" : "play-reader-heading"}
         badge={
           isRefreshingOverview && !loading ? (
@@ -3515,6 +3528,8 @@ function PlayStoreIntelligenceView({
         >
           <button
             type="button"
+            id="publisher-comparison"
+            style={{ scrollMarginTop: 88 }}
             aria-expanded={publisherComparisonOpen}
             onClick={togglePublisherComparison}
             className="flex items-center gap-2.5 text-left min-w-0 flex-1 group cursor-pointer"

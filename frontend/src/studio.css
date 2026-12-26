@@ -97,8 +97,8 @@ html.dark[data-accent="cobalt"] [data-layout="studio"] {
   [data-layout="studio"] .workspace-title p { font-size: 12px; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  [data-layout="studio"] .workspace-title::before {
-    animation: studio-arrive 1.6s cubic-bezier(.2,.75,.25,1) both;
+  [data-layout="studio"][data-motion="true"] .workspace-title::before {
+    animation: studio-arrive 1.2s ease-out both, studio-float 9s ease-in-out infinite;
   }
 }
 @keyframes studio-arrive {
@@ -133,4 +133,104 @@ html.dark[data-accent="cobalt"] [data-layout="studio"] {
     overflow-wrap: anywhere;
   }
   [data-layout="studio"] .workspace-title { padding-right: 46%; }
+}
+
+@keyframes studio-float {
+  0%, 100% { transform: translateY(2px) scale(1); }
+  50% { transform: translateY(-3px) scale(1.012); }
+}
+[data-layout="studio"] .workspace-heading:hover .workspace-title::before {
+  animation-play-state: running, paused;
+}
+[data-layout="studio"] > aside nav > a { flex-shrink: 0; }
+.studio-ridge {
+  flex: 1 0 0;
+  margin: 0 -8px;
+  background: url('/studio/summary.webp') 65% bottom / auto 100% no-repeat;
+  background-color: #ff6555;
+  background-blend-mode: luminosity;
+  mask-image: linear-gradient(155deg, transparent 42%, black 57%, transparent 96%);
+}
+.studio-tools {
+  border-top: 1px solid #353748;
+  padding-block: 6px;
+}
+.studio-tools > * {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 12px;
+  width: 100%;
+  height: 42px;
+  font-size: 13px;
+  color: #eeeef6;
+  border-radius: 10px;
+  white-space: nowrap;
+}
+.studio-tools > :hover { background: #303349; }
+.publisher-jump { display: none; }
+
+@media (min-width: 768px) {
+  [data-layout="studio"] { --rail: 64px; }
+  [data-layout="studio"][data-pinned="true"] { --rail: 224px; }
+  [data-layout="studio"] > header {
+    padding-left: 0;
+    background: rgb(var(--bg-base));
+    border: none;
+    gap: 24px;
+  }
+  [data-layout="studio"] > header > :first-child {
+    flex: 0 0 var(--rail);
+    height: 100%;
+    background: var(--ink);
+    padding-left: 16px;
+  }
+  [data-layout="studio"] > header .atlas-home span {
+    color: white;
+    font-size: 19px;
+  }
+  [data-layout="studio"][data-pinned="false"] > header .atlas-home span { display: none; }
+  [data-layout="studio"] > header > .atlas-search { justify-content: flex-start; margin-left: max(0px, (100vw - var(--rail) - 1520px) / 2); }
+  [data-layout="studio"] > header > .atlas-search > div { max-width: 520px; }
+  [data-layout="studio"] main { padding-top: 68px; }
+  [data-layout="studio"] .workspace-heading { order: -1; }
+  [data-layout="studio"][data-section="playStore"] .workspace-title h1 { max-width: 10ch; }
+  [data-layout="studio"][data-section="playStore"] .workspace-title p { max-width: 36ch; }
+  [data-layout="studio"][data-section="playStore"] .workspace-title::before { left: 40%; }
+  [data-layout="studio"][data-section="playStore"] .workspace-title { padding-right: 57%; }
+  [data-layout="studio"] .play-reader-heading { min-height: 190px; }
+}
+@media (min-width: 1180px) {
+  [data-layout="studio"][data-section="playStore"] .workspace-title::before {
+    background: linear-gradient(112deg, transparent 58%, #101329 86%), var(--scene) center / cover no-repeat;
+  }
+  .publisher-jump {
+    display: grid;
+    position: absolute;
+    right: 16px;
+    top: 50%;
+    transform: translateY(-50%);
+    text-align: left;
+    padding: 16px;
+    gap: 7px;
+    border: 1px solid #ffffff30;
+    border-radius: 12px;
+    color: white;
+    background: #171927f5;
+    box-shadow: 0 8px 20px #10132935;
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .publisher-jump small { color: #ffb3a8; font-size: 12px; font-weight: 500; }
+  .publisher-jump:hover { background: #292c44; }
+}
+@media (max-width: 767px) {
+  [data-layout="studio"][data-section="playStore"] .workspace-title p { display: none; }
+}
+
+@media (min-width: 1024px) {
+  [data-layout="studio"] > header { gap: 32px; }
+}
+@media (min-width: 768px) and (max-width: 1023px) {
+  [data-layout="studio"] > header > :last-child { width: auto; }
 }
