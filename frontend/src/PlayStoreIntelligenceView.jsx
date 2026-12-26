@@ -1,3 +1,6 @@
+import { useColumnPreferences, PLAY_COLUMNS } from "./components/ui/useColumnPreferences.js";
+import { SyncLine } from "./components/ui/InspectionTools.jsx";
+import { SecondaryFilters, ExportAction, FilterChips, ColumnMenu, CompactNumber } from "./components/ui/InspectionTools.jsx";
 import { CatalogRow } from "./components/ui/StudioFlow.jsx";
 import { GameIcon } from "./components/ui/GameArtwork.jsx";
 import React, { useState, useEffect, useMemo, useCallback, useRef, memo } from "react";
@@ -149,6 +152,7 @@ function PlayStoreIntelligenceView({
   onConsumeInitialSearch,
   isAdmin = false
 }) {
+  const columns = useColumnPreferences("play");
   const fetcher = useCallback((url, options = {}) => {
     const token = localStorage.getItem("atlas_auth_token");
     return fetch(url, {
@@ -2572,6 +2576,7 @@ function PlayStoreIntelligenceView({
 
   return (
     <div className="flex flex-col w-full gap-5 atlas-page-enter">
+      <SyncLine active={isRefreshingOverview && !loading} />
       {/* ALL / GAMES / APPS SEGMENT SWITCHER */}
       <div className="flex items-center gap-1 overflow-x-auto overflow-y-hidden whitespace-nowrap custom-scrollbar border-b border-border-subtle -mt-1">
         <a
@@ -2983,6 +2988,7 @@ function PlayStoreIntelligenceView({
               </span>
             </button>
 
+            <ExportAction run={exportCsv} isAdmin={isAdmin}>
             <button
               type="button"
               onClick={exportCsv}
@@ -2991,6 +2997,7 @@ function PlayStoreIntelligenceView({
               <AtlasIcon name="download" size={15} className="text-text-muted" />
               Export CSV
             </button>
+            </ExportAction>
           </>
         }
       />
@@ -4281,6 +4288,11 @@ function PlayStoreIntelligenceView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <FilterChips filters={[
+              selectedPricing !== "all" && { label: pricingSelectOptions.find(o => o.value === selectedPricing)?.label || selectedPricing, clear: () => setSelectedPricing("all") },
+              selectedStatus !== "all" && { label: statusSelectOptions.find(o => o.value === selectedStatus)?.label || selectedStatus, clear: () => setSelectedStatus("all") },
+            ]} />
+            <SecondaryFilters>
             <AtlasSelect
               value={selectedPricing}
               onChange={(val) => setSelectedPricing(val)}
@@ -4299,6 +4311,8 @@ function PlayStoreIntelligenceView({
               searchable={false}
             />
 
+            </SecondaryFilters>
+            <ColumnMenu columns={PLAY_COLUMNS} {...columns} />
             <AtlasSelect
               value={sortBy}
               onChange={(val) => setSortBy(val)}
@@ -4341,7 +4355,7 @@ function PlayStoreIntelligenceView({
         ) : (
           <>
             <div className="catalog-scroll overflow-x-auto border border-border-subtle rounded-xl max-h-[540px] overflow-y-auto">
-              <table className="w-full text-left text-xs">
+              <table className="research-table research-play w-full text-left text-xs" data-hidden-columns={columns.attribute}>
                 <thead className="bg-input-bg text-text-muted uppercase tracking-wider text-[11px] sticky top-0 z-10 border-b border-border-subtle">
                   <tr>
                     <th className="py-3 pl-3 pr-1 w-8">
@@ -4526,7 +4540,7 @@ function PlayStoreIntelligenceView({
                                 )}
                               </div>
                               <div className="flex items-center gap-1 text-[11px] font-mono text-text-muted mt-0.5">
-                                <span className="truncate max-w-[200px]">{g.package_name}</span>
+                                <span className="truncate max-w-[200px]" title={g.package_name}>{g.package_name}</span>
                                 <button
                                   type="button"
                                   onClick={(e) => handleCopyPackageId(g.package_name, e)}
@@ -4608,7 +4622,7 @@ function PlayStoreIntelligenceView({
                               {releaseStatus === "PRE_REGISTERED" && !g.real_installs ? (
                                 <span className="text-text-muted text-xs font-sans font-normal">Pre-Reg</span>
                               ) : g.real_installs != null
-                                ? Number(g.real_installs).toLocaleString()
+                                ? <CompactNumber value={g.real_installs} />
                                 : g.installs || Number(g.min_installs || 0).toLocaleString()}
                             </span>
                           </div>

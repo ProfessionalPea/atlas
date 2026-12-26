@@ -1,4 +1,4 @@
-import { lazy, memo, startTransition, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, startTransition, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
 import { cn } from "./lib/utils";
 import PlayStoreIntelligenceView from "./PlayStoreIntelligenceView.jsx";
@@ -677,6 +677,7 @@ function App() {
     }
   }, [currentUser, activeTab, isTabAllowedForUser, getFirstAllowedTab]);
 
+  const workspaceScroll = useRef(new Map());
   const navigateToTab = useCallback((tabId, { scrollTop = false } = {}) => {
     const targetPath = TAB_TO_PATH[tabId] || "/summary";
     if (typeof window !== "undefined") {
@@ -688,6 +689,7 @@ function App() {
         }
       }
     }
+    if (scrollTop) workspaceScroll.current.delete(tabId);
     setActiveTab(tabId);
     if (scrollTop) window.scrollTo({ top: 0, behavior: "smooth" });
   }, [activeTab]);
@@ -877,6 +879,59 @@ function App() {
     try { return localStorage.getItem("atlas_layout") !== "classic"; }
     catch { return true; }
   });
+  const userScope = currentUser?.id || currentUser?.username;
+  useLayoutEffect(() => {
+    workspaceScroll.current.clear();
+  }, [userScope]);
+  useLayoutEffect(() => {
+    if (!studio || !userScope) return;
+    const positions = workspaceScroll.current;
+    const target = positions.get(activeTab) || { y: 0, x: 0, innerY: 0 };
+    let restoring = true;
+    let timer;
+    let raf;
+    const snapshot = () => {
+      const table = document.querySelector("main .catalog-scroll");
+      positions.set(activeTab, { y: window.scrollY, x: table?.scrollLeft || 0, innerY: table?.scrollTop || 0 });
+    };
+    const finish = () => {
+      restoring = false;
+      observer.disconnect();
+      clearTimeout(timer);
+      snapshot();
+    };
+    const restore = () => {
+      if (!restoring) return;
+      window.scrollTo({ top: target.y, behavior: "instant" });
+      const table = document.querySelector("main .catalog-scroll");
+      if (table) { table.scrollLeft = target.x; table.scrollTop = target.innerY; }
+      const ready = Math.abs(window.scrollY - target.y) < 2 &&
+        (!(target.x || target.innerY) || (table && Math.abs(table.scrollLeft - target.x) < 2 && Math.abs(table.scrollTop - target.innerY) < 2));
+      if (ready) finish();
+    };
+    const observer = new ResizeObserver(restore);
+    const main = document.querySelector("main");
+    if (main) observer.observe(main);
+    const track = e => {
+      if (!restoring && (e.target === document || e.target?.matches?.("main .catalog-scroll"))) snapshot();
+    };
+    const interrupt = () => { if (restoring) finish(); };
+    window.addEventListener("scroll", track, { capture: true, passive: true });
+    window.addEventListener("wheel", interrupt, { passive: true });
+    window.addEventListener("pointerdown", interrupt, { passive: true });
+    window.addEventListener("keydown", interrupt);
+    raf = requestAnimationFrame(restore);
+    timer = setTimeout(finish, 1000);
+    return () => {
+      observer.disconnect();
+      clearTimeout(timer);
+      cancelAnimationFrame(raf);
+      window.removeEventListener("scroll", track, true);
+      window.removeEventListener("wheel", interrupt);
+      window.removeEventListener("pointerdown", interrupt);
+      window.removeEventListener("keydown", interrupt);
+    };
+  }, [studio, userScope, activeTab]);
   const reduceMotion = useReducedMotion();
   const [animateScenes, setAnimateScenes] = useState(() => localStorage.getItem("atlas_motion") !== "off");
   const changeMotion = (enabled) => {
@@ -3143,7 +3198,7 @@ function App() {
           {isSidebarExpanded ? (
             <>
               <span className="text-[11px] font-medium uppercase tracking-wider text-text-muted truncate">
-                Workspace
+                {studio && !isAdmin ? "Research" : "Workspace"}
               </span>
               <button
                 type="button"

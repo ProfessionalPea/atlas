@@ -22,6 +22,9 @@ export function DetailHeader({ children, game, className }) {
   }, [recentRef, game]);
   const tint = useRef(null);
   const studio = useContext(StudioContext);
+  const [artworkFor, setArtworkFor] = useState(null);
+  const artworkKey = game.header_image ? `${game.package_name || game.asin}:${game.header_image}` : null;
+  const artworkVisible = !!artworkKey && artworkFor === artworkKey;
   const header = useRef(null);
   const canvas = useRef(null);
   useLayoutEffect(() => {
@@ -41,6 +44,8 @@ export function DetailHeader({ children, game, className }) {
       {studio && <canvas key={icon} ref={canvas} width="96" height="96" aria-hidden="true" />}
       {studio && icon && <canvas className="game-tint" ref={tint} key={"accent-"+icon} width="6" height="1" aria-hidden="true" />}
       {children}
+      {studio && artworkVisible && <img src={game.header_image} alt="" className="inspection-feature" decoding="async" onError={() => setArtworkFor(null)} />}
+      {studio && artworkKey && <button type="button" className="inspection-art-toggle" aria-pressed={artworkVisible} onClick={() => setArtworkFor(artworkVisible ? null : artworkKey)}>{artworkVisible ? "Use icon artwork" : "Show store artwork"}</button>}
     </div>
   );
 }
