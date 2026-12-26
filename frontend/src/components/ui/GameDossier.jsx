@@ -1,11 +1,8 @@
-import { useState } from "react";
 import AtlasIcon from "./AtlasIcon";
 
 const numberFormat = new Intl.NumberFormat();
-const compactFormat = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
 const numeric = value => value != null && value !== "" && Number.isFinite(Number(value));
 const format = value => numeric(value) ? numberFormat.format(Number(value)) : "—";
-const compact = value => numeric(value) ? compactFormat.format(Number(value)) : "—";
 
 function InstallTrend({ points }) {
   const values = Array.isArray(points) ? points.filter(numeric).map(Number) : [];
@@ -42,7 +39,7 @@ export function DossierIdentifier({ label, value, onCopy, copied }) {
       <div className="dossier-id-text" title={value}>{value || "—"}</div>
     </div>
     {value && <button type="button" title={`Copy ${label}`} aria-label={`Copy ${value}`} onClick={onCopy} className="dossier-copy">
-      <AtlasIcon name={copied ? "check" : "content_copy"} size={17} />
+      <AtlasIcon name={copied ? "check" : "content_copy"} size={15} /><span>{copied ? "Copied" : "Copy"}</span>
     </button>}
   </div>;
 }
@@ -70,38 +67,5 @@ export function PlayDossierMetrics({ game, release, firstSeen, onCopy }) {
       <DossierFact label="First seen">{firstSeen}</DossierFact>
     </dl>
     <DossierIdentifier label="Package ID" value={game.package_name} onCopy={onCopy} />
-  </section>;
-}
-
-export function DossierPortfolio({ title, entries, onSelect, store = "play", description, limit = 25 }) {
-  const [expanded, setExpanded] = useState(false);
-  const max = Math.min(limit, entries.length);
-  const shown = expanded ? max : Math.min(4, max);
-  if (!entries.length) return null;
-  return <section className="dossier-portfolio">
-    <h4>{title} <span>{format(entries.length)}</span></h4>
-    {description && <p className="dossier-portfolio-description">{description}</p>}
-    <div className="dossier-portfolio-list">
-      {entries.slice(0, shown).map(item => {
-        const installs = item.real_installs ?? item.min_installs;
-        const metric = store === "play" ? compact(installs) : item.pricing === "paid" ? `$${Number(item.price || 0).toFixed(2)}` : "Free";
-        return <button className="dossier-portfolio-row" key={store === "play" ? item.package_name : item.asin} type="button" onClick={() => onSelect?.(item)}>
-          {item.icon ? <img loading="lazy" decoding="async" src={item.icon} alt="" /> : <span className="dossier-portfolio-placeholder"><AtlasIcon name="sports_esports" size={20} /></span>}
-          <div className="dossier-portfolio-identity">
-            <strong title={item.title}>{item.title || item.package_name || item.asin}</strong>
-            <span>{store === "play" ? (item.release_date ? String(item.release_date).slice(0, 10) : "Release date unknown") : `${format(item.review_count || 0)} reviews`}</span>
-          </div>
-          <div className="dossier-portfolio-metric" title={store === "play" && numeric(installs) ? `${format(installs)} installs` : undefined}>
-            <strong>{metric}</strong>{store === "play" && numeric(installs) && <span>installs</span>}
-          </div>
-          <AtlasIcon name="chevron_right" size={15} className="dossier-portfolio-arrow" />
-        </button>;
-      })}
-    </div>
-    {max > 4 && <button type="button" className="dossier-portfolio-more" onClick={() => setExpanded(v => !v)} aria-expanded={expanded}>
-      {expanded ? "Show fewer titles" : `Show ${max - shown} more titles`}
-      <AtlasIcon name={expanded ? "expand_less" : "expand_more"} size={16} />
-    </button>}
-    {expanded && entries.length > max && <p className="dossier-portfolio-description">Showing {max} of {format(entries.length)} titles.</p>}
   </section>;
 }

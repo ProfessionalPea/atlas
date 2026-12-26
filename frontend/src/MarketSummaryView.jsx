@@ -1,7 +1,8 @@
+import { StudioContext } from "./components/ui/StudioContext";
 import { SyncLine } from "./components/ui/InspectionTools.jsx";
 import { Scene } from "./components/ui/StudioFlow.jsx";
 import { GameIcon } from "./components/ui/GameArtwork.jsx";
-import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef, useContext } from "react";
 import { API_BASE } from "./apiConfig";
 import AtlasSelect from "./AtlasSelect";
 import UniversalGameDetailDrawer from "./UniversalGameDetailDrawer.jsx";
@@ -265,6 +266,7 @@ export default function MarketSummaryView({
   onSearchInPlayStore,
   isAdmin = false
 }) {
+  const studio = useContext(StudioContext);
   const [initialSnap] = useState(() => {
     const ui = getViewUiState(SUMMARY_UI_STATE_KEY, {
       windowRange: "30d",
@@ -672,29 +674,6 @@ export default function MarketSummaryView({
 
   const excludedSet = useMemo(() => new Set(excludedPhrases), [excludedPhrases]);
 
-  const drawerPool = useMemo(() => {
-    if (!data) return [];
-    const byPkg = new Map();
-    const pushList = (list) => {
-      if (!Array.isArray(list)) return;
-      for (const g of list) {
-        if (g?.package_name && !byPkg.has(g.package_name)) {
-          byPkg.set(g.package_name, g);
-        }
-      }
-    };
-    pushList(data.recentTitles);
-    pushList(data.newcomers);
-    for (const obs of data.observations || []) pushList(obs.evidenceGames);
-    for (const t of data.titleTrends?.emerging || []) pushList(t.matchingGames);
-    for (const g of data.genreGrowth?.primary || []) {
-      pushList(g.topGrowingGames);
-      pushList(g.newestReleases);
-    }
-    for (const c of data.competitorActivity?.activeCompetitors || []) pushList(c.recentReleases);
-    return [...byPkg.values()];
-  }, [data]);
-
   const filteredTrends = useMemo(() => {
     const rawList =
       trendMode === "repeated"
@@ -788,16 +767,199 @@ export default function MarketSummaryView({
 
   const updatedLabel = formatUpdatedLabel(lastUpdatedAt);
 
+  const overviewMetrics = activeSubTab === "overview" && k && (
+    <div className={studio ? "summary-metrics" : "bg-surface-solid border border-border-subtle rounded-xl overflow-hidden"}>
+      {studio && <h2 className="summary-panel-title">In numbers</h2>}
+      <div className={studio ? "summary-metric-grid" : "grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 sm:divide-x divide-border-subtle"}>
+        <div className="px-4 py-3 flex flex-col justify-between min-w-0">
+          <span className="text-xs text-text-muted">
+            {dateBasis === "release_date"
+              ? "New launches"
+              : dateBasis === "first_seen_at"
+                ? "Discovered titles"
+                : "Updated titles"}
+          </span>
+          <div className="mt-1 flex items-baseline gap-2 min-w-0">
+            <span className="text-lg sm:text-[20px] font-semibold tracking-[-0.02em] text-text-main tabular-nums">
+              {Number(k.newReleasesCount || 0).toLocaleString()}
+            </span>
+            <span className="text-xs text-text-muted tabular-nums truncate">
+              {k.releaseDeltaPct != null
+                ? `${k.releaseDeltaPct > 0 ? `+${k.releaseDeltaPct}%` : `${k.releaseDeltaPct}%`} vs prior`
+                : `${Number(k.prevReleasesCount || 0).toLocaleString()} prior`}
+            </span>
+          </div>
+        </div>
+
+        <div className="px-4 py-3 flex flex-col justify-between min-w-0">
+          <span className="text-xs text-text-muted">Tracked install growth</span>
+          <div className="mt-1 flex items-baseline gap-2 min-w-0">
+            <span className="text-lg sm:text-[20px] font-semibold tracking-[-0.02em] text-text-main tabular-nums">
+              {formatSignedCompact(k.trackedInstallGrowth || 0)}
+            </span>
+            <span className="text-xs text-text-muted tabular-nums truncate">
+              {k.installVelocityDeltaPct != null
+                ? `${k.installVelocityDeltaPct > 0 ? `+${k.installVelocityDeltaPct}%` : `${k.installVelocityDeltaPct}%`} pace`
+                : `${Number(meta?.activeSnapshotBackedGames || 0).toLocaleString()} tracked`}
+            </span>
+          </div>
+        </div>
+
+        <a
+          href={SUMMARY_SUBTAB_TO_PATH.trends}
+          onClick={(e) => {
+            if (!isPlainLeftClick(e)) return;
+            e.preventDefault();
+            setActiveSubTab("trends");
+          }}
+          className="px-4 py-3 text-left flex flex-col justify-between min-w-0 hover:bg-input-bg/45 transition-colors cursor-pointer"
+        >
+          <span className="text-xs text-text-muted">Title trends {studio && <AtlasIcon name="arrow_forward" size={14} className="summary-metric-arrow" />}</span>
+          <div className="mt-1 flex items-baseline gap-2 min-w-0">
+            <span className="text-lg sm:text-[20px] font-semibold tracking-[-0.02em] text-text-main tabular-nums">
+              {Number(k.emergingPhrasesCount || 0).toLocaleString()}
+            </span>
+            <span className="text-xs text-text-muted tabular-nums truncate">
+              Up to {Number(k.emergingCompetitorsSpread || 0)} comps
+            </span>
+          </div>
+        </a>
+
+        <a
+          href={SUMMARY_SUBTAB_TO_PATH.newcomers}
+          onClick={(e) => {
+            if (!isPlainLeftClick(e)) return;
+            e.preventDefault();
+            setActiveSubTab("newcomers");
+          }}
+          className="px-4 py-3 text-left flex flex-col justify-between min-w-0 hover:bg-input-bg/45 transition-colors cursor-pointer"
+        >
+          <span className="text-xs text-text-muted">Breakout newcomers {studio && <AtlasIcon name="arrow_forward" size={14} className="summary-metric-arrow" />}</span>
+          <div className="mt-1 flex items-baseline gap-2 min-w-0">
+            <span className="text-lg sm:text-[20px] font-semibold tracking-[-0.02em] text-text-main tabular-nums">
+              {Number(k.breakoutNewcomersCount || 0).toLocaleString()}
+            </span>
+            <span className="text-xs text-text-muted tabular-nums truncate">
+              Of {Number(k.totalNewcomersEvaluated || 0).toLocaleString()} launches
+            </span>
+          </div>
+        </a>
+      </div>
+    </div>
+  );
+  const overviewSignals = activeSubTab === "overview" && (<section className={studio ? "summary-signals" : "bg-surface-solid border border-border-subtle rounded-xl overflow-hidden"}>
+    <div className={studio ? "summary-signals-heading" : "px-4 py-3 border-b border-border-subtle flex items-center justify-between gap-2"}>
+      <div className="flex items-baseline gap-2 min-w-0">
+        <h2 className={studio ? "summary-panel-title" : "text-sm font-semibold text-text-main"}>{studio ? "Key market signals" : "Key signals"}</h2>
+        <span className="text-xs text-text-muted tabular-nums">
+          {showAllSignals || observations.length <= 3
+            ? `${observations.length} detected`
+            : "3 highlighted"}
+        </span>
+      </div>
+
+      {observations.length > 3 && (
+        <button
+          type="button"
+          onClick={() => setShowAllSignals((v) => !v)}
+          className="text-xs font-medium text-link hover:underline cursor-pointer shrink-0"
+        >
+          {showAllSignals ? "Show top 3" : `View all (${observations.length})`}
+        </button>
+      )}
+    </div>
+
+    {visibleSignals.length === 0 ? (
+      <div className="px-4 py-8 text-center text-xs text-text-muted">
+        No standout market shifts detected in this window. Try expanding the date range or clearing filters.
+      </div>
+    ) : (
+      <div className={studio ? "summary-signal-list" : "divide-y divide-border-subtle"}>
+        {visibleSignals.map((obs, index) => {
+          const evidenceList = Array.isArray(obs.evidenceGames) ? obs.evidenceGames : [];
+          const isEvidenceExpanded = expandedSignalIds.has(obs.id);
+          const isFeatured = studio && index === 0;
+          const shownEvidence = isEvidenceExpanded ? evidenceList : isFeatured ? evidenceList.slice(0, 2) : [];
+          const canToggleEvidence = evidenceList.length > (isFeatured ? 2 : 0);
+          return (
+            <div
+              key={obs.id}
+              className={studio ? `summary-signal ${index === 0 ? "summary-signal-lead" : ""}` : "px-4 py-4 flex flex-col gap-2.5"}
+            >
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="summary-signal-subject text-sm font-semibold text-text-main">
+                      {obs.subject}
+                    </span>
+                    <Badge tone={obs.badgeTone || "neutral"}>{obs.badge}</Badge>
+                  </div>
+                  <p className="summary-signal-description text-[13px] text-text-muted mt-1 leading-relaxed">
+                    {obs.summary}
+                  </p>
+                </div>
+              </div>
+
+              <div className="summary-signal-actions flex flex-wrap items-center justify-between gap-2 pt-0.5 text-xs">
+                <div>
+                  {canToggleEvidence && (
+                    <button
+                      type="button"
+                      aria-expanded={isEvidenceExpanded}
+                      onClick={() => toggleSignalEvidence(obs.id)}
+                      className="inline-flex items-center gap-1 text-text-muted hover:text-text-main font-medium transition-colors cursor-pointer"
+                    >
+                      <AtlasIcon
+                        name={isEvidenceExpanded ? "expand_less" : "expand_more"}
+                        size={14}
+                      />
+                      <span className="tabular-nums">
+                        {isFeatured && !isEvidenceExpanded ? "View all " : ""}
+                        {evidenceList.length}{" "}
+                        {evidenceList.length === 1 ? "supporting title" : "supporting titles"}
+                      </span>
+                    </button>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => handleObservationNavigate(obs)}
+                  className="inline-flex items-center gap-1 font-medium text-link hover:underline cursor-pointer"
+                >
+                  <span>{getSignalActionLabel(obs.targetTab)}</span>
+                  <AtlasIcon name="arrow_forward" size={13} />
+                </button>
+              </div>
+
+              {shownEvidence.length > 0 && (
+                <div className="summary-signal-evidence grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2 pt-1">
+                  {shownEvidence.map((g) => (
+                    <EvidenceGameCard
+                      key={g.package_name}
+                      game={g}
+                      onSelect={setSelectedGame}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    )}
+  </section>);
+
   return (
-    <div className="atlas-tab-swap flex flex-col gap-5 pb-12">
+    <div className="market-summary atlas-tab-swap flex flex-col gap-5 pb-12">
       <SyncLine active={refreshing || (loading && !!data)} />
       {/* CALM HEADER & PROGRESSIVE FILTERS */}
-      <header className="workspace-heading flex flex-col lg:flex-row lg:items-end justify-between gap-3">
+      <header className="workspace-heading summary-heading flex flex-col lg:flex-row lg:items-end justify-between gap-3">
         <div className="workspace-title min-w-0">
           <Scene />
           <div className="flex items-center gap-2.5 flex-wrap">
             <h1 className="text-[20px] sm:text-[22px] font-semibold tracking-[-0.02em] text-text-main">
-              Summary
+              {studio ? "Market Summary" : "Summary"}
             </h1>
 
             {coverage && (
@@ -861,12 +1023,12 @@ export default function MarketSummaryView({
             )}
           </div>
           <p className="text-[13px] text-text-muted mt-0.5 tabular-nums">
-            Market intelligence across tracked titles{updatedLabel ? ` · ${updatedLabel}` : ""}
+            {studio ? "Market movements across your tracked catalogue" : "Market intelligence across tracked titles"}{updatedLabel ? ` · ${updatedLabel}` : ""}
           </p>
         </div>
 
         {/* Inline primary controls: Time Window, All/Games/Apps, More filters, Update summary */}
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="summary-controls flex flex-wrap items-center gap-2 shrink-0">
           <SegmentedPills
             ariaLabel="Time window"
             options={WINDOW_OPTIONS}
@@ -1031,7 +1193,7 @@ export default function MarketSummaryView({
           {/* CLEAN UNDERLINE 5-TAB NAVIGATION (OVERVIEW DEFAULT) */}
           <nav
             aria-label="Summary analysis sections"
-            className="flex items-center gap-5 border-b border-border-subtle overflow-x-auto custom-scrollbar -mb-1"
+            className="summary-analysis-nav flex items-center gap-5 border-b border-border-subtle overflow-x-auto custom-scrollbar -mb-1"
           >
             {SUMMARY_TABS.map((tab) => {
               const active = activeSubTab === tab.id;
@@ -1040,6 +1202,7 @@ export default function MarketSummaryView({
                 <a
                   key={tab.id}
                   href={SUMMARY_SUBTAB_TO_PATH[tab.id] || "/summary"}
+                  aria-current={active ? "page" : undefined}
                   onClick={(e) => {
                     if (!isPlainLeftClick(e)) return;
                     e.preventDefault();
@@ -1065,186 +1228,11 @@ export default function MarketSummaryView({
           {/* OVERVIEW DIGEST TAB (DEFAULT) */}
           {activeSubTab === "overview" && (
             <div className="flex flex-col gap-5">
-              {/* Compact Low-Emphasis 4-Metric Horizontal Strip */}
-              {k && (
-                <div className="bg-surface-solid border border-border-subtle rounded-xl overflow-hidden">
-                  <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 sm:divide-x divide-border-subtle">
-                    <div className="px-4 py-3 flex flex-col justify-between min-w-0">
-                      <span className="text-xs text-text-muted">
-                        {dateBasis === "release_date"
-                          ? "New launches"
-                          : dateBasis === "first_seen_at"
-                            ? "Discovered titles"
-                            : "Updated titles"}
-                      </span>
-                      <div className="mt-1 flex items-baseline gap-2 min-w-0">
-                        <span className="text-lg sm:text-[20px] font-semibold tracking-[-0.02em] text-text-main tabular-nums">
-                          {Number(k.newReleasesCount || 0).toLocaleString()}
-                        </span>
-                        <span className="text-xs text-text-muted tabular-nums truncate">
-                          {k.releaseDeltaPct != null
-                            ? `${k.releaseDeltaPct > 0 ? `+${k.releaseDeltaPct}%` : `${k.releaseDeltaPct}%`} vs prior`
-                            : `${Number(k.prevReleasesCount || 0).toLocaleString()} prior`}
-                        </span>
-                      </div>
-                    </div>
+              {studio ? <div className={k ? "summary-brief-grid" : "summary-brief-grid summary-brief-no-metrics"}>
+                {overviewSignals}
+                {overviewMetrics}
+              </div> : <>{overviewMetrics}{overviewSignals}</>}
 
-                    <div className="px-4 py-3 flex flex-col justify-between min-w-0">
-                      <span className="text-xs text-text-muted">Tracked install growth</span>
-                      <div className="mt-1 flex items-baseline gap-2 min-w-0">
-                        <span className="text-lg sm:text-[20px] font-semibold tracking-[-0.02em] text-text-main tabular-nums">
-                          {formatSignedCompact(k.trackedInstallGrowth || 0)}
-                        </span>
-                        <span className="text-xs text-text-muted tabular-nums truncate">
-                          {k.installVelocityDeltaPct != null
-                            ? `${k.installVelocityDeltaPct > 0 ? `+${k.installVelocityDeltaPct}%` : `${k.installVelocityDeltaPct}%`} pace`
-                            : `${Number(meta?.activeSnapshotBackedGames || 0).toLocaleString()} tracked`}
-                        </span>
-                      </div>
-                    </div>
-
-                    <a
-                      href={SUMMARY_SUBTAB_TO_PATH.trends}
-                      onClick={(e) => {
-                        if (!isPlainLeftClick(e)) return;
-                        e.preventDefault();
-                        setActiveSubTab("trends");
-                      }}
-                      className="px-4 py-3 text-left flex flex-col justify-between min-w-0 hover:bg-input-bg/45 transition-colors cursor-pointer"
-                    >
-                      <span className="text-xs text-text-muted">Title trends</span>
-                      <div className="mt-1 flex items-baseline gap-2 min-w-0">
-                        <span className="text-lg sm:text-[20px] font-semibold tracking-[-0.02em] text-text-main tabular-nums">
-                          {Number(k.emergingPhrasesCount || 0).toLocaleString()}
-                        </span>
-                        <span className="text-xs text-text-muted tabular-nums truncate">
-                          Up to {Number(k.emergingCompetitorsSpread || 0)} comps
-                        </span>
-                      </div>
-                    </a>
-
-                    <a
-                      href={SUMMARY_SUBTAB_TO_PATH.newcomers}
-                      onClick={(e) => {
-                        if (!isPlainLeftClick(e)) return;
-                        e.preventDefault();
-                        setActiveSubTab("newcomers");
-                      }}
-                      className="px-4 py-3 text-left flex flex-col justify-between min-w-0 hover:bg-input-bg/45 transition-colors cursor-pointer"
-                    >
-                      <span className="text-xs text-text-muted">Breakout newcomers</span>
-                      <div className="mt-1 flex items-baseline gap-2 min-w-0">
-                        <span className="text-lg sm:text-[20px] font-semibold tracking-[-0.02em] text-text-main tabular-nums">
-                          {Number(k.breakoutNewcomersCount || 0).toLocaleString()}
-                        </span>
-                        <span className="text-xs text-text-muted tabular-nums truncate">
-                          Of {Number(k.totalNewcomersEvaluated || 0).toLocaleString()} launches
-                        </span>
-                      </div>
-                    </a>
-                  </div>
-                </div>
-              )}
-
-              {/* Key Signals (Top 3 highlighted by default; View all toggle) */}
-              <section className="bg-surface-solid border border-border-subtle rounded-xl overflow-hidden">
-                <div className="px-4 py-3 border-b border-border-subtle flex items-center justify-between gap-2">
-                  <div className="flex items-baseline gap-2 min-w-0">
-                    <h2 className="text-sm font-semibold text-text-main">Key signals</h2>
-                    <span className="text-xs text-text-muted tabular-nums">
-                      {showAllSignals || observations.length <= 3
-                        ? `${observations.length} detected`
-                        : "3 highlighted"}
-                    </span>
-                  </div>
-
-                  {observations.length > 3 && (
-                    <button
-                      type="button"
-                      onClick={() => setShowAllSignals((v) => !v)}
-                      className="text-xs font-medium text-link hover:underline cursor-pointer shrink-0"
-                    >
-                      {showAllSignals ? "Show top 3" : `View all (${observations.length})`}
-                    </button>
-                  )}
-                </div>
-
-                {visibleSignals.length === 0 ? (
-                  <div className="px-4 py-8 text-center text-xs text-text-muted">
-                    No standout market shifts detected in this window. Try expanding the date range or clearing filters.
-                  </div>
-                ) : (
-                  <div className="divide-y divide-border-subtle">
-                    {visibleSignals.map((obs) => {
-                      const evidenceList = Array.isArray(obs.evidenceGames) ? obs.evidenceGames : [];
-                      const isEvidenceExpanded = expandedSignalIds.has(obs.id);
-                      return (
-                        <div
-                          key={obs.id}
-                          className="px-4 py-4 flex flex-col gap-2.5"
-                        >
-                          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-2 flex-wrap">
-                                <span className="text-sm font-semibold text-text-main">
-                                  {obs.subject}
-                                </span>
-                                <Badge tone={obs.badgeTone || "neutral"}>{obs.badge}</Badge>
-                              </div>
-                              <p className="text-[13px] text-text-muted mt-1 leading-relaxed">
-                                {obs.summary}
-                              </p>
-                            </div>
-                          </div>
-
-                          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-xs">
-                            <div>
-                              {evidenceList.length > 0 && (
-                                <button
-                                  type="button"
-                                  aria-expanded={isEvidenceExpanded}
-                                  onClick={() => toggleSignalEvidence(obs.id)}
-                                  className="inline-flex items-center gap-1 text-text-muted hover:text-text-main font-medium transition-colors cursor-pointer"
-                                >
-                                  <AtlasIcon
-                                    name={isEvidenceExpanded ? "expand_less" : "expand_more"}
-                                    size={14}
-                                  />
-                                  <span className="tabular-nums">
-                                    {evidenceList.length}{" "}
-                                    {evidenceList.length === 1 ? "supporting title" : "supporting titles"}
-                                  </span>
-                                </button>
-                              )}
-                            </div>
-
-                            <button
-                              type="button"
-                              onClick={() => handleObservationNavigate(obs)}
-                              className="inline-flex items-center gap-1 font-medium text-link hover:underline cursor-pointer"
-                            >
-                              <span>{getSignalActionLabel(obs.targetTab)}</span>
-                              <AtlasIcon name="arrow_forward" size={13} />
-                            </button>
-                          </div>
-
-                          {isEvidenceExpanded && evidenceList.length > 0 && (
-                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2 pt-1">
-                              {evidenceList.map((g) => (
-                                <EvidenceGameCard
-                                  key={g.package_name}
-                                  game={g}
-                                  onSelect={setSelectedGame}
-                                />
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </section>
             </div>
           )}
 
@@ -2242,9 +2230,7 @@ export default function MarketSummaryView({
         <UniversalGameDetailDrawer
           game={selectedGame}
           onClose={() => setSelectedGame(null)}
-          onSelectGame={(g) => setSelectedGame(g)}
           onOpenCountryScan={onOpenCountryScan}
-          allGames={drawerPool}
           isAdmin={isAdmin}
         />
       )}

@@ -437,9 +437,7 @@ export default memo(function MarketIntelligenceView({ isAdmin = false, onOpenCou
       {activeGameDrawer && (
         <UniversalGameDetailDrawer
           game={activeGameDrawer}
-          allGames={playData.games || []}
           onClose={() => setActiveGameDrawer(null)}
-          onSelectGame={(sibling) => setActiveGameDrawer(sibling)}
           onRefreshTelemetry={handleRefreshTelemetry}
           isRefreshing={refreshingPkg === activeGameDrawer.package_name}
           isAdmin={isAdmin}
