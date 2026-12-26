@@ -311,3 +311,122 @@ html.dark[data-accent="cobalt"] [data-layout="studio"] {
   z-index: -1;
 }
 [data-motion="false"] .motion-safe\:animate-pulse { animation: none; }
+
+/* Fold the banner into the fixed search bar without shifting the scroll position. */
+.studio-bar { display: none; }
+[data-layout="studio"] { overflow-x: clip; }
+@media (min-width: 768px) {
+  [data-layout="studio"] .workspace-title > :is(div,p,.studio-frame) {
+    transform-origin: left top;
+    scale: calc(1 - .08 * var(--fold, 0));
+    opacity: calc(1 - var(--fold, 0));
+  }
+  [data-condensed] > header { box-shadow: 0 1px 0 rgb(var(--border-subtle)); }
+  [data-layout="studio"] .atlas-search { align-items: center; }
+  [data-layout="studio"] .studio-bar {
+    display: block;
+    font: bold 18px Georgia, serif;
+    overflow: hidden;
+    white-space: nowrap;
+    max-width: 0;
+    visibility: hidden;
+    opacity: 0;
+  }
+  [data-condensed] .studio-bar {
+    visibility: visible;
+    max-width: 165px;
+    margin-right: 14px;
+    opacity: 1;
+  }
+}
+@media (min-width: 1080px) and (min-height: 690px) {
+  [data-layout="studio"] .catalog-scope {
+    position: sticky;
+    top: 56px;
+    z-index: 25;
+    background: rgb(var(--bg-base));
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-layout="studio"][data-motion="true"] .studio-bar {
+    transition: max-width .19s ease, opacity .18s ease, margin .19s ease;
+  }
+  [data-layout="studio"][data-motion="true"] .studio-frame { pointer-events: auto; }
+  [data-layout="studio"][data-motion="true"] .studio-frame::before {
+    translate: var(--pan-x, 0px) var(--pan-y, 0px);
+    transition: translate .27s ease-out;
+    inset: -10px;
+  }
+  [data-layout="studio"][data-motion="true"] .studio-frame::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(112deg, transparent 35%, #fff1 44%, #fff4 49%, #fff1 51%, transparent 62%);
+    transform: translateX(-100%);
+    animation: studio-reflection 14s ease-in-out 1s infinite;
+  }
+  [data-condensed][data-layout="studio"][data-motion="true"] .studio-frame::before,
+  [data-condensed][data-layout="studio"][data-motion="true"] .studio-frame::after {
+    animation-play-state: paused;
+  }
+}
+@keyframes studio-reflection {
+  0% { transform: translateX(-100%); }
+  23%,100% { transform: translateX(100%); }
+}
+
+.game-cinema > canvas.game-tint {
+  inset: auto 0 0;
+  width: 100%;
+  height: 4px;
+  z-index: -1;
+  object-fit: fill;
+  filter: saturate(1.9) brightness(1.25);
+}
+[data-layout="studio"] main tbody tr:is(:hover,:focus-within) {
+  background-color: rgb(var(--accent) / .055);
+}
+[data-layout="studio"] main tbody tr:has(input[type=checkbox]:checked) {
+  background-color: rgb(var(--accent) / .12);
+}
+[data-layout="studio"] main tbody tr:is(:hover,:focus-within,:has(input:checked)) > td:first-child {
+  box-shadow: inset 3px 0 var(--coral);
+}
+[data-density="compact"] main tbody td { padding-block: 5px; }
+[data-density="compact"] main tbody td img:is(.w-9,.w-8) { width: 26px; height: 26px; }
+[data-density="compact"] main thead th { padding-block: 8px; }
+
+body:has(.atlas-commands[open]) { overflow: hidden; }
+.atlas-commands {
+  margin: 12vh auto auto;
+  width: min(530px, 94vw);
+  max-height: 78dvh;
+  color: rgb(var(--text-main));
+  background: rgb(var(--surface-solid));
+  border: 1px solid rgb(var(--border-subtle));
+  border-radius: 16px;
+  box-shadow: 0 22px 72px #090b2340;
+}
+.atlas-commands::backdrop { background: #10122472; }
+#atlas-options { max-height: 55dvh; overflow-y: auto; padding: 7px; overscroll-behavior: contain; }
+#atlas-options [role=option] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  border-radius: 9px;
+  font-size: 14px;
+  padding: 10px 12px;
+  cursor: pointer;
+}
+#atlas-options small { white-space: nowrap; opacity: .8; }
+#atlas-options [aria-selected=true] {
+  background: rgb(var(--primary-container));
+  color: rgb(var(--on-primary-container));
+}
+
+@media (min-width: 1080px) and (min-height: 900px) {
+  [data-layout="studio"] .catalog-scroll { max-height: max(540px, 100dvh - 315px); }
+}
+.atlas-commands input:focus-visible { outline: none; }
+.atlas-commands > div > div:first-child:focus-within { border-color: rgb(var(--accent)); }

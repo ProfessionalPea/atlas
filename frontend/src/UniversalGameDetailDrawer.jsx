@@ -266,7 +266,7 @@ export default function UniversalGameDetailDrawer({
           >
             <div key={game.package_name} className="atlas-tab-swap flex flex-col gap-5">
               {/* Header */}
-              <DetailHeader icon={game.icon} className="flex items-start justify-between gap-3">
+              <DetailHeader game={game} className="flex items-start justify-between gap-3">
                 <div className="flex items-start gap-3.5 min-w-0">
                   {game.icon ? (
                     <img

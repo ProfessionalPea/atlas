@@ -1,3 +1,4 @@
+import { CatalogRow } from "./components/ui/StudioFlow.jsx";
 import { GameIcon } from "./components/ui/GameArtwork.jsx";
 import React, { useState, useEffect, useMemo, useCallback, useRef, memo } from "react";
 import { createPortal } from "react-dom";
@@ -3158,7 +3159,7 @@ function PlayStoreIntelligenceView({
       {!["suspended_accounts", "suspended_games", "republished_games"].includes(appTypeFilter) && (
         <>
       {/* INLINE FILTER & SCOPE TOOLBAR (Borderless top strip + hairline dividers) */}
-      <div className="flex flex-col gap-3 border-y border-border-subtle py-3">
+      <div className="catalog-scope flex flex-col gap-3 border-y border-border-subtle py-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5">
             {/* Competitor List Dropdown */}
@@ -4096,7 +4097,7 @@ function PlayStoreIntelligenceView({
               No suspended games match the selected filters.
             </div>
           ) : (
-            <div className="overflow-x-auto border border-border-subtle rounded-xl max-h-[540px] overflow-y-auto">
+            <div className="catalog-scroll overflow-x-auto border border-border-subtle rounded-xl max-h-[540px] overflow-y-auto">
               <table className="w-full text-left text-xs">
                 <thead className="bg-input-bg text-text-muted uppercase tracking-wider text-[11px] sticky top-0 z-10 border-b border-border-subtle">
                   <tr>
@@ -4194,7 +4195,7 @@ function PlayStoreIntelligenceView({
               No republished games detected yet.
             </div>
           ) : (
-            <div className="overflow-x-auto border border-border-subtle rounded-xl max-h-[540px] overflow-y-auto">
+            <div className="catalog-scroll overflow-x-auto border border-border-subtle rounded-xl max-h-[540px] overflow-y-auto">
               <table className="w-full text-left text-xs">
                 <thead className="bg-input-bg text-text-muted uppercase tracking-wider text-[11px] sticky top-0 z-10 border-b border-border-subtle">
                   <tr>
@@ -4339,7 +4340,7 @@ function PlayStoreIntelligenceView({
           <TableSkeleton rows={8} cols={isAdmin ? 10 : 9} />
         ) : (
           <>
-            <div className="overflow-x-auto border border-border-subtle rounded-xl max-h-[540px] overflow-y-auto">
+            <div className="catalog-scroll overflow-x-auto border border-border-subtle rounded-xl max-h-[540px] overflow-y-auto">
               <table className="w-full text-left text-xs">
                 <thead className="bg-input-bg text-text-muted uppercase tracking-wider text-[11px] sticky top-0 z-10 border-b border-border-subtle">
                   <tr>
@@ -4426,7 +4427,7 @@ function PlayStoreIntelligenceView({
                     const isRefreshing = refreshingPkg === g.package_name;
                     const releaseStatus = getAppReleaseStatus(g);
                     return (
-                      <tr
+                      <CatalogRow game={g}
                         key={`${g.package_name}-${g.publisher_id || g.publisher_name}`}
                         onClick={() => setActiveGameDrawer(g)}
                         className="hover:bg-input-bg/50 cursor-pointer transition-colors"
@@ -4698,7 +4699,7 @@ function PlayStoreIntelligenceView({
                             </button>
                           </td>
                         )}
-                      </tr>
+                      </CatalogRow>
                     );
                   })}
                 </tbody>

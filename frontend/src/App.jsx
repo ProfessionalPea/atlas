@@ -6,7 +6,8 @@ import UniversalGameDetailDrawer from "./UniversalGameDetailDrawer.jsx";
 import AtlasIcon from "./components/ui/AtlasIcon.jsx";
 import "./studio.css";
 import AppearanceMenu from "./components/ui/AppearanceMenu.jsx";
-import { StudioContext } from "./components/ui/StudioContext";
+import { StudioBar, CommandPalette } from "./components/ui/StudioFlow";
+import { RecentContext, StudioContext } from "./components/ui/StudioContext";
 import { Badge, KpiStrip, PageHeader, WorkspaceSkeleton } from "./components/ui/UiPrimitives.jsx";
 import { getCachedCatalogue, getMemoryCatalogue, setCachedCatalogue } from "./lib/atlasCache.js";
 import {
@@ -716,20 +717,28 @@ function App() {
     return () => window.removeEventListener("popstate", onPopState);
   }, [isTabAllowedForUser]);
 
+  const [palette, setPalette] = useState(false);
+  const recent = useRef([]);
+  const [amazonJump, setAmazonJump] = useState(null);
+  const clearAmazonJump = useCallback(() => setAmazonJump(null), []);
+  const [compact, setCompact] = useState(() => localStorage.getItem("atlas_density") === "compact");
+  const changeDensity = enabled => {
+    setCompact(enabled);
+    try { localStorage.setItem("atlas_density", enabled ? "compact" : "comfortable"); } catch { /* session only */ }
+  };
   useEffect(() => {
-    const onKeyDown = (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        const el = document.querySelector('input[placeholder*="Search games, publishers"]');
-        if (el) {
-          el.focus();
-          el.select?.();
-        }
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []); 
+    if (!currentUser) return;
+    function shortcut(e) {
+      if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== "k") return;
+      e.preventDefault();
+      if (document.querySelector(".fixed.inset-0, dialog[open]")) return;
+      setActiveDropdown(null);
+      setPalette(recent.current);
+    }
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, [currentUser]);
+
   const [trendingSort, setTrendingSort] = useState("ads");
   const [stats, setStats] = useState(() => initialDashCache?.stats || { competitors: 0, accounts: 0, games: 0 });
   const [competitorTree, setCompetitorTree] = useState(() => initialDashCache?.competitorTree || []);
@@ -903,6 +912,9 @@ function App() {
   }, [activeTab]);
 
   const handleLogout = useCallback(() => {
+    recent.current = [];
+    setPalette(false);
+    setAmazonJump(null);
     localStorage.removeItem(AUTH_TOKEN_KEY);
     localStorage.removeItem(AUTH_USER_KEY);
     setAuthToken(null);
@@ -1671,8 +1683,8 @@ function App() {
     };
   }, [stats, viewMode, visibleCompetitorTree, visibleTrending]);
 
-  const globalSearchResults = useMemo(() => {
-    const query = deferredGlobalSearchQuery.trim().toLowerCase();
+  const searchAtlas = useCallback(value => {
+    const query = value.trim().toLowerCase();
     if (query.length < 2) return { games: [], publishers: [], competitors: [] };
 
     const games = [];
@@ -1716,7 +1728,8 @@ function App() {
     }
 
     return { games, publishers, competitors };
-  }, [deferredGlobalSearchQuery, visibleTrending, visibleCompetitorTree]);
+  }, [visibleTrending, visibleCompetitorTree]);
+  const globalSearchResults = useMemo(() => searchAtlas(deferredGlobalSearchQuery), [searchAtlas, deferredGlobalSearchQuery]);
 
   const globalSearchResultCount =
     globalSearchResults.games.length +
@@ -2789,8 +2802,31 @@ function App() {
     );
   }
   return (
+    <RecentContext.Provider value={recent}>
     <StudioContext.Provider value={studio}>
-    <div data-layout={layout} data-motion={animateScenes} data-pinned={sidebarPinned} data-section={activeTab} className="bg-bg-base text-text-main min-h-screen relative overflow-x-hidden pb-24 md:pb-0">
+    <div data-layout={layout} data-density={compact ? "compact" : "comfortable"} data-motion={animateScenes} data-pinned={sidebarPinned} data-section={activeTab} className="bg-bg-base text-text-main min-h-screen relative overflow-x-hidden pb-24 md:pb-0">
+      {palette && (
+        <CommandPalette close={() => setPalette(false)} search={searchAtlas}
+          canPlay={isTabAllowedForUser("playStore")} openSearch={openPlayStoreFromSearch}
+          recent={palette.filter(g => isTabAllowedForUser(g.asin ? "amazon" : "playStore"))}
+          openGame={game => {
+            if (game.asin) {
+              setAmazonJump(game);
+              navigateToTab("amazon");
+            } else handleGameClick(game);
+          }}
+          actions={[
+            ...workspaceTabs.filter(t => isTabAllowedForUser(t.id)).map(t => ({
+              label: t.label, kind: "Go to", run: () => navigateToTab(t.id, { scrollTop: true })
+            })),
+            ...(isAdmin ? ["dashboard", "countryScans", "settings"].map((id, i) => ({
+              label: ["Dashboard", "Country scans", "Settings"][i], kind: "Admin",
+              run: () => navigateToTab(id, { scrollTop: true })
+            })) : []),
+            { label: compact ? "Comfortable rows" : "Compact rows", kind: "Appearance", run: () => changeDensity(!compact) },
+            { label: "Open user guide", kind: "Help", run: () => setIsGuideOpen(true) }
+          ]} />
+      )}
       {/* TOP WORKSPACE HEADER */}
       <header className="fixed top-0 left-0 right-0 h-14 z-50 bg-surface-solid/95 backdrop-blur-md border-b border-border-subtle flex items-center px-3 sm:px-4 gap-3">
         <div className="flex items-center gap-2.5 min-w-0 sm:w-[192px]">
@@ -2806,6 +2842,9 @@ function App() {
         </div>
 
         <div className="atlas-search flex-1 flex justify-center min-w-0">
+          {studio && <StudioBar motion={animateScenes} title={workspaceTabs.find(t => t.id === activeTab)?.label ||
+            ({ settings: "Settings", countryScans: "Country scans", dashboard: "Dashboard" })[activeTab]} />}
+          <button type="button" aria-label="Open commands" onClick={() => setPalette(recent.current)} className="sm:hidden p-2"><AtlasIcon name="search" size={17} /></button>
           <div className="hidden sm:block relative w-full max-w-[540px]" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center h-9 rounded-lg bg-input-bg border border-border-subtle focus-within:border-accent focus-within:bg-surface-solid transition-colors px-3 gap-2.5">
               <AtlasIcon name="search" size={16} className="text-text-muted" />
@@ -2855,9 +2894,8 @@ function App() {
                   <AtlasIcon name="close" size={14} />
                 </button>
               ) : (
-                <kbd className="hidden lg:inline-flex items-center rounded-md border border-border-subtle bg-surface-solid px-1.5 py-0.5 text-[11px] text-text-muted font-mono">
-                  Enter
-                </kbd>
+                <button type="button" className="hidden lg:inline-flex items-center rounded-md border border-border-subtle bg-surface-solid px-1.5 py-0.5 text-[11px] text-text-muted"
+                  title="Open command palette" onClick={() => setPalette(recent.current)}>Ctrl K</button>
               )}
             </div>
 
@@ -3002,6 +3040,7 @@ function App() {
           <AppearanceMenu
             studio={studio}
             onChangeLayout={changeLayout}
+            compact={compact} onDensity={changeDensity}
             animateScenes={animateScenes}
             onChangeMotion={changeMotion}
             theme={theme}
@@ -4176,6 +4215,7 @@ function App() {
           {activeTab === "amazon" && (
             <Suspense fallback={<WorkspaceSkeleton title="Amazon Appstore" />}>
               <AmazonIntelligenceView
+                jump={amazonJump} consumeJump={clearAmazonJump}
                 isAdmin={isAdmin}
               />
             </Suspense>
@@ -4997,6 +5037,7 @@ function App() {
       )}
     </div>
     </StudioContext.Provider>
+    </RecentContext.Provider>
   );
 }
 
