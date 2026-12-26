@@ -1,3 +1,4 @@
+import { GameIcon } from "./components/ui/GameArtwork.jsx";
 import React, { useState, useEffect, useMemo, useCallback, useRef, memo } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "framer-motion";
@@ -2688,17 +2689,6 @@ function PlayStoreIntelligenceView({
       <PageHeader
         title="Play Store Intelligence"
         subtitle={studio ? "Explore Google Play titles and compare publishers." : null}
-        aside={studio && (
-          <button className="publisher-jump" type="button" onClick={() => {
-            if (!publisherComparisonOpen) togglePublisherComparison();
-            const comparison = document.getElementById("publisher-comparison");
-            comparison?.focus({ preventScroll: true });
-            comparison?.scrollIntoView({ block: "start" });
-          }}>
-            <span>Compare publishers <span aria-hidden="true">↗</span></span>
-            <small>{comparisonPublishers.length.toLocaleString()} {comparisonPublishers.length === 1 ? "account" : "accounts"}</small>
-          </button>
-        )}
         className={isAdmin ? "" : "play-reader-heading"}
         badge={
           isRefreshingOverview && !loading ? (
@@ -3528,8 +3518,6 @@ function PlayStoreIntelligenceView({
         >
           <button
             type="button"
-            id="publisher-comparison"
-            style={{ scrollMarginTop: 88 }}
             aria-expanded={publisherComparisonOpen}
             onClick={togglePublisherComparison}
             className="flex items-center gap-2.5 text-left min-w-0 flex-1 group cursor-pointer"
@@ -4129,7 +4117,7 @@ function PlayStoreIntelligenceView({
                     >
                       <td className="py-2.5 px-4">
                         <div className="flex items-center gap-2.5 min-w-0 max-w-xs">
-                          {g.icon && <img src={g.icon} alt="" className="w-8 h-8 rounded-lg object-cover border border-border-subtle shrink-0" loading="lazy" />}
+                          {g.icon && <GameIcon game={g} src={g.icon} alt="" className="w-8 h-8 rounded-lg object-cover border border-border-subtle shrink-0" loading="lazy" />}
                           <div className="min-w-0">
                             <div className="font-semibold text-text-main truncate">{g.title}</div>
                             <div className="text-[11px] font-mono text-text-muted truncate">{g.package_name}</div>
@@ -4227,7 +4215,7 @@ function PlayStoreIntelligenceView({
                     >
                       <td className="py-2.5 px-4">
                         <div className="flex items-center gap-2.5 min-w-0 max-w-xs">
-                          {g.icon && <img src={g.icon} alt="" className="w-8 h-8 rounded-lg object-cover border border-border-subtle shrink-0" loading="lazy" />}
+                          {g.icon && <GameIcon game={g} src={g.icon} alt="" className="w-8 h-8 rounded-lg object-cover border border-border-subtle shrink-0" loading="lazy" />}
                           <div className="min-w-0">
                             <div className="font-semibold text-text-main truncate flex items-center gap-1.5">
                               <span className="truncate">{g.title}</span>
@@ -4454,7 +4442,7 @@ function PlayStoreIntelligenceView({
                         <td className="py-2.5 px-4">
                           <div className="flex items-center gap-3 min-w-0">
                             {g.icon && (
-                              <img
+                              <GameIcon game={g}
                                 src={g.icon}
                                 alt=""
                                 className="w-9 h-9 rounded-lg object-cover shrink-0 border border-border-subtle"

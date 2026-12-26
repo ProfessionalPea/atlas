@@ -1,3 +1,4 @@
+import { GameIcon, DetailHeader } from "./components/ui/GameArtwork.jsx";
 import React, { useState, useEffect, useMemo, useCallback, useRef, memo } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "framer-motion";
@@ -2592,7 +2593,7 @@ function AmazonIntelligenceView({ isAdmin = false }) {
                       <td className="py-2.5 px-4">
                         <div className="flex items-center gap-3 min-w-0">
                           {g.icon && (
-                            <img
+                            <GameIcon game={g}
                               src={g.icon}
                               alt=""
                               className="w-9 h-9 rounded-lg object-cover shrink-0 border border-border-subtle"
@@ -3580,7 +3581,7 @@ function AmazonIntelligenceView({ isAdmin = false }) {
                 className="w-full max-w-lg bg-surface-solid border-l border-border-subtle h-full overflow-y-auto p-6 shadow-2xl"
               >
                 <div key={activeGameDrawer.asin} className="atlas-tab-swap flex flex-col gap-5">
-                  <div className="flex items-start justify-between gap-3">
+                  <DetailHeader icon={activeGameDrawer.icon} className="flex items-start justify-between gap-3">
                     <div className="flex items-center gap-3.5">
                       {activeGameDrawer.icon && (
                         <img
@@ -3607,7 +3608,7 @@ function AmazonIntelligenceView({ isAdmin = false }) {
                     >
                       <AtlasIcon name="close" size={18} />
                     </button>
-                  </div>
+                  </DetailHeader>
 
                   <div className="grid grid-cols-3 gap-2.5">
                     <div className="bg-input-bg border border-border-subtle rounded-lg p-3">

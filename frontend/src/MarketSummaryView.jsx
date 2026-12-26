@@ -1,3 +1,4 @@
+import { GameIcon } from "./components/ui/GameArtwork.jsx";
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { API_BASE } from "./apiConfig";
 import AtlasSelect from "./AtlasSelect";
@@ -21,7 +22,7 @@ import AtlasIcon from "./components/ui/AtlasIcon.jsx";
 import {
   Badge,
   EmptyState,
-  TableSkeleton
+  SummarySkeleton
 } from "./components/ui/UiPrimitives.jsx";
 
 const EXCLUDED_PHRASES_STORAGE_KEY = "atlas_summary_excluded_phrases_v1";
@@ -196,7 +197,7 @@ function GameChipButton({ game, onSelect, extraLabel = null }) {
       title={`${game.title || game.package_name}${game.competitor_name ? ` · ${game.competitor_name}` : ""}`}
     >
       {game.icon ? (
-        <img
+        <GameIcon game={game}
           src={game.icon}
           alt=""
           loading="lazy"
@@ -224,7 +225,7 @@ function EvidenceGameCard({ game, onSelect, metricNote = null }) {
     >
       <div className="flex items-center gap-2.5 min-w-0">
         {game.icon ? (
-          <img
+          <GameIcon game={game}
             src={game.icon}
             alt=""
             loading="lazy"
@@ -454,8 +455,8 @@ export default function MarketSummaryView({
         const payload = await res.json();
         if (controller.signal.aborted) return;
 
-        await setCachedCatalogue(cacheKey, payload, res.headers.get("etag"));
-        if (controller.signal.aborted) return;
+        // Publish to memory immediately without waiting for IndexedDB.
+        void setCachedCatalogue(cacheKey, payload, res.headers.get("etag"));
 
         setData(payload);
         setLastUpdatedAt(Date.now());
@@ -790,6 +791,7 @@ export default function MarketSummaryView({
       {/* CALM HEADER & PROGRESSIVE FILTERS */}
       <header className="workspace-heading flex flex-col lg:flex-row lg:items-end justify-between gap-3">
         <div className="workspace-title min-w-0">
+          <span className="studio-frame" aria-hidden="true" />
           <div className="flex items-center gap-2.5 flex-wrap">
             <h1 className="text-[20px] sm:text-[22px] font-semibold tracking-[-0.02em] text-text-main">
               Summary
@@ -1005,10 +1007,7 @@ export default function MarketSummaryView({
 
       {/* Initial Loading or Error */}
       {loading && !data ? (
-        <div className="flex flex-col gap-4">
-          <TableSkeleton rows={2} cols={4} />
-          <TableSkeleton rows={5} cols={4} />
-        </div>
+        <SummarySkeleton />
       ) : error && !data ? (
         <EmptyState
           icon="warning"
@@ -2094,7 +2093,7 @@ export default function MarketSummaryView({
                               <td className="py-3 px-4">
                                 <div className="flex items-center gap-2.5 min-w-0">
                                   {item.icon ? (
-                                    <img
+                                    <GameIcon game={item}
                                       src={item.icon}
                                       alt=""
                                       loading="lazy"
@@ -2194,7 +2193,7 @@ export default function MarketSummaryView({
                             <td className="py-3 px-4">
                               <div className="flex items-center gap-2.5 min-w-0 max-w-[300px]">
                                 {item.icon && (
-                                  <img
+                                  <GameIcon game={item}
                                     src={item.icon}
                                     alt=""
                                     loading="lazy"

@@ -1,3 +1,4 @@
+import { GameIcon } from "./components/ui/GameArtwork.jsx";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "framer-motion";
@@ -1206,7 +1207,7 @@ export default function CollectionsView({ isAdmin = false, onOpenCountryScan = n
                       <td className="px-4 py-3">
                         <div className="flex items-center gap-3 min-w-0 max-w-[340px]">
                           {item.icon ? (
-                            <img
+                            <GameIcon game={item}
                               src={item.icon}
                               alt=""
                               loading="lazy"

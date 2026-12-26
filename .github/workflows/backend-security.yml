@@ -41,12 +41,4 @@ jobs:
 
       - name: Check backend syntax
         run: |
-          node --check server.js
-          node --check Security.js
-          node --check AtlasExtensions.js
-          node --check GoogleAdsScannerBroad.js
-          node --check GoogleAdsScannerV2.js
-          node --check GoogleAdsScannerV3.js
-          node --check GoogleAdsScannerV5.js
-          node --check GoogleAdsScannerV6.js
-          node --check AutomatedReport.js
+          git ls-files -z -- '*.js' | xargs -0 -n 1 node --check

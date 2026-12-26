@@ -1,3 +1,4 @@
+import { DetailHeader } from "./components/ui/GameArtwork.jsx";
 import { useState, useEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import { motion } from "framer-motion";
@@ -265,7 +266,7 @@ export default function UniversalGameDetailDrawer({
           >
             <div key={game.package_name} className="atlas-tab-swap flex flex-col gap-5">
               {/* Header */}
-              <div className="flex items-start justify-between gap-3">
+              <DetailHeader icon={game.icon} className="flex items-start justify-between gap-3">
                 <div className="flex items-start gap-3.5 min-w-0">
                   {game.icon ? (
                     <img
@@ -361,7 +362,7 @@ export default function UniversalGameDetailDrawer({
                 >
                   <AtlasIcon name="close" size={18} />
                 </button>
-              </div>
+              </DetailHeader>
 
               {/* Monetization Override */}
               {isAdmin &&
