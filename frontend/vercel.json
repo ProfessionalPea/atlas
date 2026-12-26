@@ -1,6 +1,10 @@
 {
   "headers": [
     {
+      "source": "/studio/(.*)\\.webp",
+      "headers": [{ "key": "Cache-Control", "value": "public, max-age=86400" }]
+    },
+    {
       "source": "/assets/(.*)\\.(js|css)",
       "headers": [{ "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }]
     },
@@ -19,7 +23,7 @@
   ],
   "rewrites": [
     {
-      "source": "/((?!assets/|fonts/|favicon\\.svg|atlas-logo\\.png|icons\\.svg).*)",
+      "source": "/((?!studio/|assets/|fonts/|favicon\\.svg|atlas-logo\\.png|icons\\.svg).*)",
       "destination": "/index.html"
     }
   ]

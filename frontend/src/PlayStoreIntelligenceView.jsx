@@ -2686,6 +2686,7 @@ function PlayStoreIntelligenceView({
       )}
       <PageHeader
         title="Play Store Intelligence"
+        className={isAdmin ? "" : "play-reader-heading"}
         badge={
           isRefreshingOverview && !loading ? (
             <Badge tone="accent">
@@ -3462,6 +3463,7 @@ function PlayStoreIntelligenceView({
 
       {/* 4 CLEAN KPI STRIP (De-cardified single flat panel) */}
       <KpiStrip
+        className="play-overview-totals"
         items={[
           {
             key: "total-unique",

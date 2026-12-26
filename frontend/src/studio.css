@@ -1,0 +1,136 @@
+/* The layout preference is independent of theme and the monochrome option. */
+[data-layout="studio"] {
+  --ink: #171927;
+  --coral: #ff7969;
+}
+html[data-theme="light-warm"] [data-layout="studio"] {
+  --bg-base: 250 244 235;
+  --surface-solid: 255 253 249;
+  --text-main: 23 25 39;
+  --text-muted: 92 88 98;
+  --border-subtle: 227 219 210;
+}
+html[data-accent="cobalt"] [data-layout="studio"] {
+  --btn-primary: 28 30 50;
+  --btn-primary-hover: 49 50 78;
+  --btn-primary-fg: 255 255 255;
+  --accent: 176 54 43;
+  --link: var(--accent);
+  --electric-blue: var(--accent);
+  --primary-container: 255 226 217;
+  --on-primary-container: 133 40 31;
+}
+html.dark[data-accent="cobalt"] [data-layout="studio"] {
+  --btn-primary: 255 135 117;
+  --btn-primary-hover: 255 164 150;
+  --btn-primary-fg: 23 25 39;
+  --accent: 255 155 140;
+  --primary-container: 75 42 45;
+  --on-primary-container: 255 193 178;
+}
+[data-layout="studio"] > aside {
+  background: var(--ink);
+  --text-main: 255 252 248;
+  --text-muted: 202 203 219;
+  --border-subtle: 50 52 73;
+  --input-bg: 42 45 65;
+}
+[data-layout="studio"] > aside a {
+  height: 42px;
+  border-radius: 10px;
+}
+[data-layout="studio"] > aside a[aria-current] {
+  background: var(--coral);
+  color: var(--ink);
+  font-weight: 600;
+}
+[data-layout="studio"] > aside :focus-visible { outline-color: white; }
+[data-layout="studio"] .play-overview-totals { display: none; }
+
+/* Each route references just its own image. Classic never paints the pseudo-element. */
+[data-section="playStore"] { --scene: url('/studio/play.webp'); }
+[data-section="amazon"] { --scene: url('/studio/amazon.webp'); }
+[data-section="summary"] { --scene: url('/studio/summary.webp'); }
+[data-section="collections"] { --scene: url('/studio/collections.webp'); }
+[data-section="automated"] { --scene: url('/studio/targets.webp'); }
+[data-section="dashboard"] { --scene: url('/studio/dashboard.webp'); }
+[data-section="countryScans"] { --scene: url('/studio/countries.webp'); }
+[data-section="settings"] { --scene: url('/studio/settings.webp'); }
+
+[data-layout="studio"] .workspace-heading {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+}
+[data-layout="studio"] .workspace-heading > :empty { display: none; }
+[data-layout="studio"] .workspace-title {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  flex-direction: column;
+  min-height: clamp(120px, 11vw, 164px);
+  padding: 16px 50% 16px 0;
+  background: rgb(var(--bg-base));
+}
+[data-layout="studio"] .workspace-title::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 0 48%;
+  border-radius: 0 16px 16px 0;
+  background: var(--scene) center / cover no-repeat;
+  clip-path: polygon(16% 0,100% 0,100% 100%,0 100%);
+  pointer-events: none;
+}
+[data-layout="studio"] .workspace-title h1 {
+  font: bold clamp(32px, 3.5vw, 54px)/.99 Georgia, "Times New Roman", serif;
+  letter-spacing: -.045em;
+  text-wrap: balance;
+}
+[data-layout="studio"] .workspace-title p { margin-top: 8px; }
+@media (max-width: 767px) {
+  [data-layout="studio"] .workspace-title {
+    min-height: 92px;
+    padding: 10px 43% 10px 0;
+  }
+  [data-layout="studio"] .workspace-title::before { left: 56%; }
+  [data-layout="studio"] .workspace-title h1 { font-size: clamp(23px, 5vw, 32px); }
+  [data-layout="studio"] .workspace-title p { font-size: 12px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-layout="studio"] .workspace-title::before {
+    animation: studio-arrive 1.6s cubic-bezier(.2,.75,.25,1) both;
+  }
+}
+@keyframes studio-arrive {
+  from { opacity: 0; background-position: 25% 32%; clip-path: polygon(38% 0,100% 0,100% 100%,22% 100%); }
+  to { opacity: 1; background-position: 50% 50%; }
+}
+
+/* Leave the longer admin toolbar free to wrap below the artwork. */
+[data-layout="studio"] .play-reader-heading {
+  position: relative;
+  min-height: clamp(120px, 11vw, 164px);
+  justify-content: center;
+}
+[data-layout="studio"] .play-reader-heading .workspace-title {
+  min-height: 0;
+  padding-block: 0;
+  position: static;
+}
+@media (min-width: 1024px) {
+  [data-layout="studio"] .play-reader-heading > div { padding-right: 50%; }
+}
+@media (max-width: 1023px) {
+  [data-layout="studio"] .play-reader-heading .workspace-title {
+    position: relative;
+    min-height: 100px;
+  }
+}
+@media (max-width: 767px) {
+  [data-layout="studio"] .workspace-title h1 {
+    max-width: 100%;
+    font-size: clamp(26px, 7vw, 34px);
+    overflow-wrap: anywhere;
+  }
+  [data-layout="studio"] .workspace-title { padding-right: 46%; }
+}
