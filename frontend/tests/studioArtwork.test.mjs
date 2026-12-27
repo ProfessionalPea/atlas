@@ -13,3 +13,8 @@ test("the original artwork movement and pause behavior remain", () => {
   assert.match(css, /studio-frame::before\s*\{[^}]*translate:\s*var\(--pan-x/s);
   assert.match(css, /studio-frame\[data-scene-paused\]::before\s*\{[^}]*transition:\s*none/s);
 });
+
+test("route ambience paints the full-width workspace, not the centered content column", () => {
+  assert.match(css, /\[data-layout="studio"\]\s*\{[^}]*background-image:\s*linear-gradient\([^;]*var\(--page-tone\)/s);
+  assert.doesNotMatch(css, /\[data-layout="studio"\]\s+main\s*\{[^}]*background(?:-image)?\s*:/s);
+});
