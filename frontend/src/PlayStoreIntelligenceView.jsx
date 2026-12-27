@@ -1,3 +1,4 @@
+import { catalogueQueryKey, useCatalogueRequests } from "./lib/useCatalogueRequests.js";
 import SlidingTabs from "./components/ui/SlidingTabs.jsx";
 import { atlasFetch } from "./lib/atlasFetch.js";
 import { scopedCompetitorOptions } from "./lib/catalogScopes.js";
@@ -15,17 +16,7 @@ import { KeywordPanel } from "./KeywordPanel.jsx";
 import UniversalGameDetailDrawer from "./UniversalGameDetailDrawer.jsx";
 import QuickGameLookupModal from "./QuickGameLookupModal.jsx";
 import Sparkline from "./components/play/Sparkline.jsx";
-import {
-  clearCachedCatalogue,
-  getCachedCatalogue,
-  getMemoryCatalogue,
-  getViewUiState,
-  markCatalogueValidated,
-  setCachedCatalogue,
-  setViewUiState,
-  broadcastCatalogueUpdate,
-  onCatalogueUpdate
-} from "./lib/atlasCache.js";
+import { getMemoryCatalogue, getViewUiState, setViewUiState } from "./lib/atlasCache.js";
 import {
   PLAY_SUBTAB_TO_PATH,
   resolvePlayStoreSubTab,
@@ -170,7 +161,7 @@ function PlayStoreIntelligenceView({
     });
   }, []);
 
-  const initialMem = getMemoryCatalogue("play_overview");
+  const initialMem = getMemoryCatalogue("play_paged_v1");
   const initialUi = getViewUiState("play_view", {});
 
   const [overview, setOverview] = useState(
@@ -249,6 +240,12 @@ function PlayStoreIntelligenceView({
   useEffect(() => {
     if (initialSearchQuery) {
       setSearchQuery(initialSearchQuery);
+      setAppTypeFilter("all");
+      setSelectedListId("all");
+      setSelectedPublisher("all");
+      setSelectedPricing("all");
+      setSelectedStatus("all");
+      setDurationPreset("all");
       if (onConsumeInitialSearch) onConsumeInitialSearch();
     }
   }, [initialSearchQuery, onConsumeInitialSearch]);
@@ -416,10 +413,7 @@ function PlayStoreIntelligenceView({
   const [keywordTarget, setKeywordTarget] = useState(null);
   const [isSavingList, setIsSavingList] = useState(false);
   const [isSavingPublisher, setIsSavingPublisher] = useState(false);
-  const cachedEtagRef = useRef(initialMem?.etag || null);
   const catalogSectionRef = useRef(null);
-  const overviewLengthRef = useRef(0);
-  overviewLengthRef.current = (overview?.games || []).length;
 
   const handleCopyPackageId = useCallback(async (pkg, e) => {
     if (e) e.stopPropagation();
@@ -433,140 +427,71 @@ function PlayStoreIntelligenceView({
     }
   }, []);
 
-  const loadOverview = useCallback(async (options = {}) => {
-    const forceFresh = options?.fresh === true;
-    const hasExistingData = overviewLengthRef.current > 0;
-    if (hasExistingData) setIsRefreshingOverview(true);
-    try {
-      const headers = {};
-      if (!forceFresh && cachedEtagRef.current) {
-        headers["If-None-Match"] = cachedEtagRef.current;
-      }
+  const [suspendedGamesTimeFilter, setSuspendedGamesTimeFilter] = useState("all");
+  const [suspendedGamesCompFilter, setSuspendedGamesCompFilter] = useState("all");
+  const [suspendedGamesSearch, setSuspendedGamesSearch] = useState("");
+  const [republishedTimeFilter, setRepublishedTimeFilter] = useState("all");
+  const [republishedCompFilter, setRepublishedCompFilter] = useState("all");
+  const [republishedSearch, setRepublishedSearch] = useState("");
+  // Compute active date window bounds
+  const dateWindow = useMemo(() => {
+    if (durationPreset === "all") return { active: false, startMs: null, endMs: null, label: "All Time" };
+    const now = new Date();
+    const endOfTodayMs = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999).getTime();
 
-      const res = await fetcher(`${API_BASE}/api/play/overview${forceFresh ? "?fresh=1" : ""}`, {
-        headers,
-        ...(forceFresh ? { cache: "no-store" } : {})
-      });
-
-      // 304 Not Modified: Cache is 100% up to date! 0 byte body transferred
-      if (res.status === 304) {
-        setSyncError(null);
-        lastSyncedAtRef.current = Date.now();
-        markCatalogueValidated("play_overview");
-        setLoading(false);
-        return;
-      }
-
-      if (res.status === 401) {
-        void clearCachedCatalogue("play_overview");
-        setSyncError("Session expired. Please sign in again to load live data.");
-        setLoading(false);
-        return;
-      }
-
-      if (!res.ok) {
-        setSyncError(`Live sync failed (HTTP ${res.status}). Showing cached data.`);
-        setLoading(false);
-        return;
-      }
-
-      if (res.ok) {
-        const data = await res.json();
-        const newEtag = res.headers.get("ETag");
-        if (newEtag) cachedEtagRef.current = newEtag;
-
-        const normalized = {
-          summary: data.summary || {
-            publisherCount: 0,
-            listCount: 0,
-            uniqueGames: 0,
-            totalListings: 0,
-            totalGames: 0,
-            freeGames: 0,
-            paidGames: 0,
-            freeShare: 0,
-            totalInstalls: 0,
-            totalReviews: 0,
-            countryScannedGames: 0
-          },
-          lists: data.lists || [],
-          competitorGroups: data.competitorGroups || [],
-          publishers: data.publishers || [],
-          games: data.games || [],
-          snapshots: data.snapshots || []
-        };
-
-        setSyncError(null);
-        lastSyncedAtRef.current = Date.now();
-        setOverview(normalized);
-        setActiveGameDrawer((prev) => {
-          if (!prev?.package_name) return prev;
-          const updated = (normalized.games || []).find((g) => g.package_name === prev.package_name);
-          return updated ? { ...prev, ...updated } : prev;
-        });
-        void setCachedCatalogue("play_overview", normalized, newEtag);
-        broadcastCatalogueUpdate("play", newEtag);
-      }
-    } catch (err) {
-      console.error("Failed to load Play Store overview:", err);
-      setSyncError(`Could not reach Atlas server (${err?.message || "network error"}). Showing cached data.`);
-    } finally {
-      setLoading(false);
-      setIsRefreshingOverview(false);
+    if (durationPreset === "today") {
+      const startOfTodayMs = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).getTime();
+      return { active: true, startMs: startOfTodayMs, endMs: endOfTodayMs, label: "Today (Last 24h)" };
     }
-  }, [fetcher]);
 
-  // Instant render from L1 Memory / IndexedDB + Stale-While-Revalidate + Multi-tab sync
-  useEffect(() => {
-    let isMounted = true;
+    if (durationPreset === "custom") {
+      const sMs = customStartDate ? new Date(`${customStartDate}T00:00:00Z`).getTime() : null;
+      const eMs = customEndDate ? new Date(`${customEndDate}T23:59:59Z`).getTime() : null;
+      if (!sMs && !eMs) return { active: false, startMs: null, endMs: null, label: "Custom Range" };
+      return {
+        active: true,
+        startMs: sMs,
+        endMs: eMs,
+        label: `${customStartDate || "Start"} → ${customEndDate || "Now"}`
+      };
+    }
 
-    (async () => {
-      const mem = getMemoryCatalogue("play_overview");
-      if (mem?.data) {
-        if (mem.etag && !cachedEtagRef.current) cachedEtagRef.current = mem.etag;
-        if (Date.now() - (mem.lastValidatedAt || 0) >= 15000) {
-          void loadOverview();
-        }
-        return;
-      }
-
-      // Cold start: hydrate from IndexedDB BEFORE firing network request so ETag is included
-      const cached = await getCachedCatalogue("play_overview");
-      if (isMounted && cached?.data) {
-        setOverview(cached.data);
-        if (cached.etag) cachedEtagRef.current = cached.etag;
-        setLoading(false);
-      }
-      if (isMounted) {
-        void loadOverview();
-      }
-    })();
-
-    // Multi-tab synchronization: if another tab updates the data, refresh silently
-    const unsubscribe = onCatalogueUpdate((msg) => {
-      if (msg.platform === "play") {
-        getCachedCatalogue("play_overview").then((fresh) => {
-          if (isMounted && fresh?.data) {
-            setOverview(fresh.data);
-            if (fresh.etag) cachedEtagRef.current = fresh.etag;
-          }
-        });
-      }
-    });
-
-    const onVisibility = () => {
-      if (document.visibilityState === "visible" && Date.now() - (lastSyncedAtRef.current || 0) > 60000) {
-        void loadOverview();
-      }
+    const daysMap = { "7d": 7, "14d": 14, "30d": 30, "90d": 90, "6m": 182, "1y": 365 };
+    const labelsMap = {
+      "7d": "Last 7 Days",
+      "14d": "Last 14 Days",
+      "30d": "Last 30 Days",
+      "90d": "Last 90 Days",
+      "6m": "Last 6 Months",
+      "1y": "Last 1 Year"
     };
-    document.addEventListener("visibilitychange", onVisibility);
+    const days = daysMap[durationPreset] || 30;
+    const startMs = endOfTodayMs - days * 86400 * 1000;
+    return { active: true, startMs, endMs: endOfTodayMs, label: labelsMap[durationPreset] || "Selected Period" };
+  }, [durationPreset, customStartDate, customEndDate]);
 
-    return () => {
-      isMounted = false;
-      unsubscribe();
-      document.removeEventListener("visibilitychange", onVisibility);
-    };
-  }, [loadOverview]);
+  const statusSince = useMemo(() => {
+    const preset = appTypeFilter === "suspended_games" ? suspendedGamesTimeFilter : republishedTimeFilter;
+    const days = { today: 1, "7d": 7, "14d": 14, "30d": 30, "90d": 90 }[preset];
+    return days ? Date.now() - days * 86400000 : null;
+  }, [appTypeFilter, suspendedGamesTimeFilter, republishedTimeFilter]);
+  const queryKey = catalogueQueryKey({
+    appTypeFilter, selectedListId, selectedPublisher, selectedPricing, searchQuery, sortBy,
+    dateBasis, dateWindow, includeUnknownDates,
+    selectedStatus,
+    ...(appTypeFilter === "suspended_games" ? { statusSearch: suspendedGamesSearch, statusComp: suspendedGamesCompFilter, statusTime: suspendedGamesTimeFilter, statusSince } :
+      appTypeFilter === "republished_games" ? { statusSearch: republishedSearch, statusComp: republishedCompFilter, statusTime: republishedTimeFilter, statusSince } : {}),
+    batch: isAdmin && showCountryBatchModal, batchDays: countryBatchReleaseDays
+  });
+  const { loadOverview, loadMore, downloadCsv, matchesQuery, pending: cataloguePending, error: catalogueError, appending } = useCatalogueRequests({
+    platform: "play", queryKey, initialLimit: 100, fetcher, overview, setOverview, setLoading, setRefreshing: setIsRefreshingOverview,
+    setError: setSyncError, lastSyncedAtRef,
+    onRows: games => setActiveGameDrawer(prev => {
+      if (!prev?.package_name) return prev;
+      const updated = games.find(g => g.package_name === prev.package_name && (!prev.publisher_id || g.publisher_id === prev.publisher_id));
+      return updated ? { ...prev, ...updated } : prev;
+    })
+  });
 
   const lastCompletedPublishersRef = useRef(0);
   const lastCompletedCountriesRef = useRef(0);
@@ -934,28 +859,22 @@ function PlayStoreIntelligenceView({
   const [suspendedCompetitorFilter, setSuspendedCompetitorFilter] = useState("all");
   const [suspendedSearch, setSuspendedSearch] = useState("");
 
-  const [suspendedGamesTimeFilter, setSuspendedGamesTimeFilter] = useState("all");
-  const [suspendedGamesCompFilter, setSuspendedGamesCompFilter] = useState("all");
-  const [suspendedGamesSearch, setSuspendedGamesSearch] = useState("");
-  const [republishedTimeFilter, setRepublishedTimeFilter] = useState("all");
-  const [republishedCompFilter, setRepublishedCompFilter] = useState("all");
-  const [republishedSearch, setRepublishedSearch] = useState("");
   const [checkingAvailability, setCheckingAvailability] = useState(false);
 
   const suspendedGames = useMemo(
-    () => (overview.games || []).filter((g) => Boolean(g.is_suspended) || g.release_status === "SUSPENDED"),
-    [overview.games]
+    () => overview.pagination ? (appTypeFilter === "suspended_games" && matchesQuery ? overview.games : []) : (overview.games || []).filter((g) => Boolean(g.is_suspended) || g.release_status === "SUSPENDED"),
+    [overview.games, overview.pagination, appTypeFilter, matchesQuery]
   );
 
   const republishedGames = useMemo(
-    () =>
+    () => overview.pagination ? (appTypeFilter === "republished_games" && matchesQuery ? overview.games : []) :
       (overview.games || []).filter(
         (g) =>
           !g.is_suspended &&
           g.release_status !== "SUSPENDED" &&
           (Boolean(g.was_previously_suspended) || Boolean(g.republished_at) || Number(g.republish_count) > 0)
       ),
-    [overview.games]
+    [overview.games, overview.pagination, appTypeFilter, matchesQuery]
   );
 
   const matchesTimeWindow = useCallback((isoDate, preset) => {
@@ -968,6 +887,7 @@ function PlayStoreIntelligenceView({
   }, []);
 
   const suspendedGamesByComp = useMemo(() => {
+    if (overview.pagination) return overview.pagination.suspendedByComp;
     const map = new Map();
     for (const g of suspendedGames) {
       const c = g.competitor_name || "Ungrouped";
@@ -979,6 +899,7 @@ function PlayStoreIntelligenceView({
   }, [suspendedGames]);
 
   const filteredSuspendedGames = useMemo(() => {
+    if (overview.pagination) return suspendedGames;
     const q = suspendedGamesSearch.trim().toLowerCase();
     return suspendedGames
       .filter((g) => {
@@ -995,6 +916,7 @@ function PlayStoreIntelligenceView({
   }, [suspendedGames, suspendedGamesCompFilter, suspendedGamesTimeFilter, suspendedGamesSearch, matchesTimeWindow]);
 
   const republishedByComp = useMemo(() => {
+    if (overview.pagination) return overview.pagination.republishedByComp;
     const map = new Map();
     for (const g of republishedGames) {
       const c = g.competitor_name || "Ungrouped";
@@ -1006,6 +928,7 @@ function PlayStoreIntelligenceView({
   }, [republishedGames]);
 
   const filteredRepublishedGames = useMemo(() => {
+    if (overview.pagination) return republishedGames;
     const q = republishedSearch.trim().toLowerCase();
     return republishedGames
       .filter((g) => {
@@ -1020,6 +943,11 @@ function PlayStoreIntelligenceView({
       })
       .sort((a, b) => String(b.republished_at || "").localeCompare(String(a.republished_at || "")));
   }, [republishedGames, republishedCompFilter, republishedTimeFilter, republishedSearch, matchesTimeWindow]);
+
+  const suspendedTotal = overview.pagination?.suspendedTotal ?? suspendedGames.length;
+  const republishedTotal = overview.pagination?.republishedTotal ?? republishedGames.length;
+  const suspendedFilteredTotal = overview.pagination ? (appTypeFilter === "suspended_games" && matchesQuery ? overview.pagination.total : 0) : filteredSuspendedGames.length;
+  const republishedFilteredTotal = overview.pagination ? (appTypeFilter === "republished_games" && matchesQuery ? overview.pagination.total : 0) : filteredRepublishedGames.length;
 
   const handleRunAvailabilityCheck = useCallback(async () => {
     if (!isAdmin || checkingAvailability) return;
@@ -1113,6 +1041,7 @@ function PlayStoreIntelligenceView({
 
   // Total games vs apps counts for header tabs
   const appCounts = useMemo(() => {
+    if (overview.pagination) return overview.pagination.appCounts;
     let games = 0;
     let apps = 0;
     for (const g of overview.games || []) {
@@ -1145,43 +1074,6 @@ function PlayStoreIntelligenceView({
     }).length;
   }, [overview.publishers]);
 
-  // Compute active date window bounds
-  const dateWindow = useMemo(() => {
-    if (durationPreset === "all") return { active: false, startMs: null, endMs: null, label: "All Time" };
-    const now = new Date();
-    const endOfTodayMs = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999).getTime();
-
-    if (durationPreset === "today") {
-      const startOfTodayMs = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).getTime();
-      return { active: true, startMs: startOfTodayMs, endMs: endOfTodayMs, label: "Today (Last 24h)" };
-    }
-
-    if (durationPreset === "custom") {
-      const sMs = customStartDate ? new Date(`${customStartDate}T00:00:00Z`).getTime() : null;
-      const eMs = customEndDate ? new Date(`${customEndDate}T23:59:59Z`).getTime() : null;
-      if (!sMs && !eMs) return { active: false, startMs: null, endMs: null, label: "Custom Range" };
-      return {
-        active: true,
-        startMs: sMs,
-        endMs: eMs,
-        label: `${customStartDate || "Start"} → ${customEndDate || "Now"}`
-      };
-    }
-
-    const daysMap = { "7d": 7, "14d": 14, "30d": 30, "90d": 90, "6m": 182, "1y": 365 };
-    const labelsMap = {
-      "7d": "Last 7 Days",
-      "14d": "Last 14 Days",
-      "30d": "Last 30 Days",
-      "90d": "Last 90 Days",
-      "6m": "Last 6 Months",
-      "1y": "Last 1 Year"
-    };
-    const days = daysMap[durationPreset] || 30;
-    const startMs = endOfTodayMs - days * 86400 * 1000;
-    return { active: true, startMs, endMs: endOfTodayMs, label: labelsMap[durationPreset] || "Selected Period" };
-  }, [durationPreset, customStartDate, customEndDate]);
-
   // Helper to evaluate whether a game matches the selected date filter
   const evaluateGameDate = useCallback(
     (g) => {
@@ -1208,6 +1100,7 @@ function PlayStoreIntelligenceView({
 
   // Scope games to current list AND/OR selected account, then compute both all-time and period metrics
   const scopedStats = useMemo(() => {
+    if (overview.pagination) return overview.pagination.scopedStats;
     const inScopeGames = (overview.games || []).filter((g) => {
       if (appTypeFilter === "game" && !isGameItem(g)) return false;
       if (appTypeFilter === "app" && isGameItem(g)) return false;
@@ -1260,6 +1153,7 @@ function PlayStoreIntelligenceView({
 
   // Per-publisher stats dynamically computed for the active date filter and app/game mode
   const filteredGames = useMemo(() => {
+    if (overview.pagination) return matchesQuery ? overview.games : [];
     const q = searchQuery.trim().toLowerCase();
     return (overview.games || [])
       .filter((g) => {
@@ -1308,7 +1202,7 @@ function PlayStoreIntelligenceView({
         );
       });
   }, [
-    overview.games,
+    overview.games, overview.pagination, matchesQuery,
     visiblePublisherNames,
     selectedPublisher,
     selectedPricing,
@@ -1322,14 +1216,19 @@ function PlayStoreIntelligenceView({
     appTypeFilter
   ]);
 
-  const gamesByPublisher = useMemo(() => {
+  const catalogueTotal = overview.pagination ? (matchesQuery ? overview.pagination.total : 0) : filteredGames.length;
+  const displayedCount = overview.pagination ? filteredGames.length : Math.min(filteredGames.length, visibleRowCount);
+  const displayedGames = overview.pagination ? filteredGames : filteredGames.slice(0, visibleRowCount);
+  const moreRows = overview.pagination ? Boolean(matchesQuery && overview.pagination.hasMore) : filteredGames.length > visibleRowCount;
+  const showMore = count => overview.pagination ? loadMore(count) : setVisibleRowCount(c => c + count);
+  const showAll = () => overview.pagination ? loadMore(0, true) : setVisibleRowCount(filteredGames.length);
+
+  const gameCountByPublisher = useMemo(() => {
+    if (overview.pagination) return new Map(overview.pagination.publisherCounts);
     const map = new Map();
-    for (const g of overview.games || []) {
-      if (!map.has(g.publisher_name)) map.set(g.publisher_name, []);
-      map.get(g.publisher_name).push(g);
-    }
+    for (const g of overview.games || []) map.set(g.publisher_name, (map.get(g.publisher_name) || 0) + 1);
     return map;
-  }, [overview.games]);
+  }, [overview.games, overview.pagination]);
 
   const selectedPublisherObj = useMemo(
     () => (overview.publishers || []).find((p) => p.publisher_name === selectedPublisher) || null,
@@ -1354,7 +1253,7 @@ function PlayStoreIntelligenceView({
     ];
 
     visiblePublishers.forEach((pub) => {
-      const gCount = gamesByPublisher.get(pub.publisher_name)?.length ?? pub.total_games ?? pub.game_count ?? 0;
+      const gCount = gameCountByPublisher.get(pub.publisher_name) ?? pub.total_games ?? pub.game_count ?? 0;
       list.push({
         value: pub.publisher_name,
         label: getDisplayName(pub.publisher_name),
@@ -1366,7 +1265,7 @@ function PlayStoreIntelligenceView({
     });
 
     return list;
-  }, [visiblePublishers, gamesByPublisher, getDisplayName]);
+  }, [visiblePublishers, gameCountByPublisher, getDisplayName]);
 
   const pricingSelectOptions = useMemo(
     () => [
@@ -1885,13 +1784,12 @@ function PlayStoreIntelligenceView({
               };
             });
             const nextOverview = { ...prev, games: nextGames };
-            if (!batch) void setCachedCatalogue("play_overview", nextOverview, cachedEtagRef.current);
             return nextOverview;
           });
           setActiveGameDrawer((prev) => (prev && prev.package_name === pkg ? { ...prev, ...freshGame } : prev));
         }
         if (!batch) {
-          await loadOverview();
+          await loadOverview({ fresh: true });
           AtlasFeedback.toast(`Refreshed ${data?.game?.title || pkg}.`, { tone: "success" });
         }
         return true;
@@ -2044,6 +1942,11 @@ function PlayStoreIntelligenceView({
 
   const countryBatchPreviewCounts = useMemo(() => {
     if (!showCountryBatchModal) return null;
+    if (overview.pagination) {
+      const counts = matchesQuery ? overview.pagination.batchCounts : null;
+      if (!counts) return null;
+      return { ...counts, selected: counts[countryBatchScope] ?? counts.all };
+    }
     const days = Number(countryBatchReleaseDays) || 0;
     let cutoffIso = null;
     if (days > 0) {
@@ -2096,7 +1999,7 @@ function PlayStoreIntelligenceView({
     showCountryBatchModal,
     countryBatchReleaseDays,
     countryBatchScope,
-    overview.games,
+    overview.games, overview.pagination, matchesQuery,
     activeListObj,
     visiblePublisherNames,
     selectedPublisherObj
@@ -2363,7 +2266,17 @@ function PlayStoreIntelligenceView({
     }
   };
 
-  const exportCsv = () => {
+  const exportCsv = async () => {
+    if (overview.pagination) {
+      try {
+        await downloadCsv();
+        AtlasFeedback.toast("Exported all matching titles to CSV.", { tone: "success" });
+      } catch (err) {
+        AtlasFeedback.toast(err.message || "CSV export failed.", { tone: "danger" });
+      }
+      return;
+    }
+
     const headers = [
       "Display Name",
       "Play Store Publisher",
@@ -2498,7 +2411,7 @@ function PlayStoreIntelligenceView({
               : "text-text-muted hover:text-text-main border-transparent"
           }`}
         >
-          All ({overview.games.length.toLocaleString()})
+          All ({appCounts.total.toLocaleString()})
         </a>
         <a
           href={PLAY_SUBTAB_TO_PATH.game}
@@ -2566,7 +2479,7 @@ function PlayStoreIntelligenceView({
           }`}
         >
           <AtlasIcon name="unpublished" size={15} className="text-sem-warning" />
-          Suspended Games ({suspendedGames.length.toLocaleString()})
+          Suspended Games ({suspendedTotal.toLocaleString()})
         </a>
         <a
           href={PLAY_SUBTAB_TO_PATH.republished_games}
@@ -2583,7 +2496,7 @@ function PlayStoreIntelligenceView({
           }`}
         >
           <AtlasIcon name="restore" size={15} className="text-sem-success" />
-          Republished ({republishedGames.length.toLocaleString()})
+          Republished ({republishedTotal.toLocaleString()})
         </a>
       </SlidingTabs>
 
@@ -3570,7 +3483,7 @@ function PlayStoreIntelligenceView({
           ) : (
             <div className="divide-y divide-border-subtle border border-border-subtle rounded-xl overflow-hidden">
               {filteredSuspendedPublishers.map((pub) => {
-                const pubGames = gamesByPublisher.get(pub.publisher_name) || [];
+                const pubGameCount = gameCountByPublisher.get(pub.publisher_name) ?? Number(pub.total_games || 0);
                 const compNames = Array.isArray(pub.competitor_names) ? pub.competitor_names : [];
                 return (
                   <div
@@ -3583,7 +3496,7 @@ function PlayStoreIntelligenceView({
                           {getDisplayName(pub.publisher_name)}
                         </span>
                         {compNames[0] && <Badge tone="accent">{compNames[0]}</Badge>}
-                        <Badge tone="danger">Suspended ({pubGames.length} unpublished)</Badge>
+                        <Badge tone="danger">Suspended ({pubGameCount} unpublished)</Badge>
                       </div>
                       <div className="text-xs text-text-muted mt-1 flex flex-wrap items-center gap-3">
                         {pub.account_suspended_at && (
@@ -3631,7 +3544,7 @@ function PlayStoreIntelligenceView({
             <div>
               <h2 className="text-[15px] font-semibold text-text-main flex items-center gap-2">
                 <AtlasIcon name="unpublished" size={17} className="text-sem-warning" />
-                <span>Suspended / Unpublished Games ({filteredSuspendedGames.length} of {suspendedGames.length})</span>
+                <span>Suspended / Unpublished Games ({suspendedFilteredTotal} of {suspendedTotal})</span>
               </h2>
               <p className="text-xs text-text-muted mt-0.5">
                 Games detected as unpublished/404 on Google Play. Atlas checks daily for newly suspended titles and republishes.
@@ -3665,7 +3578,7 @@ function PlayStoreIntelligenceView({
                 value={suspendedGamesCompFilter}
                 onChange={(val) => setSuspendedGamesCompFilter(val)}
                 options={[
-                  { value: "all", label: `All Competitors (${suspendedGames.length})`, icon: "public" },
+                  { value: "all", label: `All Competitors (${suspendedTotal})`, icon: "public" },
                   ...suspendedGamesByComp.map((c) => ({ value: c.name, label: `${c.name} (${c.count})`, icon: "folder" }))
                 ]}
                 ariaLabel="Filter suspended games by competitor"
@@ -3681,7 +3594,11 @@ function PlayStoreIntelligenceView({
             </div>
           </div>
 
-          {filteredSuspendedGames.length === 0 ? (
+          {loading || (cataloguePending && !matchesQuery) ? (
+            <TableSkeleton rows={6} cols={6} />
+          ) : catalogueError && !matchesQuery ? (
+            <div role="alert" className="py-8 text-center text-sm text-text-muted">{catalogueError} <button className="underline" onClick={() => loadOverview()}>Retry</button></div>
+          ) : filteredSuspendedGames.length === 0 ? (
             <div className="py-12 text-center text-sm text-text-muted border border-dashed border-border-subtle rounded-xl">
               No suspended games match the selected filters.
             </div>
@@ -3699,7 +3616,7 @@ function PlayStoreIntelligenceView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border-subtle">
-                  {filteredSuspendedGames.slice(0, 200).map((g) => (
+                  {(overview.pagination ? filteredSuspendedGames : filteredSuspendedGames.slice(0, 200)).map((g) => (
                     <tr
                       key={`susp-${g.package_name}-${g.publisher_id || g.publisher_name}`}
                       onClick={() => setActiveGameDrawer(g)}
@@ -3731,6 +3648,12 @@ function PlayStoreIntelligenceView({
               </table>
             </div>
           )}
+          {overview.pagination && matchesQuery && overview.pagination.hasMore && (
+            <div className="flex justify-between items-center text-xs text-text-muted">
+              <span>Showing {overview.games.length.toLocaleString()} of {overview.pagination.total.toLocaleString()} titles</span>
+              <button type="button" disabled={cataloguePending} onClick={() => loadMore(150)} className="h-8 px-3 rounded-lg bg-input-bg border border-border-subtle text-text-main">Show +150 More</button>
+            </div>
+          )}
         </div>
       )}
 
@@ -3741,7 +3664,7 @@ function PlayStoreIntelligenceView({
             <div>
               <h2 className="text-[15px] font-semibold text-text-main flex items-center gap-2">
                 <AtlasIcon name="restore" size={17} className="text-sem-success" />
-                <span>Republished Games ({filteredRepublishedGames.length} of {republishedGames.length})</span>
+                <span>Republished Games ({republishedFilteredTotal} of {republishedTotal})</span>
               </h2>
               <p className="text-xs text-text-muted mt-0.5">
                 Games that were previously unpublished/suspended on Google Play and later came back live.
@@ -3763,7 +3686,7 @@ function PlayStoreIntelligenceView({
                 value={republishedCompFilter}
                 onChange={(val) => setRepublishedCompFilter(val)}
                 options={[
-                  { value: "all", label: `All Competitors (${republishedGames.length})`, icon: "public" },
+                  { value: "all", label: `All Competitors (${republishedTotal})`, icon: "public" },
                   ...republishedByComp.map((c) => ({ value: c.name, label: `${c.name} (${c.count})`, icon: "folder" }))
                 ]}
                 ariaLabel="Filter republished games by competitor"
@@ -3779,7 +3702,11 @@ function PlayStoreIntelligenceView({
             </div>
           </div>
 
-          {filteredRepublishedGames.length === 0 ? (
+          {loading || (cataloguePending && !matchesQuery) ? (
+            <TableSkeleton rows={6} cols={6} />
+          ) : catalogueError && !matchesQuery ? (
+            <div role="alert" className="py-8 text-center text-sm text-text-muted">{catalogueError} <button className="underline" onClick={() => loadOverview()}>Retry</button></div>
+          ) : filteredRepublishedGames.length === 0 ? (
             <div className="py-12 text-center text-sm text-text-muted border border-dashed border-border-subtle rounded-xl">
               No republished games detected yet.
             </div>
@@ -3797,7 +3724,7 @@ function PlayStoreIntelligenceView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border-subtle">
-                  {filteredRepublishedGames.slice(0, 200).map((g) => (
+                  {(overview.pagination ? filteredRepublishedGames : filteredRepublishedGames.slice(0, 200)).map((g) => (
                     <tr
                       key={`repub-${g.package_name}-${g.publisher_id || g.publisher_name}`}
                       onClick={() => setActiveGameDrawer(g)}
@@ -3832,6 +3759,12 @@ function PlayStoreIntelligenceView({
               </table>
             </div>
           )}
+          {overview.pagination && matchesQuery && overview.pagination.hasMore && (
+            <div className="flex justify-between items-center text-xs text-text-muted">
+              <span>Showing {overview.games.length.toLocaleString()} of {overview.pagination.total.toLocaleString()} titles</span>
+              <button type="button" disabled={cataloguePending} onClick={() => loadMore(150)} className="h-8 px-3 rounded-lg bg-input-bg border border-border-subtle text-text-main">Show +150 More</button>
+            </div>
+          )}
         </div>
       )}
 
@@ -3846,7 +3779,7 @@ function PlayStoreIntelligenceView({
             <h2 className="text-[15px] font-semibold text-text-main flex flex-wrap items-center gap-2 tabular-nums">
               <span>
                 {appTypeFilter === "app" ? "Play Store Apps" : appTypeFilter === "game" ? "Play Store Games" : "Play Store Catalog"}{" "}
-                ({filteredGames.length.toLocaleString()})
+                ({catalogueTotal.toLocaleString()})
               </span>
               {appTypeFilter !== "all" && (
                 <Badge tone="success" className="capitalize">
@@ -3948,7 +3881,7 @@ function PlayStoreIntelligenceView({
                     if (!await handleRefreshSingleGame(pkg, null, { batch: true })) failed.push(pkg);
                     setRefreshProgress(progress => ({ ...progress, done: progress.done + 1 }));
                   }
-                  await loadOverview();
+                  await loadOverview({ fresh: true });
                   setSelectedPkgSet(new Set(failed));
                   AtlasFeedback.toast(`Refreshed ${packages.length - failed.length} of ${packages.length} titles.${failed.length ? " Retry the remaining selection." : ""}`,
                     { tone: failed.length ? "warning" : "success" });
@@ -3961,7 +3894,15 @@ function PlayStoreIntelligenceView({
               className="h-8 px-3 rounded-lg bg-surface-solid border border-border-subtle">Clear selection</button>
           </div>
         )}
-        {loading ? (
+        {cataloguePending && <span className="text-xs text-text-muted" role="status">{appending ? "Loading more titles…" : "Updating catalogue results…"}</span>}
+        {!loading && !cataloguePending && !catalogueError && matchesQuery && catalogueTotal === 0 && (
+          <div className="py-5 text-center text-sm text-text-muted" role="status">No titles match the selected filters.</div>
+        )}
+        {catalogueError && !matchesQuery ? (
+          <div role="alert" className="py-8 text-center text-sm text-text-muted">
+            {catalogueError} <button className="underline text-link" onClick={() => loadOverview()}>Retry</button>
+          </div>
+        ) : loading || (cataloguePending && !matchesQuery) ? (
           <TableSkeleton rows={8} cols={isAdmin ? 10 : 9} />
         ) : (
           <>
@@ -3976,11 +3917,11 @@ function PlayStoreIntelligenceView({
                         title="Select visible games for refresh"
                         disabled={refreshingSelected}
                         checked={
-                          filteredGames.slice(0, visibleRowCount).length > 0 &&
-                          filteredGames.slice(0, visibleRowCount).every((g) => selectedPkgSet.has(g.package_name))
+                          displayedGames.length > 0 &&
+                          displayedGames.every((g) => selectedPkgSet.has(g.package_name))
                         }
                         onChange={(e) => {
-                          const visible = filteredGames.slice(0, visibleRowCount);
+                          const visible = displayedGames;
                           setSelectedPkgSet((prev) => {
                             const next = new Set(prev);
                             if (e.target.checked) visible.forEach((g) => next.add(g.package_name));
@@ -4050,7 +3991,7 @@ function PlayStoreIntelligenceView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border-subtle">
-                  {filteredGames.slice(0, visibleRowCount).map((g) => {
+                  {displayedGames.map((g) => {
                     const isRefreshing = refreshingPkg === g.package_name;
                     const releaseStatus = getAppReleaseStatus(g);
                     return (
@@ -4333,26 +4274,26 @@ function PlayStoreIntelligenceView({
                 </tbody>
               </table>
             </div>
-            {filteredGames.length > visibleRowCount && (
+            {moreRows && (
               <div className="flex items-center justify-between gap-2 pt-1 text-xs text-text-muted">
                 <span className="tabular-nums">
-                  Showing <strong className="text-text-main">{visibleRowCount}</strong> of{" "}
-                  <strong className="text-text-main">{filteredGames.length.toLocaleString()}</strong> titles
+                  Showing <strong className="text-text-main">{displayedCount.toLocaleString()}</strong> of{" "}
+                  <strong className="text-text-main">{catalogueTotal.toLocaleString()}</strong> titles
                 </span>
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setVisibleRowCount((c) => c + 150)}
+                    onClick={() => showMore(150)} disabled={cataloguePending}
                     className="h-8 px-3 rounded-lg bg-input-bg hover:bg-surface-solid border border-border-subtle text-text-main font-medium transition"
                   >
                     Show +150 More
                   </button>
                   <button
                     type="button"
-                    onClick={() => setVisibleRowCount(filteredGames.length)}
+                    onClick={showAll} disabled={cataloguePending}
                     className="h-8 px-3 rounded-lg bg-input-bg hover:bg-surface-solid border border-border-subtle text-text-muted hover:text-text-main font-medium transition"
                   >
-                    Show All ({filteredGames.length.toLocaleString()})
+                    Show All ({catalogueTotal.toLocaleString()})
                   </button>
                 </div>
               </div>

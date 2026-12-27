@@ -1,3 +1,4 @@
+import { catalogueQueryKey, useCatalogueRequests } from "./lib/useCatalogueRequests.js";
 import SlidingTabs from "./components/ui/SlidingTabs.jsx";
 import { atlasFetch } from "./lib/atlasFetch.js";
 import { scopedCompetitorOptions } from "./lib/catalogScopes.js";
@@ -22,16 +23,7 @@ import {
   ScanProgressBanner,
   TableSkeleton
 } from "./components/ui/UiPrimitives.jsx";
-import {
-  getCachedCatalogue,
-  setCachedCatalogue,
-  getMemoryCatalogue,
-  markCatalogueValidated,
-  getViewUiState,
-  setViewUiState,
-  broadcastCatalogueUpdate,
-  onCatalogueUpdate
-} from "./lib/atlasCache.js";
+import { getMemoryCatalogue, getViewUiState, setViewUiState } from "./lib/atlasCache.js";
 import {
   AMAZON_SUBTAB_TO_PATH,
   resolveAmazonSubTab,
@@ -165,7 +157,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
   }, []);
 
   const [initialCacheSnap] = useState(() => ({
-    mem: getMemoryCatalogue("amazon_overview"),
+    mem: getMemoryCatalogue("amazon_paged_v1"),
     ui: getViewUiState("amazon_view", {})
   }));
 
@@ -311,10 +303,6 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
   }, []);
   const [visibleRowCount, setVisibleRowCount] = useState(() => initialCacheSnap.ui.visibleRowCount ?? 150);
   const catalogSectionRef = useRef(null);
-  const overviewLengthRef = useRef(
-    (initialCacheSnap.mem?.data?.games?.length || 0) + (initialCacheSnap.mem?.data?.publishers?.length || 0)
-  );
-  const cachedEtagRef = useRef(initialCacheSnap.mem?.etag || null);
 
   useEffect(() => {
     setViewUiState("amazon_view", {
@@ -347,10 +335,6 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
   ]);
 
   useEffect(() => {
-    overviewLengthRef.current = (overview.games || []).length + (overview.publishers || []).length;
-  }, [overview.games, overview.publishers]);
-
-  useEffect(() => {
     setShowAllPublishers(false);
   }, [selectedListId, appTypeFilter]);
 
@@ -381,105 +365,38 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
     }
   }, []);
 
-  const loadOverview = useCallback(async (_options = {}) => {
-    const hasExistingData = overviewLengthRef.current > 0;
-    if (hasExistingData) setIsRefreshingOverview(true);
-    try {
-      const headers = {};
-      if (cachedEtagRef.current) {
-        headers["If-None-Match"] = cachedEtagRef.current;
-      }
+  // Compute active date window bounds
+  const dateWindow = useMemo(() => {
+    if (durationPreset === "all") return { active: false, startMs: null, endMs: null, label: "All Time" };
+    const now = new Date();
+    const endOfTodayMs = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999).getTime();
 
-      const res = await fetcher(`${API_BASE}/api/amazon/overview`, {
-        headers
-      });
-
-      if (res.status === 304) {
-        markCatalogueValidated("amazon_overview");
-        setLoading(false);
-        return;
-      }
-
-      if (res.ok) {
-        const data = await res.json();
-        const newEtag = res.headers.get("ETag");
-        if (newEtag) cachedEtagRef.current = newEtag;
-
-        const normalized = {
-          summary: data.summary || {
-            publisherCount: 0,
-            listCount: 0,
-            uniqueGames: 0,
-            totalListings: 0,
-            totalGames: 0,
-            freeGames: 0,
-            paidGames: 0,
-            unknownGames: 0,
-            freeShare: 0,
-            totalReviews: 0
-          },
-          lists: data.lists || [],
-          publishers: data.publishers || [],
-          games: data.games || [],
-          snapshots: data.snapshots || [],
-          competitorGroups: data.competitorGroups || []
-        };
-
-        setOverview(normalized);
-        void setCachedCatalogue("amazon_overview", normalized, newEtag);
-        broadcastCatalogueUpdate("amazon", newEtag);
-      }
-    } catch (err) {
-      console.error("Failed to load Amazon overview:", err);
-    } finally {
-      setLoading(false);
-      setIsRefreshingOverview(false);
+    if (durationPreset === "custom") {
+      const sMs = customStartDate ? new Date(`${customStartDate}T00:00:00Z`).getTime() : null;
+      const eMs = customEndDate ? new Date(`${customEndDate}T23:59:59Z`).getTime() : null;
+      if (!sMs && !eMs) return { active: false, startMs: null, endMs: null, label: "Custom Range" };
+      return {
+        active: true,
+        startMs: sMs,
+        endMs: eMs,
+        label: `${customStartDate || "Start"} → ${customEndDate || "Now"}`
+      };
     }
-  }, [fetcher]);
 
-  // Instant render from L1 memory / IndexedDB + Stale-While-Revalidate + Multi-tab sync
-  useEffect(() => {
-    let isMounted = true;
+    const daysMap = { today: 1, "7d": 7, "14d": 14, "30d": 30, "90d": 90, "6m": 182, "1y": 365 };
+    const labelsMap = { today: "Today / Last 24h", "7d": "Last 7 Days", "14d": "Last 14 Days", "30d": "Last 30 Days", "90d": "Last 90 Days", "6m": "Last 6 Months", "1y": "Last 1 Year" };
+    const days = daysMap[durationPreset] || 30;
+    const startMs = endOfTodayMs - days * 86400 * 1000;
+    return { active: true, startMs, endMs: endOfTodayMs, label: labelsMap[durationPreset] || "Selected Period" };
+  }, [durationPreset, customStartDate, customEndDate]);
 
-    const init = async () => {
-      const mem = getMemoryCatalogue("amazon_overview");
-      if (mem?.data) {
-        if (mem.etag) cachedEtagRef.current = mem.etag;
-        setLoading(false);
-        if (mem.validatedAt && Date.now() - mem.validatedAt < 15000) {
-          return;
-        }
-      } else {
-        const cached = await getCachedCatalogue("amazon_overview");
-        if (!isMounted) return;
-        if (cached?.data) {
-          setOverview(cached.data);
-          if (cached.etag) cachedEtagRef.current = cached.etag;
-          setLoading(false);
-        }
-      }
-      if (isMounted) loadOverview();
-    };
-
-    void init();
-
-    const unsubscribe = onCatalogueUpdate((msg) => {
-      if (msg.platform === "amazon") {
-        getCachedCatalogue("amazon_overview").then((fresh) => {
-          if (isMounted && fresh?.data) {
-            setOverview(fresh.data);
-            if (fresh.etag) cachedEtagRef.current = fresh.etag;
-          }
-        });
-      }
-    });
-
-    return () => {
-      isMounted = false;
-      unsubscribe();
-    };
-  }, [loadOverview]);
-
+  const queryKey = catalogueQueryKey({
+    appTypeFilter, selectedListId, selectedPublisher, selectedPricing, searchQuery, sortBy,
+    dateBasis, dateWindow, includeUnknownDates,
+  });
+  const { loadOverview, loadMore, downloadCsv, matchesQuery, pending: cataloguePending, error: catalogueError, appending } = useCatalogueRequests({
+    platform: "amazon", queryKey, initialLimit: 150, fetcher, overview, setOverview, setLoading, setRefreshing: setIsRefreshingOverview,
+  });
   const lastCompletedPublishersRef = useRef(0);
   const lastMidScanRefreshAtRef = useRef(0);
   const consecutivePollErrorsRef = useRef(0);
@@ -688,6 +605,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
 
   // Total games vs apps counts for header tabs
   const appCounts = useMemo(() => {
+    if (overview.pagination) return overview.pagination.appCounts;
     let games = 0;
     let apps = 0;
     for (const g of overview.games || []) {
@@ -696,31 +614,6 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
     }
     return { games, apps, total: (overview.games || []).length };
   }, [overview.games]);
-
-  // Compute active date window bounds
-  const dateWindow = useMemo(() => {
-    if (durationPreset === "all") return { active: false, startMs: null, endMs: null, label: "All Time" };
-    const now = new Date();
-    const endOfTodayMs = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999).getTime();
-
-    if (durationPreset === "custom") {
-      const sMs = customStartDate ? new Date(`${customStartDate}T00:00:00Z`).getTime() : null;
-      const eMs = customEndDate ? new Date(`${customEndDate}T23:59:59Z`).getTime() : null;
-      if (!sMs && !eMs) return { active: false, startMs: null, endMs: null, label: "Custom Range" };
-      return {
-        active: true,
-        startMs: sMs,
-        endMs: eMs,
-        label: `${customStartDate || "Start"} → ${customEndDate || "Now"}`
-      };
-    }
-
-    const daysMap = { today: 1, "7d": 7, "14d": 14, "30d": 30, "90d": 90, "6m": 182, "1y": 365 };
-    const labelsMap = { today: "Today / Last 24h", "7d": "Last 7 Days", "14d": "Last 14 Days", "30d": "Last 30 Days", "90d": "Last 90 Days", "6m": "Last 6 Months", "1y": "Last 1 Year" };
-    const days = daysMap[durationPreset] || 30;
-    const startMs = endOfTodayMs - days * 86400 * 1000;
-    return { active: true, startMs, endMs: endOfTodayMs, label: labelsMap[durationPreset] || "Selected Period" };
-  }, [durationPreset, customStartDate, customEndDate]);
 
   // Helper to evaluate whether a game matches the selected date filter
   const evaluateGameDate = useCallback(
@@ -743,6 +636,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
 
   // Scope games to current list AND/OR selected account, then compute both all-time and period metrics
   const scopedStats = useMemo(() => {
+    if (overview.pagination) return overview.pagination.scopedStats;
     const inScopeGames = (overview.games || []).filter((g) => {
       if (appTypeFilter === "game" && !isGameItem(g)) return false;
       if (appTypeFilter === "app" && isGameItem(g)) return false;
@@ -787,6 +681,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
 
   // Per-publisher stats dynamically computed for the active date filter
   const publisherStatsByName = useMemo(() => {
+    if (overview.pagination) return new Map(overview.pagination.publisherStats);
     const map = new Map();
     for (const pub of visiblePublishers) {
       map.set(pub.publisher_name, {
@@ -836,6 +731,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
   }, [comparisonPublishers, publisherStatsByName]);
 
   const filteredGames = useMemo(() => {
+    if (overview.pagination) return matchesQuery ? overview.games : [];
     const q = searchQuery.trim().toLowerCase();
     return (overview.games || [])
       .filter((g) => {
@@ -860,16 +756,21 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
         if (sortBy === "release") return String(b.release_date || "").localeCompare(String(a.release_date || ""));
         return (Number(b.review_count) || 0) - (Number(a.review_count) || 0);
       });
-  }, [overview.games, visiblePublisherNames, selectedPublisher, selectedPricing, searchQuery, sortBy, getDisplayName, evaluateGameDate, appTypeFilter]);
+  }, [overview.games, overview.pagination, matchesQuery, visiblePublisherNames, selectedPublisher, selectedPricing, searchQuery, sortBy, getDisplayName, evaluateGameDate, appTypeFilter]);
 
-  const gamesByPublisher = useMemo(() => {
+  const catalogueTotal = overview.pagination ? (matchesQuery ? overview.pagination.total : 0) : filteredGames.length;
+  const displayedCount = overview.pagination ? filteredGames.length : Math.min(filteredGames.length, visibleRowCount);
+  const displayedGames = overview.pagination ? filteredGames : filteredGames.slice(0, visibleRowCount);
+  const moreRows = overview.pagination ? Boolean(matchesQuery && overview.pagination.hasMore) : filteredGames.length > visibleRowCount;
+  const showMore = count => overview.pagination ? loadMore(count) : setVisibleRowCount(c => c + count);
+  const showAll = () => overview.pagination ? loadMore(0, true) : setVisibleRowCount(filteredGames.length);
+
+  const gameCountByPublisher = useMemo(() => {
+    if (overview.pagination) return new Map(overview.pagination.publisherCounts);
     const map = new Map();
-    for (const g of overview.games || []) {
-      if (!map.has(g.publisher_name)) map.set(g.publisher_name, []);
-      map.get(g.publisher_name).push(g);
-    }
+    for (const g of overview.games || []) map.set(g.publisher_name, (map.get(g.publisher_name) || 0) + 1);
     return map;
-  }, [overview.games]);
+  }, [overview.games, overview.pagination]);
 
   const selectedPublisherObj = useMemo(
     () => (overview.publishers || []).find((p) => p.publisher_name === selectedPublisher) || null,
@@ -894,7 +795,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
     ];
 
     visiblePublishers.forEach((pub) => {
-      const gCount = gamesByPublisher.get(pub.publisher_name)?.length ?? pub.total_games ?? pub.game_count ?? 0;
+      const gCount = gameCountByPublisher.get(pub.publisher_name) ?? pub.total_games ?? pub.game_count ?? 0;
       list.push({
         value: pub.publisher_name,
         label: getDisplayName(pub.publisher_name),
@@ -906,7 +807,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
     });
 
     return list;
-  }, [visiblePublishers, gamesByPublisher, getDisplayName]);
+  }, [visiblePublishers, gameCountByPublisher, getDisplayName]);
 
   const pricingSelectOptions = useMemo(
     () => [
@@ -1498,7 +1399,17 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
     }
   };
 
-  const exportCsv = () => {
+  const exportCsv = async () => {
+    if (overview.pagination) {
+      try {
+        await downloadCsv();
+        AtlasFeedback.toast("Exported all matching titles to CSV.", { tone: "success" });
+      } catch (err) {
+        AtlasFeedback.toast(err.message || "CSV export failed.", { tone: "danger" });
+      }
+      return;
+    }
+
     const headers = [
       "Display Name",
       "Amazon Brand Name",
@@ -1548,6 +1459,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
   return (
     <div className="atlas-page-enter flex flex-col w-full gap-5">
       <SyncLine active={isRefreshingOverview && !loading} />
+      {catalogueError && <div role="alert" className="text-xs text-sem-warning flex items-center gap-2">{catalogueError} <button className="underline" onClick={() => loadOverview()}>Retry</button></div>}
       {/* ALL / GAMES / APPS SEGMENT SWITCHER */}
       <SlidingTabs active={appTypeFilter} role="navigation" aria-label="Catalog sections" className="flex items-center gap-1 border-b border-border-subtle pb-1 -mt-1">
         <a
@@ -1564,7 +1476,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
               : "text-text-muted hover:text-text-main"
           }`}
         >
-          All ({overview.games.length.toLocaleString()})
+          All ({appCounts.total.toLocaleString()})
         </a>
         <a
           href={AMAZON_SUBTAB_TO_PATH.game}
@@ -1669,7 +1581,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
               className="h-9 inline-flex items-center gap-1.5 px-3 rounded-lg bg-surface-solid border border-border-subtle text-text-main text-xs font-medium hover:border-border-strong hover:bg-input-bg transition tabular-nums"
             >
               <AtlasIcon name="download" size={15} className="text-text-muted" />
-              Export CSV ({filteredGames.length.toLocaleString()})
+              Export CSV ({catalogueTotal.toLocaleString()})
             </button>
             </ExportAction>
           </>
@@ -2451,7 +2363,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div>
             <h2 className="text-[15px] font-semibold text-text-main flex flex-wrap items-center gap-2 tabular-nums">
-              <span>Games ({filteredGames.length.toLocaleString()})</span>
+              <span>Games ({catalogueTotal.toLocaleString()})</span>
               {appTypeFilter !== "all" && (
                 <Badge tone="success" className="capitalize">
                   {appTypeFilter}s only
@@ -2529,7 +2441,15 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
           </div>
         </div>
 
-        {loading ? (
+        {cataloguePending && <span className="text-xs text-text-muted" role="status">{appending ? "Loading more titles…" : "Updating catalogue results…"}</span>}
+        {!loading && !cataloguePending && !catalogueError && matchesQuery && catalogueTotal === 0 && (
+          <div className="py-5 text-center text-sm text-text-muted" role="status">No titles match the selected filters.</div>
+        )}
+        {catalogueError && !matchesQuery ? (
+          <div role="alert" className="py-8 text-center text-sm text-text-muted">
+            {catalogueError} <button className="underline text-link" onClick={() => loadOverview()}>Retry</button>
+          </div>
+        ) : loading || (cataloguePending && !matchesQuery) ? (
           <TableSkeleton rows={8} cols={7} />
         ) : (
           <>
@@ -2593,7 +2513,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border-subtle">
-                  {filteredGames.slice(0, visibleRowCount).map((g) => (
+                  {displayedGames.map((g) => (
                     <CatalogRow game={g}
                       key={`${g.asin}-${g.publisher_id || g.publisher_name}`}
                       onClick={() => setActiveGameDrawer(g)}
@@ -2669,25 +2589,25 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
                 </tbody>
               </table>
             </div>
-            {filteredGames.length > visibleRowCount && (
+            {moreRows && (
               <div className="pt-1 flex flex-wrap items-center justify-between gap-2 text-xs text-text-muted">
                 <span className="tabular-nums">
-                  Showing {visibleRowCount.toLocaleString()} of {filteredGames.length.toLocaleString()} titles
+                  Showing {displayedCount.toLocaleString()} of {catalogueTotal.toLocaleString()} titles
                 </span>
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setVisibleRowCount((c) => c + 200)}
+                    onClick={() => showMore(200)} disabled={cataloguePending}
                     className="h-8 px-3 rounded-lg bg-input-bg border border-border-subtle text-text-main font-medium hover:bg-surface-solid transition"
                   >
                     Show +200 More
                   </button>
                   <button
                     type="button"
-                    onClick={() => setVisibleRowCount(filteredGames.length)}
+                    onClick={showAll} disabled={cataloguePending}
                     className="h-8 px-3 rounded-lg atlas-badge-accent border font-medium hover:opacity-90 transition"
                   >
-                    Show All ({filteredGames.length.toLocaleString()})
+                    Show All ({catalogueTotal.toLocaleString()})
                   </button>
                 </div>
               </div>

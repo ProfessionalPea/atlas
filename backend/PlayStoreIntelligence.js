@@ -1,3 +1,4 @@
+const { sendCataloguePage } = require('./CataloguePage');
 const { createVersionedReadCache, catalogueScopeKey } = require('./VersionedReadCache');
 const { allowedIds, scopeCatalogRows, scopeGroup, canReadGame, canSaveLookup } = require('./AccessPolicy');
 const fs = require('fs');
@@ -3236,9 +3237,10 @@ function registerPlayStoreRoutes({ app, pool }) {
       const allowedCompIds = ids === null ? null : new Set(ids);
 
       const scopeKey = catalogueScopeKey(allowedCompIds);
+      const paged = req.query?.paged === '1';
       const clientEtag = req.get('if-none-match');
       const currentEtag = `W/"play-${playCatalogueVersion}-${scopeKey}"`;
-      if (!allowedCompIds) {
+      if (!allowedCompIds && !paged) {
         res.set('ETag', currentEtag);
         res.set('Cache-Control', 'private, no-cache');
       } else {
@@ -3246,7 +3248,7 @@ function registerPlayStoreRoutes({ app, pool }) {
       }
 
       const forceFresh = req.query?.fresh === '1';
-      if (!allowedCompIds && !forceFresh && clientEtag && clientEtag === currentEtag) {
+      if (!paged && !allowedCompIds && !forceFresh && clientEtag && clientEtag === currentEtag) {
         return res.status(304).end();
       }
 
@@ -3500,6 +3502,7 @@ function registerPlayStoreRoutes({ app, pool }) {
       }
       return payload;
       }, { fresh: forceFresh });
+      if (paged) return sendCataloguePage(req, res, result, 'play');
       res.json(result);
     } catch (err) {
       console.error('[Play Overview Error]:', err);

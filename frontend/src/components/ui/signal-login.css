@@ -1,0 +1,86 @@
+/* Signal is intentionally a dark, cinematic entry experience; workspace appearance
+   controls still set the user's preferred light/dark dashboard theme. */
+.signal-login {
+  position: relative; min-height: 100svh; isolation: isolate; overflow: hidden;
+  background: #10121e; color: #f8f4ec; display: grid;
+  grid-template-columns: minmax(0, 58%) minmax(330px, 42%); align-items: center;
+  font-family: inherit;
+}
+.signal-art { position: absolute; inset: 0 29% 0 0; overflow: hidden; z-index: -1; background: #10121e; }
+.signal-art picture { position: absolute; inset: 0; display: block; }
+.signal-art img {
+  display: block; width: 100%; height: 100%; object-fit: cover; object-position: 42% center;
+  animation: signal-art-enter 610ms cubic-bezier(.2,.8,.25,1) both;
+}
+.signal-art::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(90deg, transparent 48%, rgba(16,18,30,.38) 68%, #10121e 100%);
+}
+.signal-light {
+  position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(ellipse at 25% 36%, rgba(250,103,86,.23), transparent 57%);
+  opacity: .14; animation: signal-light-on 720ms ease-out both;
+  transition: opacity 220ms ease-out;
+}
+.signal-login[data-authenticating="true"] .signal-light { animation: none; opacity: .92; }
+.signal-appearance { position: absolute; z-index: 5; right: clamp(18px, 3vw, 44px); top: 24px; }
+.signal-content {
+  grid-column: 2; width: min(100%, 430px); margin: 0 auto; padding: 72px 32px 44px;
+  animation: signal-form-enter 380ms cubic-bezier(.2,.8,.25,1) both;
+}
+.signal-brand { display: flex; align-items: center; gap: 11px; font-size: 28px; letter-spacing: -.055em; font-weight: 730; margin: 0 0 32px; }
+.signal-brand img { border-radius: 10px; }
+.signal-content h1 { margin: 0 0 10px; font-size: clamp(30px, 3.1vw, 42px); font-weight: 680; letter-spacing: -.055em; line-height: 1.12; }
+.signal-intro { color: #aeb0c1; font-size: 14px; line-height: 1.6; margin: 0 0 29px; }
+.signal-form { display: grid; gap: 18px; }
+.signal-form label { display: block; color: #dedce4; font-size: 13px; font-weight: 550; margin-bottom: 7px; }
+.signal-form input {
+  width: 100%; height: 47px; background: #1c2030; color: #f8f4ec; border: 1px solid #46495b;
+  border-radius: 8px; padding: 0 13px; outline: none; font-size: 15px;
+  transition: border-color 150ms ease, box-shadow 150ms ease; color-scheme: dark;
+}
+.signal-form input:focus { border-color: #ff8b78; box-shadow: 0 0 0 3px rgba(255,117,101,.14); }
+.signal-form input:disabled { opacity: .65; }
+.signal-password { position: relative; }
+.signal-password input { padding-right: 46px; }
+.signal-password-toggle { position: absolute; right: 5px; top: 4px; display: grid; place-items: center; width: 39px; height: 39px; color: #bfc0ce; border-radius: 6px; }
+.signal-password-toggle:hover { color: #fff; background: #2a2d40; }
+.signal-submit {
+  height: 49px; margin-top: 4px; background: #ff7869; color: #171927; border: 1px solid #ff8879;
+  border-radius: 8px; display: flex; align-items: center; justify-content: center; gap: 8px;
+  font-size: 15px; font-weight: 730; transition: background 140ms ease, transform 140ms ease;
+}
+.signal-submit:hover:not(:disabled) { background: #ff9484; }
+.signal-submit:active:not(:disabled) { transform: translateY(1px); }
+.signal-submit:disabled { cursor: wait; opacity: .87; }
+.signal-submit:focus-visible, .signal-password-toggle:focus-visible { outline: 2px solid #ffb4a9; outline-offset: 3px; }
+.signal-error { display: flex; align-items: flex-start; gap: 8px; color: #ffd0c8; background: #392129; border: 1px solid #74414a; padding: 11px 12px; border-radius: 8px; font-size: 13px; line-height: 1.45; }
+.signal-error svg { flex: none; }
+.signal-spinner { width: 14px; height: 14px; border: 2px solid rgba(23,25,39,.25); border-top-color: #171927; border-radius: 50%; animation: signal-spin 750ms linear infinite; }
+.signal-entry-veil { position: fixed; inset: 0; z-index: 10000; pointer-events: none; background: radial-gradient(ellipse at 25% 40%, #261820, #10121e 60%); animation: signal-dissolve 240ms ease-out both; }
+@keyframes signal-art-enter { from { opacity: .36; transform: scale(1.025); } to { opacity: 1; transform: scale(1); } }
+@keyframes signal-light-on { from { opacity: 0; } 55% { opacity: .56; } to { opacity: .14; } }
+@keyframes signal-form-enter { from { opacity: .65; transform: translateY(7px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes signal-dissolve { from { opacity: .82; } to { opacity: 0; visibility: hidden; } }
+@keyframes signal-spin { to { transform: rotate(360deg); } }
+@media (max-width: 900px) {
+  .signal-login { grid-template-columns: minmax(0, 46%) minmax(0, 54%); }
+  .signal-art { inset: 0 32% 0 0; }
+  .signal-content { padding-inline: 25px; }
+}
+@media (max-width: 700px) {
+  .signal-login { display: flex; flex-direction: column; justify-content: flex-start; min-height: 100svh; }
+  .signal-art { inset: 0 0 auto; height: clamp(220px, 37svh, 340px); }
+  .signal-art img { object-position: 40% 43%; }
+  .signal-art::after { background: linear-gradient(180deg, transparent 40%, #10121e 100%); }
+  .signal-content { padding: 26px 24px 40px; margin: clamp(178px, 31svh, 300px) auto 0; }
+  .signal-brand { font-size: 24px; margin-bottom: 21px; }
+  .signal-brand img { width: 38px; height: 38px; }
+  .signal-appearance { top: 14px; right: 14px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .signal-art img, .signal-light, .signal-content { animation: none; transform: none; transition: none; }
+  .signal-entry-veil { display: none; }
+  .signal-submit, .signal-form input { transition: none; }
+  .signal-spinner { animation: none; border: 2px solid #171927; }
+}

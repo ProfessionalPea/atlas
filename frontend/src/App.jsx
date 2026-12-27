@@ -1,3 +1,4 @@
+import SignalLogin from "./components/ui/SignalLogin.jsx";
 import { atlasFetch } from "./lib/atlasFetch.js";
 import { usePublisherSearch } from "./lib/usePublisherSearch.js";
 import { lazy, memo, startTransition, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -628,6 +629,12 @@ function App() {
   const [passwordInput, setPasswordInput] = useState("");
   const [loginError, setLoginError] = useState("");
   const [isLoggingIn, setIsLoggingIn] = useState(false);
+  const [signalEntry, setSignalEntry] = useState(false);
+  useEffect(() => {
+    if (!signalEntry) return undefined;
+    const timer = setTimeout(() => setSignalEntry(false), 350);
+    return () => clearTimeout(timer);
+  }, [signalEntry]);
 
   const isAdmin = currentUser?.role === "admin";
   const [showChangePasswordModal, setShowChangePasswordModal] = useState(false);
@@ -1217,8 +1224,8 @@ function App() {
     return () => { cancelled = true; };
   }, [authToken, currentUser, initialDashCache]);
 
-  // Give the visible catalog, summary or collection request a head start.
-  // Dashboard/admin routes and an active global search need these data immediately.
+  // Load the full legacy directory only when an active workflow needs it.
+  // Catalogue-local search uses the scoped, paged API independently.
   useEffect(() => {
     if (!authToken || !currentUser || initialLoadTokenRef.current === authToken) return;
     const load = () => {
@@ -1228,9 +1235,7 @@ function App() {
     };
     const foreground = ["dashboard", "settings", "automated", "countryScans"].includes(activeTab) ||
       globalSearchQuery.trim().length >= 2 || Boolean(palette);
-    if (foreground) { load(); return; }
-    const timer = setTimeout(load, 850);
-    return () => clearTimeout(timer);
+    if (foreground) load();
   }, [authToken, currentUser, activeTab, globalSearchQuery, palette, loadAllData]);
 
   useEffect(() => {
@@ -1471,6 +1476,7 @@ function App() {
       setCacheScope(res.cacheScope||crypto.randomUUID());setPreferenceOwner(res.user);
       localStorage.setItem(AUTH_TOKEN_KEY, res.token);
       localStorage.setItem(AUTH_USER_KEY, JSON.stringify(res.user));
+      setSignalEntry(true);
       setAuthToken(res.token);
       setCurrentUser(res.user);
       const urlTab = typeof window !== "undefined" ? resolveTabFromPath(window.location.pathname) : null;
@@ -2816,88 +2822,21 @@ function App() {
   // FULL-SCREEN SECURITY GATE FOR UNAUTHENTICATED USERS
   if (checkingSession) return <div className="min-h-screen bg-bg-base text-text-main flex items-center justify-center" role="status"><img src="/favicon.svg" alt="Atlas" className="w-10 h-10"/><span className="sr-only">Checking your session</span></div>;
   if (!authToken || !currentUser) {
-    return (
-      <div className="min-h-screen bg-bg-base text-text-main flex items-center justify-center p-5 relative">
-        <div className="absolute top-4 right-4">
-          <AppearanceMenu
-            studio
-            theme={theme}
-            accent={accent}
-            onChangeTheme={(nextTheme) => applyAppearance(nextTheme, accent)}
-            onChangeAccent={(nextAccent) => applyAppearance(theme, nextAccent)}
-          />
-        </div>
-
-        <motion.div
-          initial={{ opacity: 0, y: 8 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.18 }}
-          className="w-full max-w-[400px] bg-surface-solid border border-border-subtle rounded-xl p-6 sm:p-8 shadow-sm"
-        >
-          <div className="flex items-center gap-3 mb-7">
-            <img src="/favicon.svg" alt="Atlas" className="h-9 w-9 object-contain rounded-lg" />
-            <div>
-              <div className="text-base font-semibold tracking-tight text-text-main">Atlas</div>
-              <div className="text-xs text-text-muted">Game market intelligence</div>
-            </div>
-          </div>
-
-          <div className="mb-5">
-            <h1 className="text-xl font-semibold tracking-[-0.02em] text-text-main">Sign in</h1>
-            <p className="text-[13px] text-text-muted mt-1">Enter your workspace credentials to continue.</p>
-          </div>
-
-          <form onSubmit={handleLoginSubmit} className="space-y-4">
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-text-muted block">Username</label>
-              <input
-                type="text"
-                autoFocus
-                autoComplete="username"
-                disabled={isLoggingIn}
-                value={usernameInput}
-                onChange={(e) => { setUsernameInput(e.target.value); setLoginError(""); }}
-                className="w-full h-10 bg-input-bg text-text-main border border-border-subtle rounded-lg px-3 text-[13px] outline-none focus:border-accent focus:bg-surface-solid transition-colors disabled:opacity-60"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-text-muted block">Password</label>
-              <input
-                type="password"
-                autoComplete="current-password"
-                disabled={isLoggingIn}
-                value={passwordInput}
-                onChange={(e) => { setPasswordInput(e.target.value); setLoginError(""); }}
-                className="w-full h-10 bg-input-bg text-text-main border border-border-subtle rounded-lg px-3 text-[13px] outline-none focus:border-accent focus:bg-surface-solid transition-colors disabled:opacity-60"
-              />
-            </div>
-
-            {loginError && (
-              <div className="atlas-badge-danger border flex items-start gap-2 text-xs rounded-lg px-3 py-2.5">
-                <AtlasIcon name="error" size={16} className="mt-0.5 shrink-0" />
-                <span>{loginError}</span>
-              </div>
-            )}
-
-            <div className="pt-1">
-              <button
-                type="submit"
-                disabled={isLoggingIn}
-                className="w-full h-10 px-4 rounded-lg bg-btn-primary hover:bg-btn-primary-hover disabled:opacity-60 text-btn-primary-fg text-[13px] font-medium transition-colors inline-flex items-center justify-center gap-2"
-              >
-                {isLoggingIn && <AtlasIcon name="progress_activity" size={16} className="animate-spin" />}
-                <span>{isLoggingIn ? "Signing in..." : "Sign in"}</span>
-              </button>
-            </div>
-          </form>
-        </motion.div>
-      </div>
-    );
+    return <SignalLogin
+      username={usernameInput} password={passwordInput} busy={isLoggingIn} error={loginError}
+      onUsername={value => { setUsernameInput(value); setLoginError(""); }}
+      onPassword={value => { setPasswordInput(value); setLoginError(""); }}
+      onSubmit={handleLoginSubmit}
+      appearance={<AppearanceMenu studio theme={theme} accent={accent}
+        onChangeTheme={nextTheme => applyAppearance(nextTheme, accent)}
+        onChangeAccent={nextAccent => applyAppearance(theme, nextAccent)} />}
+    />;
   }
   return (
     <RecentContext.Provider value={recent}>
     <StudioContext.Provider value={studio}>
     <div data-layout={layout} data-density="compact" data-motion={animateScenes} data-pinned={sidebarPinned} data-section={activeTab} className="bg-bg-base text-text-main min-h-screen relative overflow-x-hidden pb-24 md:pb-0">
+      {signalEntry && <div className="signal-entry-veil" aria-hidden="true" />}
       {palette && (
         <CommandPalette close={() => setPalette(false)} search={searchAtlas}
           canPlay={isTabAllowedForUser("playStore")} canAmazon={isTabAllowedForUser("amazon")} userScope={userScope}
