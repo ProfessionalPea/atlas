@@ -1,3 +1,4 @@
+import { atlasFetch } from "./lib/atlasFetch.js";
 import React, { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { API_BASE } from "./apiConfig";
@@ -33,7 +34,7 @@ export default function ChangePasswordModal({ isOpen, onClose, onTokenUpdated })
     setSaving(true);
     try {
       const token = localStorage.getItem("atlas_auth_token") || "";
-      const res = await fetch(`${API_BASE}/api/auth/change-password`, {
+      const res = await atlasFetch(`${API_BASE}/api/auth/change-password`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -46,7 +47,7 @@ export default function ChangePasswordModal({ isOpen, onClose, onTokenUpdated })
       if (!res.ok) throw new Error(data.error || "Failed to update password.");
       if (data.token) {
         localStorage.setItem("atlas_auth_token", data.token);
-        onTokenUpdated?.(data.token, data.user);
+        onTokenUpdated?.(data.token, data.user, data.cacheScope);
       }
       AtlasFeedback.toast("Password updated successfully.", { tone: "success" });
       setCurrentPassword("");

@@ -1,3 +1,4 @@
+import { atlasFetch } from "./atlasFetch.js";
 import { useEffect, useState } from "react";
 import { API_BASE } from "../apiConfig.js";
 
@@ -17,7 +18,7 @@ export function usePublisherSearch(value, enabled, canPlay, canAmazon, userScope
       const token = localStorage.getItem("atlas_auth_token");
       const stores = [canPlay && "play", canAmazon && "amazon"].filter(Boolean);
       const responses = await Promise.allSettled(stores.map(async store => {
-        const response = await fetch(`${API_BASE}/api/${store}/publisher-search?q=${encodeURIComponent(term)}`, {
+        const response = await atlasFetch(`${API_BASE}/api/${store}/publisher-search?q=${encodeURIComponent(term)}`, {
           signal: controller.signal,
           headers: { "x-atlas-token": token || "", "ngrok-skip-browser-warning": "true" }
         });

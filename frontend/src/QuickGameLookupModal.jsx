@@ -1,3 +1,4 @@
+import { atlasFetch } from "./lib/atlasFetch.js";
 import React, { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { API_BASE } from "./apiConfig";
@@ -12,6 +13,10 @@ export default function QuickGameLookupModal({
   lists = [],
   onSaved
 }) {
+  let currentUser = null;
+  try { currentUser = JSON.parse(localStorage.getItem("atlas_auth_user") || "null"); } catch {}
+  const restricted = currentUser?.role !== "admin" && Boolean(currentUser?.permissions?.allowedCompetitorIds?.length);
+  const canSave = currentUser?.role === "admin" || currentUser?.permissions?.canLookupSave !== false;
   const [inputVal, setInputVal] = useState("");
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -63,7 +68,7 @@ export default function QuickGameLookupModal({
     setSavedDone(false);
     setShowFullDesc(false);
     try {
-      const res = await fetch(`${API_BASE}/api/play/lookup?packageName=${encodeURIComponent(q)}`, {
+      const res = await atlasFetch(`${API_BASE}/api/play/lookup?packageName=${encodeURIComponent(q)}`, {
         headers: buildHeaders()
       });
       const data = await res.json();
@@ -78,11 +83,11 @@ export default function QuickGameLookupModal({
 
   const handleSaveToAtlas = async () => {
     const pkg = lookupData?.game?.package_name;
-    if (!pkg || saving) return;
+    if (!pkg || saving || !canSave || (restricted && !selectedListId)) return;
     setSaving(true);
     setError(null);
     try {
-      const res = await fetch(`${API_BASE}/api/play/lookup/save`, {
+      const res = await atlasFetch(`${API_BASE}/api/play/lookup/save`, {
         method: "POST",
         headers: buildHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
@@ -106,7 +111,7 @@ export default function QuickGameLookupModal({
 
   const g = lookupData?.game || null;
   const listOptions = [
-    { value: "", label: "No Competitor (Optional)", icon: "folder_open" },
+    ...(restricted ? [] : [{ value: "", label: "No Competitor (Optional)", icon: "folder_open" }]),
     ...(lists || []).map((l) => ({
       value: String(l.id),
       label: l.name,
@@ -357,16 +362,16 @@ export default function QuickGameLookupModal({
               )}
 
               {/* Optional Competitor Assignment */}
-              {!lookupData?.alreadyInAtlas && !savedDone && (
+              {canSave && (!lookupData?.alreadyInAtlas || restricted) && !savedDone && (
                 <div className="pt-2 border-t border-border-subtle flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <span className="text-xs text-text-muted">Assign developer to competitor (optional):</span>
+                  <span className="text-xs text-text-muted">Assign developer to competitor{restricted ? ":" : " (optional):"}</span>
                   <div className="w-full sm:w-64">
                     <AtlasSelect
                       value={selectedListId}
                       onChange={(val) => setSelectedListId(val)}
                       options={listOptions}
                       ariaLabel="Assign competitor"
-                      placeholder="No Competitor (Optional)"
+                      placeholder={restricted ? "Select a permitted competitor" : "No Competitor (Optional)"}
                     />
                   </div>
                 </div>
@@ -384,10 +389,10 @@ export default function QuickGameLookupModal({
           >
             {savedDone ? "Close" : "Close & Discard"}
           </button>
-          {g && !savedDone && (
+          {g && !savedDone && canSave && (
             <button
               type="button"
-              disabled={saving}
+              disabled={saving || (restricted && !selectedListId)}
               onClick={handleSaveToAtlas}
               className="h-9 px-4 rounded-lg bg-btn-primary hover:bg-btn-primary-hover text-btn-primary-fg text-xs font-semibold transition disabled:opacity-50 inline-flex items-center gap-1.5"
             >

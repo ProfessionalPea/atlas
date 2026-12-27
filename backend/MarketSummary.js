@@ -1511,13 +1511,17 @@ function analyzeDataset({
   const windowStart = addDays(todayKey, -(windowDays - 1));
   const prevStart = addDays(todayKey, -(windowDays * 2 - 1));
 
-  const allDedupedRaw = deduplicateGames(rows);
   const allowedCompIds = Array.isArray(options.allowedCompetitorIds) && options.allowedCompetitorIds.length > 0
     ? new Set(options.allowedCompetitorIds.map(Number).filter((n) => Number.isInteger(n) && n > 0))
     : null;
-  const allDeduped = allowedCompIds
-    ? allDedupedRaw.filter((g) => (g.competitors || []).some((c) => c.competitorId != null && allowedCompIds.has(Number(c.competitorId))))
-    : allDedupedRaw;
+  const permittedRows=allowedCompIds?rows.filter(row=>allowedCompIds.has(Number(row.competitor_id))):rows;
+  const allDeduped=deduplicateGames(permittedRows);
+  if(allowedCompIds) {
+    const groups=new Map();
+    for(const row of permittedRows){const id=Number(row.group_id);if(!id)continue;if(!groups.has(id))groups.set(id,new Set());groups.get(id).add(Number(row.competitor_id));}
+    filterOptions={competitors:(filterOptions.competitors||[]).filter(c=>allowedCompIds.has(Number(c.competitor_id))),
+      groups:(filterOptions.groups||[]).filter(g=>groups.has(Number(g.id))).map(g=>({...g,member_count:groups.get(Number(g.id)).size}))};
+  }
 
   // Scope filter (competitor list ID or group_<id>)
   let scopedGames = allDeduped;
@@ -1892,10 +1896,21 @@ async function fetchSummaryFromDb(pool, options = {}) {
     fetchRawWindowSnapshot(pool, windowDays, forceFresh)
   ]);
 
+  let coverageRow=windowSnapshot.coverageRow;
+  if (options.allowedCompetitorIds?.length) {
+    const allowed=new Set(options.allowedCompetitorIds);
+    const packages=[...new Set(baseSnapshot.gamesRows.filter(r=>allowed.has(Number(r.competitor_id))).map(r=>r.package_name))];
+    const scoped=await pool.query(`SELECT MIN(snapshot_date)::text AS min_dt, MAX(snapshot_date)::text AS max_dt,
+      COUNT(DISTINCT snapshot_date)::int AS total_days,
+      COUNT(DISTINCT snapshot_date) FILTER (WHERE snapshot_date>=CURRENT_DATE-($1::int-1))::int AS cur_days_covered,
+      COUNT(DISTINCT snapshot_date) FILTER (WHERE snapshot_date>=CURRENT_DATE-($1::int*2-1) AND snapshot_date<CURRENT_DATE-($1::int-1))::int AS prev_days_covered
+      FROM app_install_history WHERE snapshot_date=(created_at AT TIME ZONE 'UTC')::date AND package_name=ANY($2::text[])`,[windowDays,packages]);
+    coverageRow=scoped.rows[0]||null;
+  }
   return analyzeDataset({
     rows: baseSnapshot.gamesRows,
     historyRows: windowSnapshot.historyRows,
-    coverageRow: windowSnapshot.coverageRow,
+    coverageRow,
     options: { ...options, window: windowKey },
     filterOptions: {
       competitors: baseSnapshot.listsRows,

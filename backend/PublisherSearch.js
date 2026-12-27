@@ -2,9 +2,7 @@
 // SQL identifiers come exclusively from these static statements.
 function createPublisherSearch(pool, store) {
   if (!['play', 'amazon'].includes(store)) throw new Error('Invalid store');
-  const membership = store === 'play'
-    ? '(l.id = ANY($2::int[]) OR l.competitor_id = ANY($2::int[]))'
-    : 'l.competitor_id = ANY($2::int[])';
+  const membership = 'l.competitor_id = ANY($2::int[])';
   const active = store === 'play' ? 'AND NOT COALESCE(p.is_suspended_account, false)' : '';
   const sql = `
     SELECT p.id, p.publisher_name, p.display_name

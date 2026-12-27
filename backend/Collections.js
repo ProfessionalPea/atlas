@@ -1,3 +1,4 @@
+const { allowedIds } = require('./AccessPolicy');
 const COLLECTIONS_CACHE_TTL_MS = 3 * 60 * 1000;
 let collectionsVersion = Date.now();
 let datasetCache = { expiresAt: 0, data: null, inflight: null };
@@ -702,11 +703,8 @@ function toSummaryEntry(entry) {
 }
 
 function getAllowedCompetitorSet(req) {
-  if (req.user?.role === 'admin') return null;
-  const ids = req.user?.permissions?.allowedCompetitorIds;
-  if (!Array.isArray(ids) || ids.length === 0) return null;
-  const normalized = ids.map(Number).filter((n) => Number.isInteger(n) && n > 0);
-  return normalized.length > 0 ? new Set(normalized) : null;
+  const ids = allowedIds(req.user);
+  return ids === null ? null : new Set(ids);
 }
 
 function scopeKeyFromSet(allowedSet) {
@@ -760,7 +758,8 @@ function registerCollectionsRoutes({ app, pool }) {
         collections: scopedCollections,
         filterOptions: {
           ...dataset.filterOptions,
-          competitors: scopedCompetitors
+          categories: allowedSet ? [...new Set(dataset.collections.flatMap(e=>e.items.filter(i=>itemMatchesAllowedCompetitors(i,allowedSet)).map(i=>i.category).filter(Boolean)))].sort() : dataset.filterOptions.categories,
+          competitors: scopedCompetitors.map(c=>allowedSet&&Array.isArray(c.competitorIds)?{...c,competitorIds:c.competitorIds.filter(id=>allowedSet.has(Number(id)))}:c)
         },
         generatedAt: dataset.generatedAt
       });
@@ -788,7 +787,7 @@ function registerCollectionsRoutes({ app, pool }) {
 
       return res.json({
         collection: toSummaryEntry(scopedEntry),
-        items: scopedItems.map(serializeCollectionItem)
+        items: scopedItems.map(item=>serializeCollectionItem(allowedSet&&!allowedSet.has(Number(item.competitor_id))?{...item,competitor_id:null,list_id:null,list_name:null}:item))
       });
     } catch (err) {
       console.error('[Collection Detail GET Error]:', err);

@@ -1,3 +1,4 @@
+import { atlasFetch } from "./lib/atlasFetch.js";
 import React, { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { API_BASE } from "./apiConfig";
@@ -35,8 +36,8 @@ export default function UserManagementPanel({ currentUserId }) {
     setLoading(true);
     try {
       const [uRes, pRes] = await Promise.all([
-        fetch(`${API_BASE}/api/admin/users`, { headers: authHeaders() }),
-        fetch(`${API_BASE}/api/play/overview`, { headers: authHeaders() })
+        atlasFetch(`${API_BASE}/api/admin/users`, { headers: authHeaders() }),
+        atlasFetch(`${API_BASE}/api/play/overview`, { headers: authHeaders() })
       ]);
       if (uRes.ok) {
         const uData = await uRes.json();
@@ -118,7 +119,7 @@ export default function UserManagementPanel({ currentUserId }) {
         ...(modal.password ? { password: modal.password } : {})
       };
       const url = modal.mode === "create" ? `${API_BASE}/api/admin/users` : `${API_BASE}/api/admin/users/${modal.id}`;
-      const res = await fetch(url, {
+      const res = await atlasFetch(url, {
         method: modal.mode === "create" ? "POST" : "PATCH",
         headers: authHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify(payload)
@@ -144,7 +145,7 @@ export default function UserManagementPanel({ currentUserId }) {
     });
     if (!ok) return;
     try {
-      const res = await fetch(`${API_BASE}/api/admin/users/${u.id}/revoke`, {
+      const res = await atlasFetch(`${API_BASE}/api/admin/users/${u.id}/revoke`, {
         method: "POST",
         headers: authHeaders()
       });
@@ -163,7 +164,7 @@ export default function UserManagementPanel({ currentUserId }) {
     );
     if (!ok) return;
     try {
-      const res = await fetch(`${API_BASE}/api/admin/users/${u.id}`, {
+      const res = await atlasFetch(`${API_BASE}/api/admin/users/${u.id}`, {
         method: "DELETE",
         headers: authHeaders()
       });

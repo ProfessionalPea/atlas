@@ -1,3 +1,4 @@
+import { atlasFetch } from "./lib/atlasFetch.js";
 import { SyncLine } from "./components/ui/InspectionTools.jsx";
 import { GameIcon } from "./components/ui/GameArtwork.jsx";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -115,7 +116,7 @@ export default function CollectionsView({ isAdmin = false, onOpenCountryScan = n
 
   const fetcher = useCallback(async (url, options = {}) => {
     const token = localStorage.getItem("atlas_auth_token");
-    return fetch(url, {
+    return atlasFetch(url, {
       ...options,
       headers: {
         ...(options.body ? { "Content-Type": "application/json" } : {}),

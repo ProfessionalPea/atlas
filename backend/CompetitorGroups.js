@@ -1,3 +1,4 @@
+const { allowedIds } = require('./AccessPolicy');
 const { getDatabasePool } = require('./Security');
 
 async function initializeCompetitorGroupsStorage(pool) {
@@ -157,7 +158,14 @@ function registerCompetitorGroupRoutes({ app, pool }) {
         GROUP BY g.id
         ORDER BY g.name ASC
       `);
-      return res.json(result.rows || []);
+      const ids=allowedIds(req.user);
+      const allowed=ids===null?null:new Set(ids);
+      const rows=(result.rows||[]).map(row=>{
+        if(!allowed)return row;
+        const competitors=(row.competitors||[]).filter(c=>allowed.has(Number(c.id)));
+        return {...row,competitors,competitor_ids:competitors.map(c=>c.id)};
+      }).filter(row=>!allowed || row.competitors.length);
+      return res.json(rows);
     } catch (err) {
       console.error('[Competitor Groups GET Error]:', err.message);
       return res.status(500).json({ error: 'Failed to fetch competitor groups: ' + err.message });

@@ -1,3 +1,4 @@
+import { atlasFetch } from "./lib/atlasFetch.js";
 import { StudioContext } from "./components/ui/StudioContext";
 import { SyncLine } from "./components/ui/InspectionTools.jsx";
 import { Scene } from "./components/ui/StudioFlow.jsx";
@@ -459,7 +460,7 @@ export default function MarketSummaryView({
           localStorage.getItem("atlas_token") ||
           "";
 
-        const res = await fetch(`${API_BASE}/api/summary/market-pulse?${params.toString()}`, {
+        const res = await atlasFetch(`${API_BASE}/api/summary/market-pulse?${params.toString()}`, {
           signal: controller.signal,
           headers: {
             Accept: "application/json",

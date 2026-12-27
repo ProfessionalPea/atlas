@@ -1,3 +1,4 @@
+const { allowedIds, scopeCatalogRows, scopeGroup, canReadGame, canSaveLookup } = require('./AccessPolicy');
 const fs = require('fs');
 const path = require('path');
 const {
@@ -529,10 +530,9 @@ function registerAmazonRoutes({ app, pool }) {
 
   app.get('/api/amazon/overview', async (req, res) => {
     try {
-      const allowedCompIds =
-        req.user?.role !== 'admin' && Array.isArray(req.user?.permissions?.allowedCompetitorIds) && req.user.permissions.allowedCompetitorIds.length > 0
-          ? new Set(req.user.permissions.allowedCompetitorIds.map(Number).filter((n) => Number.isInteger(n) && n > 0))
-          : null;
+      const ids = allowedIds(req.user);
+      const allowedCompIds = ids === null ? null : new Set(ids);
+
       const scopeKey = allowedCompIds && allowedCompIds.size > 0
         ? [...allowedCompIds].sort((a, b) => a - b).join(',')
         : 'all';
@@ -579,6 +579,10 @@ function registerAmazonRoutes({ app, pool }) {
         `)
       ]);
 
+      const scopedRows = scopeCatalogRows(allowedCompIds, listsRes.rows, membershipsRes.rows, pubsRes.rows, gamesRes.rows);
+      // These query result objects are request-local (not the shared overview cache).
+      listsRes.rows = scopedRows.lists; membershipsRes.rows = scopedRows.memberships;
+      pubsRes.rows = scopedRows.publishers; gamesRes.rows = scopedRows.games;
       const listsById = new Map(listsRes.rows.map((l) => [l.id, { ...l, publisher_ids: [] }]));
       const listIdsByPub = new Map();
 
@@ -684,7 +688,7 @@ function registerAmazonRoutes({ app, pool }) {
           GROUP BY g.id
           ORDER BY g.name ASC
         `);
-        competitorGroups = (groupsRes.rows || []).map((row) => {
+        competitorGroups = (groupsRes.rows || []).map(row => scopeGroup(row,allowedCompIds)).filter(row=>!allowedCompIds || row.competitor_ids.length).map((row) => {
           const matchedLists = lists.filter(
             (l) => l.competitor_id && (row.competitor_ids || []).includes(Number(l.competitor_id))
           );
@@ -724,55 +728,13 @@ function registerAmazonRoutes({ app, pool }) {
         games,
         snapshots: snapsRes.rows
       };
-      amazonOverviewCache = {
-        payload: basePayload,
-        expiresAt: Date.now() + 90000
-      };
-
-      if (!allowedCompIds || allowedCompIds.size === 0) {
-        return res.json(basePayload);
+      if (allowedCompIds) {
+        const permittedPubs = new Set(publishers.map(p=>Number(p.id)));
+        basePayload.snapshots = basePayload.snapshots.filter(s=>permittedPubs.has(Number(s.publisher_id)));
+      } else {
+        amazonOverviewCache = {payload:basePayload,expiresAt:Date.now()+90000};
       }
-
-      const scopedLists = lists.filter((l) => l.competitor_id != null && allowedCompIds.has(Number(l.competitor_id)));
-      const allowedPubIds = new Set();
-      scopedLists.forEach((l) => (l.publisher_ids || []).forEach((pid) => allowedPubIds.add(Number(pid))));
-      const scopedPublishers = publishers.filter((p) => allowedPubIds.has(Number(p.id)));
-      const scopedGames = games.filter((g) => allowedPubIds.has(Number(g.publisher_id)));
-      const scopedSnapshots = snapsRes.rows.filter((s) => allowedPubIds.has(Number(s.publisher_id)));
-      const scopedGroups = competitorGroups.filter((grp) =>
-        Array.isArray(grp.competitor_ids) && grp.competitor_ids.some((cid) => allowedCompIds.has(Number(cid)))
-      );
-
-      const scopedUniqueMap = new Map();
-      for (const g of scopedGames) {
-        if (!scopedUniqueMap.has(g.asin)) scopedUniqueMap.set(g.asin, g);
-      }
-      const scopedUniqueArr = [...scopedUniqueMap.values()];
-      const scopedUniqueCount = scopedUniqueArr.length;
-      const scopedFree = scopedUniqueArr.filter((g) => g.pricing === 'free').length;
-      const scopedPaid = scopedUniqueArr.filter((g) => g.pricing === 'paid').length;
-      const scopedUnknown = scopedUniqueArr.filter((g) => g.pricing === 'unknown').length;
-      const scopedReviews = scopedUniqueArr.reduce((s, g) => s + (Number(g.review_count) || 0), 0);
-
-      res.json({
-        summary: {
-          publisherCount: scopedPublishers.length,
-          listCount: scopedLists.length,
-          uniqueGames: scopedUniqueCount,
-          totalListings: scopedGames.length,
-          totalGames: scopedUniqueCount,
-          freeGames: scopedFree,
-          paidGames: scopedPaid,
-          unknownGames: scopedUnknown,
-          freeShare: scopedUniqueCount ? scopedFree / scopedUniqueCount : 0,
-          totalReviews: scopedReviews
-        },
-        lists: scopedLists,
-        competitorGroups: scopedGroups,
-        publishers: scopedPublishers,
-        games: scopedGames,
-        snapshots: scopedSnapshots
-      });
+      res.json(basePayload);
     } catch (err) {
       console.error('[Amazon Overview Error]:', err);
       res.status(500).json({ error: 'Failed to load Amazon intelligence overview.' });

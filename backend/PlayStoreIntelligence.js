@@ -1,3 +1,4 @@
+const { allowedIds, scopeCatalogRows, scopeGroup, canReadGame, canSaveLookup } = require('./AccessPolicy');
 const fs = require('fs');
 const path = require('path');
 const { google } = require('googleapis');
@@ -1404,6 +1405,23 @@ async function scanAndSavePlayGame(pool, targetInput, options = {}) {
     [normalizedPub]
   );
   let pubId = pubRes.rows[0]?.id;
+  if (options.scopeIds !== undefined && options.scopeIds !== null) {
+    // A scoped lookup must not adopt an existing publisher from another
+    // competitor or change that publisher's catalog, even for a new package.
+    const existing = await pool.query(
+      `SELECT a.id FROM accounts a WHERE a.normalized_name=$1 OR a.id=$2`,
+      [normalizedPub, pubId || null]
+    );
+    for (const row of existing.rows) {
+      const membership = await pool.query(
+        `SELECT 1 FROM play_list_publishers m JOIN play_lists l ON l.id=m.list_id
+          WHERE m.publisher_id=$1 AND l.competitor_id=ANY($2::int[]) LIMIT 1`,
+        [row.id, options.scopeIds]
+      );
+      if (!membership.rows.length) return {success:false,status:'forbidden',error:'This publisher is outside your permitted competitors.'};
+    }
+  }
+
 
   if (!pubId) {
     let accRes = await pool.query(
@@ -2852,15 +2870,18 @@ function registerPlayStoreRoutes({ app, pool }) {
       }
 
       // Read-only check if already in Atlas
+      const lookupScope = allowedIds(req.user);
       const existingRes = await pool.query(
         `SELECT g.id, g.package_name, g.title, p.publisher_name,
-                (SELECT pl.name FROM play_list_publishers plp JOIN play_lists pl ON pl.id = plp.list_id WHERE plp.publisher_id = p.id LIMIT 1) AS competitor_name
+                (SELECT pl.name FROM play_list_publishers plp JOIN play_lists pl ON pl.id = plp.list_id WHERE plp.publisher_id = p.id AND ($2::int[] IS NULL OR pl.competitor_id=ANY($2::int[])) LIMIT 1) AS competitor_name
          FROM games g
          LEFT JOIN account_games ag ON ag.game_id = g.id
          LEFT JOIN play_publishers p ON p.id = ag.account_id
-         WHERE g.package_name = $1
+         WHERE g.package_name = $1 AND ($2::int[] IS NULL OR EXISTS (
+           SELECT 1 FROM play_list_publishers m JOIN play_lists l ON l.id=m.list_id
+           WHERE m.publisher_id=p.id AND l.competitor_id=ANY($2::int[])))
          LIMIT 1`,
-        [pkg]
+        [pkg,lookupScope]
       );
       const existingRow = existingRes.rows[0] || null;
 
@@ -3005,12 +3026,21 @@ function registerPlayStoreRoutes({ app, pool }) {
       if (!pkg) {
         return res.status(400).json({ error: 'Valid package name is required.' });
       }
-      const listId = req.body?.listId ? Number(req.body.listId) : null;
+      const listId = req.body?.listId == null || req.body.listId === '' ? null : Number(req.body.listId);
+      if (!(await canSaveLookup(pool,req.user,listId))) {
+        return res.status(403).json({error:'Choose a competitor you have permission to save to.'});
+      }
+      // Existing games outside the approved scope may not be modified.
+      const scopedIds=allowedIds(req.user);
+      if (scopedIds!==null) {
+        const found=await pool.query('SELECT 1 FROM games WHERE package_name=$1 LIMIT 1',[pkg]);
+        if(found.rows.length && !(await canReadGame(pool,req.user,{packageName:pkg}))) return res.status(403).json({error:'This game is outside your permitted competitors.'});
+      }
 
       // Clear any deletion tombstone if this publisher is being deliberately saved
-      const result = await scanAndSavePlayGame(pool, pkg);
+      const result = await scanAndSavePlayGame(pool, pkg, {scopeIds:scopedIds});
       if (!result?.success) {
-        return res.status(404).json({ error: result?.error || 'Could not save game from Google Play.' });
+        return res.status(result?.status === "forbidden" ? 403 : 404).json({ error: result?.error || 'Could not save game from Google Play.' });
       }
       if (req.user?.username) {
         await pool.query(`UPDATE games SET added_by = COALESCE(added_by, $2) WHERE package_name = $1`, [
@@ -3026,7 +3056,7 @@ function registerPlayStoreRoutes({ app, pool }) {
            ON CONFLICT (publisher_id) DO NOTHING`,
           [listId, result.publisherId]
         ).catch(() => {});
-        const compRes = await pool.query(`SELECT competitor_id FROM play_lists WHERE id = $1 LIMIT 1`, [listId]);
+        const compRes = await pool.query(`SELECT l.competitor_id FROM play_lists l JOIN play_list_publishers m ON m.list_id=l.id WHERE l.id=$1 AND m.publisher_id=$2 LIMIT 1`, [listId,result.publisherId]);
         if (compRes.rows[0]?.competitor_id) {
           await pool.query(`UPDATE accounts SET competitor_id = $2 WHERE id = $1`, [
             result.publisherId,
@@ -3065,10 +3095,8 @@ function registerPlayStoreRoutes({ app, pool }) {
 
   app.get('/api/play/overview', async (req, res) => {
     try {
-      const allowedCompIds =
-        req.user?.role !== 'admin' && Array.isArray(req.user?.permissions?.allowedCompetitorIds) && req.user.permissions.allowedCompetitorIds.length > 0
-          ? new Set(req.user.permissions.allowedCompetitorIds.map(Number))
-          : null;
+      const ids = allowedIds(req.user);
+      const allowedCompIds = ids === null ? null : new Set(ids);
 
       const scopeKey = allowedCompIds && allowedCompIds.size > 0
         ? [...allowedCompIds].sort((a, b) => a - b).join(',')
@@ -3223,6 +3251,10 @@ function registerPlayStoreRoutes({ app, pool }) {
         ])
       );
 
+      const scopedRows = scopeCatalogRows(allowedCompIds, listsRes.rows, membershipsRes.rows, pubsRes.rows, gamesRes.rows);
+      // These query result objects are request-local (not the shared overview cache).
+      listsRes.rows = scopedRows.lists; membershipsRes.rows = scopedRows.memberships;
+      pubsRes.rows = scopedRows.publishers; gamesRes.rows = scopedRows.games;
       const listsById = new Map(listsRes.rows.map((l) => [l.id, { ...l, publisher_ids: [] }]));
       const listIdsByPub = new Map();
 
@@ -3405,7 +3437,7 @@ function registerPlayStoreRoutes({ app, pool }) {
           GROUP BY g.id
           ORDER BY g.name ASC
         `);
-        competitorGroups = (groupsRes.rows || []).map((row) => {
+        competitorGroups = (groupsRes.rows || []).map(row => scopeGroup(row,allowedCompIds)).filter(row=>!allowedCompIds || row.competitor_ids.length).map((row) => {
           const matchedLists = lists.filter(
             (l) => l.competitor_id && (row.competitor_ids || []).includes(Number(l.competitor_id))
           );
@@ -3447,39 +3479,10 @@ function registerPlayStoreRoutes({ app, pool }) {
         snapshots: snapsRes.rows
       };
       if (allowedCompIds) {
-        const scopedLists = lists.filter(
-          (l) => allowedCompIds.has(Number(l.id)) || (l.competitor_id && allowedCompIds.has(Number(l.competitor_id)))
-        );
-        const scopedListIdSet = new Set(scopedLists.map((l) => Number(l.id)));
-        const scopedPubs = publishers.filter((p) =>
-          Array.isArray(p.list_ids) && p.list_ids.some((lid) => scopedListIdSet.has(Number(lid)))
-        );
-        const scopedPubIdSet = new Set(scopedPubs.map((p) => Number(p.id)));
-        const scopedGames = games.filter((g) => scopedPubIdSet.has(Number(g.publisher_id)));
-        const scopedGroups = competitorGroups.filter(
-          (grp) => Array.isArray(grp.list_ids) && grp.list_ids.some((lid) => scopedListIdSet.has(Number(lid)))
-        );
-        return res.json({
-          summary: {
-            ...payload.summary,
-            publisherCount: scopedPubs.length,
-            listCount: scopedLists.length,
-            uniqueGames: new Set(scopedGames.map((g) => g.package_name)).size,
-            totalListings: scopedGames.length,
-            totalGames: scopedGames.length
-          },
-          lists: scopedLists,
-          competitorGroups: scopedGroups,
-          publishers: scopedPubs,
-          games: scopedGames,
-          snapshots: []
-        });
+        payload.snapshots = [];
+        return res.json(payload);
       }
-
-      playOverviewCache = {
-        payload,
-        expiresAt: Date.now() + 90000
-      };
+      playOverviewCache = {payload,expiresAt: Date.now()+90000};
       res.json(payload);
     } catch (err) {
       console.error('[Play Overview Error]:', err);
@@ -5186,26 +5189,7 @@ function registerPlayStoreRoutes({ app, pool }) {
     res.status(202).json({ status: 'started', availabilityCheckStatus });
   });
 
-  async function isPackageAllowedForUser(req, pkg) {
-    if (req.user?.role === 'admin') return true;
-    const ids = req.user?.permissions?.allowedCompetitorIds;
-    if (!Array.isArray(ids) || ids.length === 0) return true;
-    const allowed = ids.map(Number).filter((n) => Number.isInteger(n) && n > 0);
-    if (allowed.length === 0) return true;
-    const { rows } = await pool.query(
-      `SELECT 1
-       FROM games g
-       LEFT JOIN account_games ag ON ag.game_id = g.id
-       LEFT JOIN accounts a ON a.id = ag.account_id
-       LEFT JOIN play_list_publishers plp ON plp.publisher_id = ag.account_id
-       LEFT JOIN play_lists pl ON pl.id = plp.list_id
-       WHERE LOWER(g.package_name) = LOWER($1)
-         AND (a.competitor_id = ANY($2::int[]) OR pl.competitor_id = ANY($2::int[]))
-       LIMIT 1`,
-      [pkg, allowed]
-    );
-    return rows.length > 0;
-  }
+  async function isPackageAllowedForUser(req,pkg) { return canReadGame(pool,req.user,{packageName:pkg}); }
 
   // Keep potentially large artwork URLs out of the overview payload. Only a
   // single opened game requests its stored store banner; never scrape here.
