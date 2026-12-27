@@ -37,7 +37,7 @@ const ACCENT_OPTIONS = [
   }
 ];
 
-export default function AppearanceMenu({ theme, accent, studio, onChangeLayout, compact, onDensity, animateScenes, onChangeMotion, onChangeTheme, onChangeAccent }) {
+export default function AppearanceMenu({ theme, accent, studio = true, onChangeTheme, onChangeAccent }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef(null);
 
@@ -89,38 +89,6 @@ export default function AppearanceMenu({ theme, accent, studio, onChangeLayout, 
             transition={{ duration: 0.13, ease: [0.16, 1, 0.3, 1] }}
             className="absolute right-0 top-11 w-64 max-h-[calc(100dvh-4rem)] overflow-y-auto rounded-xl bg-surface-solid border border-border-subtle shadow-lg p-2 z-[75]"
           >
-            {onChangeLayout && (
-              <div className="mb-2 border-b border-border-subtle pb-2">
-                <div className="px-2.5 py-1.5 text-[11px] font-medium uppercase tracking-wider text-text-muted">
-                  Workspace layout
-                </div>
-                <div className="flex gap-1 rounded-lg bg-input-bg p-1">
-                  {["Classic", "Studio"].map((label) => {
-                    const enabled = label === "Studio";
-                    return (
-                      <button key={label} type="button" role="menuitemradio"
-                        aria-checked={studio === enabled}
-                        onClick={() => onChangeLayout(enabled)}
-                        className={`flex-1 rounded-md py-2 text-[13px] font-medium ${studio === enabled
-                          ? "bg-surface-solid text-text-main shadow-sm" : "text-text-muted"}`}>
-                        {label}
-                      </button>
-                    );
-                  })}
-                </div>
-                <label className="flex items-center gap-2 px-2 pt-2 text-xs">
-                  <input type="checkbox" checked={compact} onChange={event => onDensity(event.target.checked)} />
-                  Compact rows
-                </label>
-                {studio && (
-                  <label className="flex items-center gap-2 px-2 pt-2 text-xs motion-reduce:hidden">
-                    <input type="checkbox" checked={animateScenes}
-                      onChange={(event) => onChangeMotion(event.target.checked)} />
-                    Animate artwork
-                  </label>
-                )}
-              </div>
-            )}
             <div className="px-2.5 py-1.5 text-[11px] font-medium uppercase tracking-wider text-text-muted">
               Theme
             </div>

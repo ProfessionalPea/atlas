@@ -1,3 +1,4 @@
+import { scopedCompetitorOptions } from "./lib/catalogScopes.js";
 import { useColumnPreferences, AMAZON_COLUMNS } from "./components/ui/useColumnPreferences.js";
 import { SyncLine } from "./components/ui/InspectionTools.jsx";
 import { SecondaryFilters, ExportAction, FilterChips, ColumnMenu } from "./components/ui/InspectionTools.jsx";
@@ -237,7 +238,14 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump }) {
   }, [studio, activeGameDrawer?.asin]);
   useEffect(() => {
     if (!jump) return;
-    setActiveGameDrawer(jump);
+    if (jump.kind === "publisher") {
+      setSelectedListId("all");
+      setSelectedPublisher(jump.publisher_name);
+      setSearchQuery("");
+      setSelectedPricing("all");
+      setDurationPreset("all");
+      setAppTypeFilter("all");
+    } else setActiveGameDrawer(jump);
     consumeJump();
   }, [jump, consumeJump]);
   const [showScannerModal, setShowScannerModal] = useState(false);
@@ -650,12 +658,12 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump }) {
       if (selectedListId === "all") return true;
       if (activeGroupObj) {
         const pubId = Number(p.id);
-        const lIds = Array.isArray(p.list_ids) ? p.list_ids : [];
-        if (activeGroupObj.publisher_ids && activeGroupObj.publisher_ids.includes(pubId)) return true;
-        if (activeGroupObj.list_ids && lIds.some((lid) => activeGroupObj.list_ids.includes(lid))) return true;
+        const lIds = Array.isArray(p.list_ids) ? p.list_ids.map(Number) : [];
+        if (activeGroupObj.publisher_ids && activeGroupObj.publisher_ids.map(Number).includes(pubId)) return true;
+        if (activeGroupObj.list_ids && lIds.some((lid) => activeGroupObj.list_ids.map(Number).includes(lid))) return true;
         return false;
       }
-      const lIds = Array.isArray(p.list_ids) ? p.list_ids : [];
+      const lIds = Array.isArray(p.list_ids) ? p.list_ids.map(Number) : [];
       if (selectedListId === "ungrouped") return lIds.length === 0;
       return lIds.includes(Number(selectedListId));
     });
@@ -681,11 +689,6 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump }) {
     }
     return { games, apps, total: (overview.games || []).length };
   }, [overview.games]);
-
-  const ungroupedCount = useMemo(
-    () => (overview.publishers || []).filter((p) => !p.list_ids || p.list_ids.length === 0).length,
-    [overview.publishers]
-  );
 
   // Compute active date window bounds
   const dateWindow = useMemo(() => {
@@ -866,48 +869,13 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump }) {
     [overview.publishers, selectedPublisher]
   );
 
-  const competitorSelectOptions = useMemo(() => {
-    const list = [
-      {
-        value: "all",
-        label: `All Competitors (${overview.publishers.length} accounts)`,
-        icon: "public"
-      }
-    ];
-
-    if ((overview.competitorGroups || []).length > 0) {
-      overview.competitorGroups.forEach((grp) => {
-        const compCount = Array.isArray(grp.competitor_names) ? grp.competitor_names.length : (grp.competitor_ids?.length || 0);
-        list.push({
-          value: `group_${grp.id}`,
-          label: grp.name,
-          group: "Competitor Batches (Groups)",
-          badge: `${compCount} ${compCount === 1 ? "comp" : "comps"} · ${grp.account_count || 0} accts`,
-          icon: "folder_special"
-        });
-      });
-    }
-
-    (overview.lists || []).forEach((item) => {
-      list.push({
-        value: item.id,
-        label: item.name,
-        group: "Individual Competitors",
-        badge: `${item.account_count || 0} accounts`,
-        icon: "folder"
-      });
-    });
-
-    if (ungroupedCount > 0) {
-      list.push({
-        value: "ungrouped",
-        label: `Ungrouped Accounts (${ungroupedCount})`,
-        icon: "folder_open"
-      });
-    }
-
-    return list;
-  }, [overview.publishers.length, overview.competitorGroups, overview.lists, ungroupedCount]);
+  const competitorSelectOptions = useMemo(() => scopedCompetitorOptions({ publishers: overview.publishers, competitorGroups: overview.competitorGroups, lists: overview.lists }),
+    [overview.publishers, overview.competitorGroups, overview.lists]);
+  useEffect(() => {
+    if (loading || competitorSelectOptions.some(o => String(o.value) === String(selectedListId))) return;
+    setSelectedListId("all");
+    setSelectedPublisher("all");
+  }, [loading, competitorSelectOptions, selectedListId]);
 
   const publisherSelectOptions = useMemo(() => {
     const list = [
@@ -923,6 +891,8 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump }) {
       list.push({
         value: pub.publisher_name,
         label: getDisplayName(pub.publisher_name),
+        subtext: pub.display_name ? pub.publisher_name : undefined,
+        searchText: [pub.publisher_name, pub.source_url, pub.id].filter(Boolean).join(" "),
         badge: `${gCount} ${gCount === 1 ? "game" : "games"}`,
         icon: "storefront"
       });
@@ -1755,6 +1725,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump }) {
                 options={competitorSelectOptions}
                 ariaLabel="Select competitor"
                 placeholder="All Competitors"
+                searchable
                 searchPlaceholder="Search competitors & batches..."
                 buttonClassName="max-w-[260px]"
               />
@@ -1772,6 +1743,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump }) {
                 options={publisherSelectOptions}
                 ariaLabel="Select publisher"
                 placeholder="All Accounts"
+                searchable
                 searchPlaceholder="Search publisher accounts..."
                 buttonClassName="max-w-[260px]"
               />
@@ -2400,7 +2372,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump }) {
 
       {/* SELECTED PUBLISHER SUMMARY BAR */}
       {selectedPublisherObj && (
-        <div className="bg-surface-solid border border-border-subtle rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="publisher-scope-card bg-surface-solid border border-border-subtle rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <div className="text-sm font-semibold text-text-main flex flex-wrap items-center gap-2.5">
               <span>Account: {getDisplayName(selectedPublisherObj.publisher_name)}</span>
@@ -2413,9 +2385,9 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump }) {
                     type="button"
                     disabled={scanStatus.running}
                     onClick={() => handleRescanPublisher(selectedPublisherObj)}
-                    className="text-xs text-sem-warning hover:underline inline-flex items-center gap-1 disabled:opacity-50"
+                    className="publisher-refresh text-xs disabled:opacity-50"
                   >
-                    <AtlasIcon name="refresh" size={13} /> Re-scan
+                    <AtlasIcon name="refresh" size={13} /> {scanStatus.running ? "Scan in progress" : "Refresh this account"}
                   </button>
                   <button
                     type="button"
@@ -2443,7 +2415,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump }) {
               </a>
             </div>
             <div className="text-xs text-text-muted mt-1 tabular-nums">
-              {selectedPublisherObj.total_games} all-time games ({selectedPublisherObj.free_games} Free ·{" "}
+              {getPublisherSyncState(selectedPublisherObj).dataLabel} · {getPublisherSyncState(selectedPublisherObj).lastSyncedText} · {selectedPublisherObj.total_games} all-time games ({selectedPublisherObj.free_games} Free ·{" "}
               {selectedPublisherObj.paid_games} Paid) · Median Paid $
               {Number(selectedPublisherObj.median_paid_price || 0).toFixed(2)} ·{" "}
               {Number(selectedPublisherObj.total_reviews || 0).toLocaleString()} reviews
@@ -2464,7 +2436,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump }) {
       {/* GAME DIRECTORY TABLE */}
       <div
         ref={catalogSectionRef}
-        className="bg-surface-solid border border-border-subtle rounded-xl p-5 flex flex-col gap-4"
+        className="catalog-card bg-surface-solid border border-border-subtle rounded-xl p-5 flex flex-col gap-4"
       >
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div>

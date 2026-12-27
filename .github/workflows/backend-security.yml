@@ -39,6 +39,9 @@ jobs:
       - name: Run security regression tests
         run: npm run test:security
 
+      - name: Run market-trend regression tests
+        run: npm run test:summary
+
       - name: Check backend syntax
         run: |
           git ls-files -z -- '*.js' | xargs -0 -n 1 node --check

@@ -250,10 +250,10 @@ export function EmptyState({ icon = "search_off", title, description, actions = 
   );
 }
 
-export function SummarySkeleton() {
+export function SummarySkeleton({ trends = false }) {
   return (
     <div className="space-y-4" role="status" aria-label="Loading market summary">
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      {!trends && <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         {Array.from({ length: 4 }, (_, index) => (
           <div key={index} className="rounded-xl border border-border-subtle bg-surface-solid p-4 motion-safe:animate-pulse">
             <div className="h-3 w-2/3 rounded bg-input-bg" />
@@ -261,8 +261,8 @@ export function SummarySkeleton() {
             <div className="h-3 w-4/5 rounded bg-input-bg" />
           </div>
         ))}
-      </div>
-      <TableSkeleton rows={5} cols={4} />
+      </div>}
+      <TableSkeleton rows={trends ? 8 : 5} cols={trends ? 6 : 4} />
     </div>
   );
 }
@@ -275,7 +275,7 @@ export function WorkspaceSkeleton({ title }) {
         <div className="bg-input-bg rounded-lg h-9 w-2/5" />
         <div className="bg-input-bg rounded-lg h-9 w-32" />
       </div>
-      {title === "Summary" ? <SummarySkeleton /> : (
+      {["Summary", "Market Trends"].includes(title) ? <SummarySkeleton trends={title === "Market Trends"} /> : (
         <div role="status" aria-label={`Loading ${title}`}>
           <TableSkeleton rows={8} cols={title === "Collections" ? 8 : 7} />
         </div>

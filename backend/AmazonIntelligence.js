@@ -525,6 +525,8 @@ function registerAmazonRoutes({ app, pool }) {
     });
   });
 
+  app.get('/api/amazon/publisher-search', require('./PublisherSearch').createPublisherSearch(pool, 'amazon'));
+
   app.get('/api/amazon/overview', async (req, res) => {
     try {
       const allowedCompIds =

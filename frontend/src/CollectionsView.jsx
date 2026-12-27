@@ -17,6 +17,7 @@ import UniversalGameDetailDrawer from "./UniversalGameDetailDrawer.jsx";
 import {
   getCachedCatalogue,
   getMemoryCatalogue,
+  markCatalogueValidated,
   setCachedCatalogue
 } from "./lib/atlasCache.js";
 import {
@@ -127,7 +128,7 @@ export default function CollectionsView({ isAdmin = false, onOpenCountryScan = n
 
   const loadCollections = useCallback(
     async ({ fresh = false } = {}) => {
-      if (fresh) setRefreshing(true);
+      if (fresh || getMemoryCatalogue(COLLECTIONS_CACHE_KEY)?.data) setRefreshing(true);
       try {
         const headers = {};
         if (!fresh && etagRef.current) {
@@ -138,6 +139,8 @@ export default function CollectionsView({ isAdmin = false, onOpenCountryScan = n
           { headers }
         );
         if (res.status === 304) {
+          markCatalogueValidated(COLLECTIONS_CACHE_KEY);
+          setError("");
           setLoading(false);
           setRefreshing(false);
           return;
@@ -175,16 +178,19 @@ export default function CollectionsView({ isAdmin = false, onOpenCountryScan = n
           setLoading(false);
         }
       }
-      if (mounted) void loadCollections({ fresh: false });
+      const cached = getMemoryCatalogue(COLLECTIONS_CACHE_KEY);
+      if (mounted && (!cached?.lastValidatedAt || Date.now() - cached.lastValidatedAt > 20_000)) void loadCollections({ fresh: false });
     })();
     return () => {
       mounted = false;
     };
   }, [loadCollections]);
 
+  const detailRequest = useRef(0);
   const loadCollectionDetail = useCallback(
     async (colId, { fresh = false } = {}) => {
       if (!colId) return;
+      const requestId = ++detailRequest.current;
       setDetailLoading(true);
       try {
         const res = await fetcher(
@@ -192,11 +198,11 @@ export default function CollectionsView({ isAdmin = false, onOpenCountryScan = n
         );
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || "Failed to load collection.");
-        setDetailData(data);
+        if (requestId === detailRequest.current) setDetailData(data);
       } catch (err) {
-        AtlasFeedback.toast(err?.message || "Failed to load collection.", { tone: "danger" });
+        if (requestId === detailRequest.current) AtlasFeedback.toast(err?.message || "Failed to load collection.", { tone: "danger" });
       } finally {
-        setDetailLoading(false);
+        if (requestId === detailRequest.current) setDetailLoading(false);
       }
     },
     [fetcher]
@@ -204,7 +210,9 @@ export default function CollectionsView({ isAdmin = false, onOpenCountryScan = n
 
   useEffect(() => {
     if (!selectedCollectionId) {
+      detailRequest.current += 1;
       setDetailData(null);
+      setDetailLoading(false);
       return;
     }
     void loadCollectionDetail(selectedCollectionId);
