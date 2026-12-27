@@ -835,8 +835,12 @@ body:has(.atlas-commands[open]) { overflow: hidden; }
 [data-layout="studio"] > aside a[aria-current],
 [data-layout="studio"] > aside a[aria-current] > .studio-selection { background: rgb(var(--page-tone)); }
 [data-layout="studio"] > aside a[aria-current] { color: #171927; }
-[data-layout="studio"] main {
-  background: linear-gradient(160deg, rgb(var(--page-tone) / .045), transparent 420px);
+/* The content column is max-width constrained and centered. Painting it
+   separately creates a hard vertical seam in the surrounding dark canvas.
+   Keep the route tint on the full-width shell, above its theme background
+   color, so it fades continuously behind the sidebar and content gutters. */
+[data-layout="studio"] {
+  background-image: linear-gradient(160deg, rgb(var(--page-tone) / .045), transparent 420px);
 }
 [data-layout="studio"] .workspace-title { background: transparent; }
 [data-layout="studio"] .workspace-title h1 { line-height: 1.04; }
