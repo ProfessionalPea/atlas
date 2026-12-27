@@ -12,7 +12,7 @@ test("Signal has no ineffective theme picker, but workspace appearance controls 
   assert.match(loginGate, /onSubmit=\{handleLoginSubmit\}/);
   assert.doesNotMatch(loginGate, /appearance=|AppearanceMenu/);
   assert.doesNotMatch(login, /signal-appearance|AppearanceMenu/);
-  assert.match(app, /<AppearanceMenu\s/);
+  assert.match(app, /<ThemeToggle\s/);
 });
 
 test("responsive artwork illumination starts on load (including cached artwork), and the form remains usable", () => {

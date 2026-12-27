@@ -1,14 +1,16 @@
 import SignalLogin, { SignalEntryVeil } from "./components/ui/SignalLogin.jsx";
 import { atlasFetch } from "./lib/atlasFetch.js";
 import { usePublisherSearch } from "./lib/usePublisherSearch.js";
-import { lazy, memo, startTransition, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
+import { flushSync } from "react-dom";
 import { cn } from "./lib/utils";
 import PlayStoreIntelligenceView from "./PlayStoreIntelligenceView.jsx";
 import UniversalGameDetailDrawer from "./UniversalGameDetailDrawer.jsx";
 import AtlasIcon from "./components/ui/AtlasIcon.jsx";
 import "./studio.css";
-import AppearanceMenu from "./components/ui/AppearanceMenu.jsx";
+import ThemeToggle from "./components/ui/ThemeToggle.jsx";
+import { readTheme, normalizeTheme, applyTheme } from "./themePreferences.js";
 import { StudioBar, CommandPalette } from "./components/ui/StudioFlow";
 import { RecentContext, StudioContext } from "./components/ui/StudioContext";
 import { Badge, KpiStrip, PageHeader, WorkspaceSkeleton } from "./components/ui/UiPrimitives.jsx";
@@ -864,13 +866,7 @@ function App() {
 
   const [isNodeOnline, setIsNodeOnline] = useState(true);
 
-  const [theme, setTheme] = useState(() => {
-    const saved = localStorage.getItem("atlas_theme");
-    if (saved === "light" || saved === "light-warm") return "light-warm";
-    if (saved === "light-crisp") return "light-crisp";
-    return "dark";
-  });
-  const [accent, setAccent] = useState(() => (localStorage.getItem("atlas_accent") === "mono" ? "mono" : "cobalt"));
+  const [theme, setTheme] = useState(readTheme);
   const studio = true; // Studio is the sole workspace layout.
   useEffect(() => {
     try { for (const key of ["atlas_layout", "atlas_density", "atlas_motion"]) localStorage.removeItem(key); }
@@ -1014,36 +1010,15 @@ function App() {
     return () => document.removeEventListener("click", closeDropdowns);
   }, []);
 
-  const applyAppearance = useCallback((nextTheme, nextAccent) => {
-    const resolvedTheme =
-      nextTheme === "light" || nextTheme === "light-warm"
-        ? "light-warm"
-        : nextTheme === "light-crisp"
-        ? "light-crisp"
-        : "dark";
-    const resolvedAccent = nextAccent === "mono" ? "mono" : "cobalt";
+  const applyAppearance = useCallback((nextTheme) => {
+    const resolvedTheme = normalizeTheme(nextTheme);
     const root = window.document.documentElement;
     const prefersReducedMotion =
       typeof window.matchMedia === "function" &&
       window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-    const applyThemeDom = () => {
-      root.dataset.theme = resolvedTheme;
-      root.dataset.accent = resolvedAccent;
-      if (resolvedTheme === "dark") root.classList.add("dark");
-      else root.classList.remove("dark");
-      try {
-        localStorage.setItem("atlas_theme", resolvedTheme);
-        localStorage.setItem("atlas_accent", resolvedAccent);
-      } catch {}
-    };
-
-    const commitState = () => {
-      startTransition(() => {
-        setTheme(resolvedTheme);
-        setAccent(resolvedAccent);
-      });
-    };
+    const applyThemeDom = () => applyTheme(root, resolvedTheme);
+    const commitState = () => setTheme(resolvedTheme);
 
     if (prefersReducedMotion) {
       applyThemeDom();
@@ -1056,6 +1031,7 @@ function App() {
         root.classList.add("atlas-vt-switching");
         const vt = document.startViewTransition(() => {
           applyThemeDom();
+          flushSync(commitState);
         });
         const cleanup = () => {
           root.classList.remove("atlas-vt-switching");
@@ -1065,7 +1041,6 @@ function App() {
         } else {
           window.requestAnimationFrame(cleanup);
         }
-        commitState();
         return;
       } catch {
         root.classList.remove("atlas-vt-switching");
@@ -1090,19 +1065,10 @@ function App() {
   }, [authToken, currentUser, isTabAllowedForUser]);
 
   useEffect(() => {
-    const root = window.document.documentElement;
-    root.dataset.theme = theme;
-    root.dataset.accent = accent;
-    if (theme === "dark" && !root.classList.contains("dark")) {
-      root.classList.add("dark");
-    } else if (theme !== "dark" && root.classList.contains("dark")) {
-      root.classList.remove("dark");
-    }
-    try {
-      localStorage.setItem("atlas_theme", theme);
-      localStorage.setItem("atlas_accent", accent);
-    } catch {}
-  }, [theme, accent]);
+    applyTheme(document.documentElement, theme);
+    const meta = document.getElementById("atlas-theme-color");
+    if (meta) meta.content = theme === "dark" ? "#10121e" : "#faf4eb";
+  }, [theme]);
 
   const hasFreshDashLoadRef = useRef(false);
   const initialLoadTokenRef = useRef(null);
@@ -3079,13 +3045,7 @@ function App() {
             </div>
           )}
 
-          <AppearanceMenu
-            studio={studio}
-            theme={theme}
-            accent={accent}
-            onChangeTheme={(nextTheme) => applyAppearance(nextTheme, accent)}
-            onChangeAccent={(nextAccent) => applyAppearance(theme, nextAccent)}
-          />
+          <ThemeToggle theme={theme} onChangeTheme={applyAppearance} />
 
           <button
             type="button"

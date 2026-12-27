@@ -5,8 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="referrer" content="no-referrer" />
     <meta name="color-scheme" content="light dark" />
-    <meta name="theme-color" content="#f4efe6" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#111214" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#faf4eb" id="atlas-theme-color" />
     <meta
       name="description"
       content="Atlas is a competitive game intelligence workspace for tracking publishers, games, ads, markets, and creative activity."
@@ -33,22 +32,12 @@
       />
     </noscript>
     <script>
-      try {
-        const savedTheme = localStorage.getItem("atlas_theme");
-        const theme =
-          savedTheme === "light" || savedTheme === "light-warm"
-            ? "light-warm"
-            : savedTheme === "light-crisp"
-            ? "light-crisp"
-            : "dark";
-        const savedAccent = localStorage.getItem("atlas_accent");
-        const accent = savedAccent === "mono" ? "mono" : "cobalt";
-        const root = document.documentElement;
-        root.dataset.theme = theme;
-        root.dataset.accent = accent;
-        if (theme === "dark") root.classList.add("dark");
-        else root.classList.remove("dark");
-      } catch (_) {}
+      let theme = "light-warm";
+      try { if (localStorage.getItem("atlas_theme") === "dark") theme = "dark"; } catch (_) {}
+      const root = document.documentElement;
+      root.dataset.theme = theme;
+      root.classList.toggle("dark", theme === "dark");
+      document.getElementById("atlas-theme-color").content = theme === "dark" ? "#10121e" : "#faf4eb";
     </script>
   </head>
   <body>

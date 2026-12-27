@@ -1,32 +1,9 @@
-/* The layout preference is independent of theme and the monochrome option. */
+/* The shared studio palette lives at the document root, including portals. */
 [data-layout="studio"] {
   --ink: #171927;
   --coral: #ff7969;
-}
-html[data-theme="light-warm"] :is([data-layout="studio"], .inspection-drawer, body:has([data-layout="studio"]) .amazon-inspection) {
-  --bg-base: 250 244 235;
-  --surface-solid: 255 253 249;
-  --text-main: 23 25 39;
-  --text-muted: 92 88 98;
-  --border-subtle: 227 219 210;
-}
-html[data-accent="cobalt"] :is([data-layout="studio"], .inspection-drawer, body:has([data-layout="studio"]) .amazon-inspection) {
-  --btn-primary: 28 30 50;
-  --btn-primary-hover: 49 50 78;
-  --btn-primary-fg: 255 255 255;
-  --accent: 176 54 43;
-  --link: var(--accent);
-  --electric-blue: var(--accent);
-  --primary-container: 255 226 217;
-  --on-primary-container: 133 40 31;
-}
-html.dark[data-accent="cobalt"] :is([data-layout="studio"], .inspection-drawer, body:has([data-layout="studio"]) .amazon-inspection) {
-  --btn-primary: 255 135 117;
-  --btn-primary-hover: 255 164 150;
-  --btn-primary-fg: 23 25 39;
-  --accent: 255 155 140;
-  --primary-container: 75 42 45;
-  --on-primary-container: 255 193 178;
+  --page-tone: 250 124 104;
+  --page-ink: 54 32 41;
 }
 [data-layout="studio"] > aside {
   background: var(--ink);
@@ -749,15 +726,7 @@ body:has(.atlas-commands[open]) { overflow: hidden; }
   .summary-metric-grid > * { padding: 14px; }
 }
 
-/* Atlas refinement: one continuous dark navigation shell, route accents only
-   in the chrome, and quiet, legible surfaces in the working area. */
-[data-section="playStore"] { --page-tone: 250 124 104; --page-ink: 54 32 41; }
-[data-section="amazon"] { --page-tone: 236 170 88; --page-ink: 57 43 34; }
-[data-section="summary"] { --page-tone: 100 210 191; --page-ink: 25 52 56; }
-[data-section="collections"] { --page-tone: 182 161 226; --page-ink: 44 37 64; }
-[data-section="automated"] { --page-tone: 230 133 143; --page-ink: 53 33 48; }
-[data-section="dashboard"], [data-section="countryScans"], [data-section="settings"] { --page-tone: 166 187 218; --page-ink: 36 43 62; }
-
+/* Continuous navy navigation shell; route artwork varies, the coral accent does not. */
 [data-layout="studio"] > header#atlas-workspace-header {
   color: #f5f5fa;
   background: linear-gradient(110deg, #171927 40%, rgb(var(--page-ink)) 100%);
@@ -811,7 +780,7 @@ body:has(.atlas-commands[open]) { overflow: hidden; }
   color: #e8e8f2; background: #ffffff0b; border-color: #ffffff26;
 }
 #atlas-workspace-header .studio-header-controls > :is(button, div > button):hover { background: #ffffff1c; color: #fff; }
-#atlas-workspace-header .studio-header-controls > div > button[aria-label="Theme & appearance"] { color: #f5f5fa; background: #ffffff0b; }
+#atlas-workspace-header .studio-header-controls > .atlas-theme-toggle { color: #f5f5fa; background: #ffffff0b; }
 #atlas-workspace-header .studio-header-controls > button[aria-label="How Atlas works"] { background: transparent; }
 #atlas-workspace-header :focus-visible { outline-color: rgb(var(--page-tone)); }
 #atlas-workspace-header .sync-line {
@@ -837,7 +806,7 @@ body:has(.atlas-commands[open]) { overflow: hidden; }
 [data-layout="studio"] > aside a[aria-current] { color: #171927; }
 /* The content column is max-width constrained and centered. Painting it
    separately creates a hard vertical seam in the surrounding dark canvas.
-   Keep the route tint on the full-width shell, above its theme background
+   Keep the uniform coral tint on the full-width shell, above its theme background
    color, so it fades continuously behind the sidebar and content gutters. */
 [data-layout="studio"] {
   background-image: linear-gradient(160deg, rgb(var(--page-tone) / .045), transparent 420px);
@@ -947,3 +916,111 @@ body:has(.atlas-commands[open]) { overflow: hidden; }
 @media (max-width: 640px) { .atlas-scan-actions { width: 100%; justify-content: flex-end; } .atlas-scan-activity { padding: 10px; } }
 
 .atlas-scan-header { display: inline-flex; align-items: center; justify-content: center; gap: 6px; color: rgb(var(--accent)); background: color-mix(in srgb, rgb(var(--accent)) 10%, transparent); border: 1px solid color-mix(in srgb, rgb(var(--accent)) 28%, transparent); border-radius: 7px; padding: 6px 8px; font-size: 11px; white-space: nowrap; flex-shrink: 0; }
+
+/* Studio 2.0: shared overlay elevation, not a new overlay implementation.
+   The existing backdrops, dismissal, keyboard handling and motion stay intact.
+   Scope structural selectors to the actual modal/menu surfaces, not table cards. */
+:is(.fixed.inset-0 > :is(.shadow-xl,.shadow-2xl).bg-surface-solid.border,
+    .atlas-commands, .atlas-feedback-card, .atlas-toast-card,
+    [role="listbox"].bg-surface-solid, .inspection-menu-panel,
+    .absolute.bg-surface-solid.border:is(.shadow-lg,.shadow-xl,.shadow-2xl),
+    .atlas-popover-in.bg-surface-solid, .atlas-global-results)
+{
+  background-color: rgb(var(--surface-solid));
+  border-color: rgb(var(--border-subtle));
+  box-shadow: var(--overlay-shadow);
+  color: rgb(var(--text-main));
+}
+:is(.fixed.inset-0 > :is(.shadow-xl,.shadow-2xl).bg-surface-solid.border,
+    .atlas-commands, .atlas-feedback-card) {
+  border-radius: 16px;
+  background-image: linear-gradient(152deg, rgb(var(--dialog-tint) / .045), transparent 180px);
+}
+.fixed.inset-0 > :is(.shadow-xl,.shadow-2xl).bg-surface-solid.border > :is(header,.border-b):first-child {
+  background: rgb(var(--surface-solid) / .82);
+  border-bottom-color: rgb(var(--border-subtle));
+}
+:is(.fixed.inset-0 > :is(.shadow-xl,.shadow-2xl).bg-surface-solid.border,
+    .atlas-feedback-card) :is(h2,h3):first-child {
+  letter-spacing: -.018em;
+  text-wrap: pretty;
+}
+.atlas-feedback-card { animation-duration: var(--motion-standard); }
+.atlas-toast-card { animation-duration: var(--motion-standard); }
+.atlas-commands::backdrop { background: #10121e99; }
+/* Blur behind a full-screen modal can become costly on integrated GPUs. */
+.fixed.inset-0[class*="bg-black"][class*="backdrop-blur"],
+.fixed.inset-0 > :is(.absolute,.fixed).inset-0[class*="bg-black"][class*="backdrop-blur"] {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+:is(.dossier-drawer,.amazon-inspection) {
+  box-shadow: -12px 0 36px #06071138;
+}
+:is(.dossier-drawer,.amazon-inspection) .dossier-toolbar {
+  border-bottom-color: rgb(var(--border-subtle));
+}
+
+/* Deliberate surface hierarchy without introducing more data cards or row actions. */
+[data-layout="studio"] .catalog-card {
+  box-shadow: var(--shadow-sm);
+  border-radius: 14px;
+}
+[data-layout="studio"] :is(.research-table,.trend-table) {
+  font-variant-numeric: tabular-nums;
+}
+[data-layout="studio"] :is(.research-table,.trend-table) thead {
+  background-color: rgb(var(--input-bg));
+  box-shadow: 0 1px rgb(var(--border-subtle));
+}
+[data-layout="studio"] :is(.research-table,.trend-table) tbody tr:focus-within {
+  background-color: rgb(var(--page-tone) / .09);
+}
+[data-layout="studio"] .research-table td :is(button,a):focus-visible {
+  outline-offset: 1px;
+}
+[data-layout="studio"] .research-table td :is(button,a):hover {
+  border-color: rgb(var(--accent) / .42);
+}
+@media (min-width: 1100px) {
+  [data-layout="studio"] .research-play tbody tr:is(:hover,:focus-within) td:nth-child(-n+2),
+  [data-layout="studio"] .research-amazon tbody tr:is(:hover,:focus-within) td:first-child {
+    background: color-mix(in srgb, rgb(var(--surface-solid)) 91%, rgb(var(--page-tone)));
+  }
+}
+[data-layout="studio"] .catalog-scroll { scrollbar-color: rgb(var(--border-strong)) transparent; }
+[data-layout="studio"] .catalog-card :is(input,select,textarea):focus-visible {
+  outline-color: rgb(var(--accent));
+}
+.atlas-empty-state {
+  background-image: linear-gradient(155deg, rgb(var(--dialog-tint) / .035), transparent 200px);
+}
+.atlas-empty-state > div:first-child {
+  color: rgb(var(--accent));
+  background: rgb(var(--primary-container));
+  border-color: rgb(var(--accent) / .20);
+  border-radius: 12px;
+}
+.catalog-card > [role="status"] {
+  color: rgb(var(--text-muted));
+}
+.catalog-card > [role="alert"] {
+  background: rgb(var(--sem-danger) / .045);
+  border: 1px solid rgb(var(--sem-danger) / .22);
+  border-radius: 10px;
+}
+.catalog-card > [role="alert"] button { color: rgb(var(--accent)); font-weight: 600; }
+.atlas-skeleton {
+  border-radius: 10px;
+  animation-duration: 2s;
+}
+.atlas-scan-activity {
+  box-shadow: var(--shadow-sm);
+  background-image: linear-gradient(135deg, color-mix(in srgb, var(--scan-color) 5%, transparent), transparent 240px);
+}
+.atlas-scan-track { height: 4px; }
+.atlas-scan-fill { transition-duration: var(--motion-standard); }
+.atlas-scan-details summary:hover { color: rgb(var(--text-main)); }
+@media (prefers-reduced-motion: reduce) {
+  .atlas-feedback-card, .atlas-toast-card, .atlas-modal-card { animation: none !important; }
+}
