@@ -395,23 +395,10 @@ html.dark[data-accent="cobalt"] :is([data-layout="studio"], .inspection-drawer, 
     transition: translate .27s ease-out;
     inset: -10px;
   }
-  [data-layout="studio"][data-motion="true"] .studio-frame::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    background: linear-gradient(112deg, transparent 35%, #fff1 44%, #fff4 49%, #fff1 51%, transparent 62%);
-    transform: translateX(-100%);
-    animation: studio-reflection 14s ease-in-out 1s infinite;
-  }
-  [data-layout="studio"][data-motion="true"] .studio-frame[data-scene-paused]::before,
-  [data-layout="studio"][data-motion="true"] .studio-frame[data-scene-paused]::after {
+  [data-layout="studio"][data-motion="true"] .studio-frame[data-scene-paused]::before {
     animation-play-state: paused;
     transition: none;
   }
-}
-@keyframes studio-reflection {
-  0% { transform: translateX(-100%); }
-  23%,100% { transform: translateX(100%); }
 }
 
 .game-cinema > canvas.game-tint {
