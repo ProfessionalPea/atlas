@@ -1,8 +1,7 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {createSessionStore,readToken}=require('./SessionStore');
+const {createSessionStore,readToken,initializeSessions}=require('./SessionStore');
 const {createLimiter,createConcurrency}=require('./RequestLimits');
-const {decodeBase32,codeAt,verifyMfa}=require('./AdministratorMfa');
 test('opaque sessions store hashes, cache briefly, and revoke on logout or version change',async()=>{
   let now=100000;let version=1;const rows=new Map();
   const pool={query:async(sql,args)=>{
@@ -24,11 +23,12 @@ test('rate and concurrency limits bound work and recover',async()=>{
   now=1001;assert.equal(limiter.take('b').ok,true);assert.equal(limiter.size(),1);
   const gate=createConcurrency(1);let release;const started=gate(()=>new Promise(r=>{release=r;}));assert.equal(await gate(()=>1),null);release(2);assert.equal(await started,2);assert.equal(await gate(()=>3),3);
 });
-test('administrator TOTP rejects replay and invalid codes',async()=>{
-  const secret=decodeBase32('A'.repeat(32));let last=-1;
-  const pool={query:async(_sql,[id,counter])=>{if(counter<=last)return {rowCount:0};last=counter;return {rowCount:1};}};
-  const time=3000000;const code=codeAt(secret,Math.floor(time/30000));
-  assert.equal(await verifyMfa(pool,{id:1},secret,'invalid',time),false);
-  assert.equal(await verifyMfa(pool,{id:1},secret,code,time),true);
-  assert.equal(await verifyMfa(pool,{id:1},secret,code,time),false);
+
+test('session startup creates only session and audit security storage',async()=>{
+  const statements=[];
+  await initializeSessions({query: async sql=>{statements.push(sql);return {rows:[]};}});
+  const ddl=statements.join('\n');
+  assert.match(ddl,/CREATE TABLE IF NOT EXISTS atlas_sessions/);
+  assert.match(ddl,/CREATE TABLE IF NOT EXISTS atlas_security_events/);
+  assert.doesNotMatch(ddl,/atlas_mfa_counters|DROP TABLE/i);
 });

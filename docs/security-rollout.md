@@ -27,12 +27,8 @@ Existing user accounts, passwords, permissions, games and scans are retained.
 - Set ATLAS_TRUST_PROXY_HOPS only to the verified, fixed trusted proxy hop
   count. Otherwise the server uses the connection IP. Rate limits are
   process-local; deploy a shared limiter at the edge before horizontal scaling.
-- To enable administrator MFA, supply ATLAS_ADMIN_TOTP_SECRETS in backend
-  secret storage as a JSON object mapping lowercase administrator usernames
-  to independently generated base32 authenticator secrets. Enroll each admin
-  beforehand, test a secondary recovery administrator, and never commit the
-  values or include them in screenshots. The frontend prompts for an
-  authenticator code when needed. MFA is optional until configured.
+- All users and administrators sign in with a username and password. Use
+  strong, unique credentials, and revoke accounts promptly on employee departure.
 - Audit rows record actor id, action, route and status, not request bodies or
   credentials. Arrange retention and private access with the database owner.
 

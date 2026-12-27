@@ -91,6 +91,33 @@ function getFocusableTrigger(target) {
   return candidate instanceof HTMLElement ? candidate : null;
 }
 
+// Pointer users can hold to confirm, or click twice; keyboard and assistive
+// technology users can use two ordinary activations. Early release cancels hold.
+function DestructiveConfirm({ label, onConfirm }) {
+  const [armed, setArmed] = useState(false);
+  const [holding, setHolding] = useState(false);
+  const timer = useRef(null), fired = useRef(false);
+  const cancel = () => { clearTimeout(timer.current); timer.current = null; setHolding(false); };
+  useEffect(() => () => clearTimeout(timer.current), []);
+  useEffect(() => {
+    if (!armed) return;
+    const reset = setTimeout(() => setArmed(false), 5000);
+    return () => clearTimeout(reset);
+  }, [armed]);
+  return <button type="button" className="atlas-feedback-danger atlas-feedback-hold h-9 px-3.5 rounded-lg border text-[13px] font-semibold"
+    data-holding={holding ? "true" : undefined}
+    aria-label={armed ? "Confirm " + label : label + " — hold or activate twice to confirm"}
+    onPointerDown={e => {
+      if (e.button !== 0 || armed) return;
+      fired.current = false; setHolding(true);
+      timer.current = setTimeout(() => { fired.current = true; setHolding(false); onConfirm(); }, 650);
+    }}
+    onPointerUp={cancel} onPointerLeave={cancel} onPointerCancel={cancel}
+    onClick={() => { if (fired.current) return; if (armed) onConfirm(); else setArmed(true); }}>
+    {armed ? "Confirm " + label : label}
+  </button>;
+}
+
 export function AtlasFeedbackProvider({ children }) {
   const [dialog, setDialog] = useState(null);
   const [toasts, setToasts] = useState([]);
@@ -343,7 +370,7 @@ export function AtlasFeedbackProvider({ children }) {
                   Cancel
                 </button>
               )}
-              <button
+              {dialog.destructive && dialog.kind === "confirm" ? <DestructiveConfirm key={dialog.message} label={dialog.confirmLabel} onConfirm={() => settle(true)} /> : <button
                 type="button"
                 autoFocus={dialog.kind !== "confirm"}
                 onClick={() => settle(true)}
@@ -352,7 +379,7 @@ export function AtlasFeedbackProvider({ children }) {
                   : "atlas-feedback-primary h-9 px-3.5 rounded-lg border text-[13px] font-semibold"}
               >
                 {dialog.confirmLabel}
-              </button>
+              </button>}
             </div>
           </section>
         </div>

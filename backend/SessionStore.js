@@ -29,19 +29,15 @@ async function initializeSessions(pool){
     id BIGSERIAL PRIMARY KEY, user_id INTEGER, action TEXT NOT NULL, target TEXT,
     status INTEGER, created_at TIMESTAMPTZ NOT NULL DEFAULT now()
   ); CREATE INDEX IF NOT EXISTS atlas_security_events_created ON atlas_security_events(created_at);
-  CREATE TABLE IF NOT EXISTS atlas_mfa_counters (
-    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, last_counter BIGINT NOT NULL
-  );
   ALTER TABLE atlas_sessions ENABLE ROW LEVEL SECURITY;
   ALTER TABLE atlas_security_events ENABLE ROW LEVEL SECURITY;
-  ALTER TABLE atlas_mfa_counters ENABLE ROW LEVEL SECURITY;
-  REVOKE ALL ON atlas_sessions,atlas_security_events,atlas_mfa_counters FROM PUBLIC;
+  REVOKE ALL ON atlas_sessions,atlas_security_events FROM PUBLIC;
   DO $$ BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='anon') THEN
-      REVOKE ALL ON atlas_sessions,atlas_security_events,atlas_mfa_counters FROM anon;
+      REVOKE ALL ON atlas_sessions,atlas_security_events FROM anon;
     END IF;
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='authenticated') THEN
-      REVOKE ALL ON atlas_sessions,atlas_security_events,atlas_mfa_counters FROM authenticated;
+      REVOKE ALL ON atlas_sessions,atlas_security_events FROM authenticated;
     END IF;
   END $$;`);
   await pool.query('DELETE FROM atlas_sessions WHERE expires_at <= now()');

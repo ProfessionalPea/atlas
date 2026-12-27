@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import AtlasIcon from "./components/ui/AtlasIcon.jsx";
 
 export default function AtlasSelect({
@@ -17,6 +17,7 @@ export default function AtlasSelect({
   menuClassName = "",
   align = "left"
 }) {
+  const reduceMotion = useReducedMotion();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [highlightedIndex, setHighlightedIndex] = useState(-1);
@@ -255,14 +256,14 @@ export default function AtlasSelect({
             id={listId}
             role="listbox"
             aria-label={ariaLabel}
-            initial={{ opacity: 0, y: 4, scale: 0.98 }}
+            initial={reduceMotion ? false : { opacity: 0, y: placement.above ? 5 : -5, scale: 0.98 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 4, scale: 0.98 }}
-            transition={{ duration: 0.13, ease: [0.16, 1, 0.3, 1] }}
+            exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: placement.above ? 5 : -5, scale: 0.98 }}
+            transition={{ duration: reduceMotion ? 0 : 0.13, ease: [0.16, 1, 0.3, 1] }}
             className={`absolute ${
               resolvedAlign === "right" ? "right-0" : "left-0"
             } ${placement.above ? "bottom-full mb-1.5" : "top-full mt-1.5"} z-[100] min-w-[min(220px,calc(100vw-24px))] max-w-[min(340px,calc(100vw-24px))] overflow-y-auto bg-surface-solid border border-border-subtle rounded-xl shadow-lg p-1.5 flex flex-col gap-1 ${menuClassName}`}
-            style={{ maxHeight: placement.maxHeight, minWidth: "min(220px, calc(100vw - 24px))" }}
+            style={{ transformOrigin: (placement.above ? "bottom " : "top ") + resolvedAlign, maxHeight: placement.maxHeight, minWidth: "min(220px, calc(100vw - 24px))" }}
             onClick={(e) => e.stopPropagation()}
           >
           {/* Quick Search */}

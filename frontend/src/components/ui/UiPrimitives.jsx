@@ -194,10 +194,10 @@ export function ScanProgressBanner({
         </div>
       </div>
 
-      <div className="w-full h-1.5 rounded-full bg-input-bg overflow-hidden">
+      <div className="w-full h-1.5 rounded-full bg-input-bg overflow-hidden" role="progressbar" aria-label={title || "Scan progress"} aria-valuemin={0} aria-valuemax={100} aria-valuenow={running || state === "paused" ? clampedPct : 100}>
         <div
-          style={{ width: `${running || state === "paused" ? clampedPct : 100}%` }}
-          className={`h-full transition-all duration-300 ${
+          style={{ transform: `scaleX(${(running || state === "paused" ? clampedPct : 100) / 100})` }}
+          className={`h-full w-full origin-left motion-safe:transition-transform duration-300 ${
             isError
               ? "bg-sem-danger"
               : state === "paused"
@@ -214,10 +214,10 @@ export function ScanProgressBanner({
 
 export function TableSkeleton({ rows = 6, cols = 6 }) {
   return (
-    <div className="bg-surface-solid border border-border-subtle rounded-xl overflow-hidden">
+    <div className="atlas-skeleton bg-surface-solid border border-border-subtle rounded-xl overflow-hidden" aria-hidden="true">
       <div className="divide-y divide-border-subtle">
         {Array.from({ length: rows }).map((_, rIdx) => (
-          <div key={rIdx} className="px-4 py-3.5 flex items-center gap-4 motion-safe:animate-pulse">
+          <div key={rIdx} className="px-4 py-3.5 flex items-center gap-4">
             <div className="w-9 h-9 rounded-lg bg-input-bg shrink-0" />
             <div className="flex-1 grid gap-3" style={{ gridTemplateColumns: `repeat(${Math.max(2, cols - 1)}, minmax(0, 1fr))` }}>
               {Array.from({ length: Math.max(2, cols - 1) }).map((__, cIdx) => (
