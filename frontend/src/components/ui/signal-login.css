@@ -1,5 +1,5 @@
-/* Signal is intentionally a dark, cinematic entry experience; workspace appearance
-   controls still set the user's preferred light/dark dashboard theme. */
+/* Signal is intentionally dark and independent of workspace theme preferences.
+   All motion uses composited transform/opacity layers over one responsive image. */
 .signal-login {
   position: relative; min-height: 100svh; isolation: isolate; overflow: hidden;
   background: #10121e; color: #f8f4ec; display: grid;
@@ -10,23 +10,44 @@
 .signal-art picture { position: absolute; inset: 0; display: block; }
 .signal-art img {
   display: block; width: 100%; height: 100%; object-fit: cover; object-position: 42% center;
-  animation: signal-art-enter 610ms cubic-bezier(.2,.8,.25,1) both;
 }
 .signal-art::after {
   content: ""; position: absolute; inset: 0; pointer-events: none;
   background: linear-gradient(90deg, transparent 48%, rgba(16,18,30,.38) 68%, #10121e 100%);
 }
-.signal-light {
+.signal-shade, .signal-light, .signal-auth-light {
   position: absolute; inset: 0; pointer-events: none;
-  background: radial-gradient(ellipse at 25% 36%, rgba(250,103,86,.23), transparent 57%);
-  opacity: .14; animation: signal-light-on 720ms ease-out both;
-  transition: opacity 220ms ease-out;
 }
-.signal-login[data-authenticating="true"] .signal-light { animation: none; opacity: .92; }
-.signal-appearance { position: absolute; z-index: 5; right: clamp(18px, 3vw, 44px); top: 24px; }
+.signal-shade { background: #10121e; opacity: 0; }
+.signal-light {
+  background: radial-gradient(ellipse at 25% 36%, rgba(250,103,86,.30), transparent 65%);
+  opacity: .14;
+}
+.signal-auth-light {
+  background: radial-gradient(ellipse at 34% 46%, rgba(255,113,89,.32), transparent 67%);
+  opacity: 0; transition: opacity 420ms ease-out;
+}
+.signal-login[data-authenticating="true"] .signal-auth-light { opacity: 1; }
+.signal-art[data-animated="true"][data-art-ready="false"] .signal-shade { opacity: .86; }
+.signal-art[data-animated="true"][data-art-ready="true"] img {
+  animation: signal-art-enter 2200ms cubic-bezier(.18,.7,.28,1) both;
+}
+.signal-art[data-animated="true"][data-art-ready="true"] .signal-shade {
+  animation: signal-illuminate 1800ms cubic-bezier(.22,.55,.32,1) both;
+}
+.signal-art[data-animated="true"][data-art-ready="true"] .signal-light {
+  animation: signal-light-on 2350ms ease-in-out both;
+}
 .signal-content {
   grid-column: 2; width: min(100%, 430px); margin: 0 auto; padding: 72px 32px 44px;
-  animation: signal-form-enter 380ms cubic-bezier(.2,.8,.25,1) both;
+}
+.signal-content > .signal-brand,
+.signal-content > h1,
+.signal-content > .signal-intro {
+  animation: signal-heading-enter 950ms 100ms cubic-bezier(.22,.7,.3,1) both;
+}
+.signal-content > .signal-form {
+  animation: signal-form-enter 1050ms 260ms cubic-bezier(.22,.7,.3,1) both;
 }
 .signal-brand { display: flex; align-items: center; gap: 11px; font-size: 28px; letter-spacing: -.055em; font-weight: 730; margin: 0 0 32px; }
 .signal-brand img { border-radius: 10px; }
@@ -57,11 +78,38 @@
 .signal-error { display: flex; align-items: flex-start; gap: 8px; color: #ffd0c8; background: #392129; border: 1px solid #74414a; padding: 11px 12px; border-radius: 8px; font-size: 13px; line-height: 1.45; }
 .signal-error svg { flex: none; }
 .signal-spinner { width: 14px; height: 14px; border: 2px solid rgba(23,25,39,.25); border-top-color: #171927; border-radius: 50%; animation: signal-spin 750ms linear infinite; }
-.signal-entry-veil { position: fixed; inset: 0; z-index: 10000; pointer-events: none; background: radial-gradient(ellipse at 25% 40%, #261820, #10121e 60%); animation: signal-dissolve 240ms ease-out both; }
-@keyframes signal-art-enter { from { opacity: .36; transform: scale(1.025); } to { opacity: 1; transform: scale(1); } }
-@keyframes signal-light-on { from { opacity: 0; } 55% { opacity: .56; } to { opacity: .14; } }
-@keyframes signal-form-enter { from { opacity: .65; transform: translateY(7px); } to { opacity: 1; transform: translateY(0); } }
-@keyframes signal-dissolve { from { opacity: .82; } to { opacity: 0; visibility: hidden; } }
+.signal-entry-veil {
+  position: fixed; inset: 0; z-index: 10000; pointer-events: none; isolation: isolate;
+  overflow: hidden; background: #10121e; animation: signal-dissolve 800ms cubic-bezier(.35,0,.3,1) both;
+}
+.signal-entry-veil .signal-auth-light { opacity: .85; }
+@keyframes signal-art-enter {
+  from { transform: scale(1.075); }
+  to { transform: scale(1); }
+}
+@keyframes signal-illuminate {
+  0% { opacity: .86; }
+  18% { opacity: .66; }
+  100% { opacity: 0; }
+}
+@keyframes signal-light-on {
+  0% { opacity: .03; }
+  52% { opacity: .78; }
+  100% { opacity: .14; }
+}
+@keyframes signal-heading-enter {
+  from { opacity: .46; transform: translateY(11px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes signal-form-enter {
+  from { opacity: .62; transform: translateY(15px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes signal-dissolve {
+  0% { opacity: 1; }
+  18% { opacity: .93; }
+  100% { opacity: 0; visibility: hidden; }
+}
 @keyframes signal-spin { to { transform: rotate(360deg); } }
 @media (max-width: 900px) {
   .signal-login { grid-template-columns: minmax(0, 46%) minmax(0, 54%); }
@@ -76,10 +124,18 @@
   .signal-content { padding: 26px 24px 40px; margin: clamp(178px, 31svh, 300px) auto 0; }
   .signal-brand { font-size: 24px; margin-bottom: 21px; }
   .signal-brand img { width: 38px; height: 38px; }
-  .signal-appearance { top: 14px; right: 14px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .signal-art img, .signal-light, .signal-content { animation: none; transform: none; transition: none; }
+  .signal-art[data-animated] img, .signal-art[data-animated] .signal-shade,
+  .signal-art[data-animated] .signal-light, .signal-auth-light,
+  .signal-content > .signal-brand, .signal-content > h1,
+  .signal-content > .signal-intro, .signal-content > .signal-form {
+    animation: none !important; transform: none; transition: none; opacity: 1;
+  }
+  .signal-art[data-animated] .signal-shade { opacity: 0; }
+  .signal-art[data-animated] .signal-light { opacity: .14; }
+  .signal-auth-light { opacity: 0; }
+  .signal-login[data-authenticating="true"] .signal-auth-light { opacity: 1; }
   .signal-entry-veil { display: none; }
   .signal-submit, .signal-form input { transition: none; }
   .signal-spinner { animation: none; border: 2px solid #171927; }

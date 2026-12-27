@@ -1,19 +1,46 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import AtlasIcon from "./AtlasIcon.jsx";
 import "./signal-login.css";
 
-export default function SignalLogin({ username, password, onUsername, onPassword, onSubmit, busy, error, appearance }) {
+// The arrival begins when the actual artwork is loaded, not while it is still
+// downloading. The same responsive image is reused for the authenticated handoff.
+function SignalArtwork({ animated = false }) {
+  const [ready, setReady] = useState(false);
+  const checkCachedImage = useCallback(node => {
+    if (node?.complete && node.naturalWidth > 0) setReady(true);
+  }, []);
+  return (
+    <div className="signal-art" data-animated={animated ? "true" : "false"}
+      data-art-ready={ready ? "true" : "false"} aria-hidden="true">
+      <picture>
+        <source media="(max-width: 700px)" srcSet="/studio/signal-controller-small.webp" />
+        <img ref={checkCachedImage} src="/studio/signal-controller.webp" alt="" width="1586" height="992"
+          fetchPriority={animated ? "high" : "auto"} decoding="async"
+          onLoad={() => setReady(true)} onError={() => setReady(true)} />
+      </picture>
+      <span className="signal-shade" />
+      <span className="signal-light" />
+      <span className="signal-auth-light" />
+    </div>
+  );
+}
+
+export function SignalEntryVeil({ onComplete }) {
+  return (
+    <div className="signal-entry-veil" aria-hidden="true"
+      onAnimationEnd={event => {
+        if (event.target === event.currentTarget) onComplete();
+      }}>
+      <SignalArtwork />
+    </div>
+  );
+}
+
+export default function SignalLogin({ username, password, onUsername, onPassword, onSubmit, busy, error }) {
   const [showPassword, setShowPassword] = useState(false);
   return (
     <main className="signal-login" data-authenticating={busy ? "true" : "false"}>
-      <div className="signal-art" aria-hidden="true">
-        <picture>
-          <source media="(max-width: 700px)" srcSet="/studio/signal-controller-small.webp" />
-          <img src="/studio/signal-controller.webp" alt="" width="1586" height="992" fetchPriority="high" decoding="async" />
-        </picture>
-        <span className="signal-light" />
-      </div>
-      <div className="signal-appearance">{appearance}</div>
+      <SignalArtwork animated />
       <section className="signal-content" aria-labelledby="signal-title">
         <div className="signal-brand">
           <img src="/favicon.svg" alt="" width="45" height="45" />
