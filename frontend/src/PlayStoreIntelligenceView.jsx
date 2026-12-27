@@ -1,3 +1,4 @@
+import SlidingTabs from "./components/ui/SlidingTabs.jsx";
 import { atlasFetch } from "./lib/atlasFetch.js";
 import { scopedCompetitorOptions } from "./lib/catalogScopes.js";
 import { useColumnPreferences, PLAY_COLUMNS } from "./components/ui/useColumnPreferences.js";
@@ -225,6 +226,7 @@ function PlayStoreIntelligenceView({
 
   const [selectedPkgSet, setSelectedPkgSet] = useState(() => new Set());
   const [refreshingSelected, setRefreshingSelected] = useState(false);
+  const [refreshProgress, setRefreshProgress] = useState({ done: 0, total: 0 });
   const togglePkgSelect = useCallback((pkg, e) => {
     if (e) e.stopPropagation();
     setSelectedPkgSet((prev) => {
@@ -2472,9 +2474,10 @@ function PlayStoreIntelligenceView({
     <div className="flex flex-col w-full gap-5 atlas-page-enter">
       <SyncLine active={isRefreshingOverview && !loading} />
       {/* ALL / GAMES / APPS SEGMENT SWITCHER */}
-      <div className="flex items-center gap-1 overflow-x-auto overflow-y-hidden whitespace-nowrap custom-scrollbar border-b border-border-subtle -mt-1">
+      <SlidingTabs active={appTypeFilter} role="navigation" aria-label="Catalog sections" className="flex items-center gap-1 overflow-x-auto overflow-y-hidden whitespace-nowrap custom-scrollbar border-b border-border-subtle -mt-1">
         <a
           href={PLAY_SUBTAB_TO_PATH.all}
+          aria-current={appTypeFilter === "all" ? "page" : undefined}
           onClick={(e) => {
             if (!isPlainLeftClick(e)) return;
             e.preventDefault();
@@ -2490,6 +2493,7 @@ function PlayStoreIntelligenceView({
         </a>
         <a
           href={PLAY_SUBTAB_TO_PATH.game}
+          aria-current={appTypeFilter === "game" ? "page" : undefined}
           onClick={(e) => {
             if (!isPlainLeftClick(e)) return;
             e.preventDefault();
@@ -2506,6 +2510,7 @@ function PlayStoreIntelligenceView({
         </a>
         <a
           href={PLAY_SUBTAB_TO_PATH.app}
+          aria-current={appTypeFilter === "app" ? "page" : undefined}
           onClick={(e) => {
             if (!isPlainLeftClick(e)) return;
             e.preventDefault();
@@ -2522,6 +2527,7 @@ function PlayStoreIntelligenceView({
         </a>
         <a
           href={PLAY_SUBTAB_TO_PATH.suspended_accounts}
+          aria-current={appTypeFilter === "suspended_accounts" ? "page" : undefined}
           onClick={(e) => {
             if (!isPlainLeftClick(e)) return;
             e.preventDefault();
@@ -2538,6 +2544,7 @@ function PlayStoreIntelligenceView({
         </a>
         <a
           href={PLAY_SUBTAB_TO_PATH.suspended_games}
+          aria-current={appTypeFilter === "suspended_games" ? "page" : undefined}
           onClick={(e) => {
             if (!isPlainLeftClick(e)) return;
             e.preventDefault();
@@ -2554,6 +2561,7 @@ function PlayStoreIntelligenceView({
         </a>
         <a
           href={PLAY_SUBTAB_TO_PATH.republished_games}
+          aria-current={appTypeFilter === "republished_games" ? "page" : undefined}
           onClick={(e) => {
             if (!isPlainLeftClick(e)) return;
             e.preventDefault();
@@ -2568,7 +2576,7 @@ function PlayStoreIntelligenceView({
           <AtlasIcon name="restore" size={15} className="text-sem-success" />
           Republished ({republishedGames.length.toLocaleString()})
         </a>
-      </div>
+      </SlidingTabs>
 
       {/* HEADER */}
       {syncError && (
@@ -3922,20 +3930,23 @@ function PlayStoreIntelligenceView({
             <button type="button" disabled={Boolean(refreshingPkg) || refreshingSelected}
               onClick={async () => {
                 const packages = [...selectedPkgSet];
+                setRefreshProgress({ done: 0, total: packages.length });
                 setRefreshingSelected(true);
                 try {
                   // Sequential requests avoid issuing concurrent refreshes and racing cache writes.
                   const failed = [];
                   for (const pkg of packages) {
                     if (!await handleRefreshSingleGame(pkg, null, { batch: true })) failed.push(pkg);
+                    setRefreshProgress(progress => ({ ...progress, done: progress.done + 1 }));
                   }
                   await loadOverview();
                   setSelectedPkgSet(new Set(failed));
                   AtlasFeedback.toast(`Refreshed ${packages.length - failed.length} of ${packages.length} titles.${failed.length ? " Retry the remaining selection." : ""}`,
                     { tone: failed.length ? "warning" : "success" });
                 } finally { setRefreshingSelected(false); }
-              }} className="h-8 px-3 rounded-lg bg-btn-primary text-btn-primary-fg font-semibold disabled:opacity-50">
-              <AtlasIcon name="refresh" size={14} /> {refreshingSelected ? "Refreshing…" : "Refresh selected"}
+              }} className="atlas-real-progress h-8 px-3 rounded-lg bg-btn-primary text-btn-primary-fg font-semibold disabled:opacity-70" aria-busy={refreshingSelected}>
+              {refreshingSelected && <span className="atlas-action-progress" aria-hidden="true" style={{ transform: `scaleX(${refreshProgress.done / Math.max(1, refreshProgress.total)})` }} />}
+              <AtlasIcon name="refresh" size={14} className={refreshingSelected ? "motion-safe:animate-spin" : ""} /> {refreshingSelected ? `Refreshing ${refreshProgress.done}/${refreshProgress.total}` : "Refresh selected"}
             </button>
             <button type="button" disabled={refreshingSelected} onClick={() => setSelectedPkgSet(new Set())}
               className="h-8 px-3 rounded-lg bg-surface-solid border border-border-subtle">Clear selection</button>

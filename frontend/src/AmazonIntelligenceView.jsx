@@ -1,3 +1,4 @@
+import SlidingTabs from "./components/ui/SlidingTabs.jsx";
 import { atlasFetch } from "./lib/atlasFetch.js";
 import { scopedCompetitorOptions } from "./lib/catalogScopes.js";
 import { useColumnPreferences, AMAZON_COLUMNS } from "./components/ui/useColumnPreferences.js";
@@ -1543,9 +1544,10 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump }) {
     <div className="atlas-page-enter flex flex-col w-full gap-5">
       <SyncLine active={isRefreshingOverview && !loading} />
       {/* ALL / GAMES / APPS SEGMENT SWITCHER */}
-      <div className="flex items-center gap-1 border-b border-border-subtle pb-1 -mt-1">
+      <SlidingTabs active={appTypeFilter} role="navigation" aria-label="Catalog sections" className="flex items-center gap-1 border-b border-border-subtle pb-1 -mt-1">
         <a
           href={AMAZON_SUBTAB_TO_PATH.all}
+          aria-current={appTypeFilter === "all" ? "page" : undefined}
           onClick={(e) => {
             if (!isPlainLeftClick(e)) return;
             e.preventDefault();
@@ -1561,6 +1563,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump }) {
         </a>
         <a
           href={AMAZON_SUBTAB_TO_PATH.game}
+          aria-current={appTypeFilter === "game" ? "page" : undefined}
           onClick={(e) => {
             if (!isPlainLeftClick(e)) return;
             e.preventDefault();
@@ -1577,6 +1580,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump }) {
         </a>
         <a
           href={AMAZON_SUBTAB_TO_PATH.app}
+          aria-current={appTypeFilter === "app" ? "page" : undefined}
           onClick={(e) => {
             if (!isPlainLeftClick(e)) return;
             e.preventDefault();
@@ -1591,7 +1595,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump }) {
           <AtlasIcon name="apps" size={15} />
           Apps ({appCounts.apps.toLocaleString()})
         </a>
-      </div>
+      </SlidingTabs>
 
       {/* HEADER */}
       <PageHeader
