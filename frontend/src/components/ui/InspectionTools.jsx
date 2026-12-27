@@ -1,3 +1,4 @@
+import SlidingTabs from "./SlidingTabs.jsx";
 import { createPortal } from "react-dom";
 import { useContext, useEffect, useRef, useState } from "react";
 import { StudioContext } from "./StudioContext";
@@ -74,7 +75,7 @@ export function CompactNumber({ value, fallback }) {
 }
 
 export function InspectionNav({ tabs, active, select, idPrefix }) {
-  return <div className="inspection-nav" role="tablist" aria-label="Game inspection">
+  return <SlidingTabs active={active} className="inspection-nav" role="tablist" aria-label="Game inspection">
     {tabs.map(tab => <button type="button" key={tab} role="tab" id={idPrefix + "-tab-" + tab} aria-controls={idPrefix + "-" + tab} aria-selected={tab === active}
       tabIndex={tab === active ? 0 : -1} onClick={() => select(tab)}
       onKeyDown={e => {
@@ -85,7 +86,7 @@ export function InspectionNav({ tabs, active, select, idPrefix }) {
         select(tabs[next]);
         e.currentTarget.parentElement.children[next]?.focus();
       }}>{tab}</button>)}
-  </div>;
+  </SlidingTabs>;
 }
 
 export function HistoryPanel({ points }) {

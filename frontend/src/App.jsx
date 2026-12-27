@@ -11,7 +11,7 @@ import AppearanceMenu from "./components/ui/AppearanceMenu.jsx";
 import { StudioBar, CommandPalette } from "./components/ui/StudioFlow";
 import { RecentContext, StudioContext } from "./components/ui/StudioContext";
 import { Badge, KpiStrip, PageHeader, WorkspaceSkeleton } from "./components/ui/UiPrimitives.jsx";
-import { getCachedCatalogue, getMemoryCatalogue, setCachedCatalogue, setCacheScope, purgeSessionCache } from "./lib/atlasCache.js";
+import { getCachedCatalogue, getMemoryCatalogue, setCachedCatalogue, setCacheScope, setPreferenceOwner, purgeSessionCache } from "./lib/atlasCache.js";
 import {
   TAB_TO_PATH,
   resolveTabFromPath,
@@ -624,8 +624,6 @@ function App() {
   const [authToken, setAuthToken] = useState(null);
   const [currentUser, setCurrentUser] = useState(null);
   const [checkingSession,setCheckingSession]=useState(()=>Boolean(localStorage.getItem(AUTH_TOKEN_KEY)));
-  const [mfaRequired,setMfaRequired]=useState(false);
-  const [mfaCode,setMfaCode]=useState("");
   const [usernameInput, setUsernameInput] = useState("");
   const [passwordInput, setPasswordInput] = useState("");
   const [loginError, setLoginError] = useState("");
@@ -955,7 +953,7 @@ function App() {
     // cleared immediately. Reload drops every in-memory data snapshot.
     let revoke;
     if(outgoing&&token)revoke=atlasFetch(`${API_BASE}/api/auth/logout`,{method:"POST",headers:{"x-atlas-token":token,"ngrok-skip-browser-warning":"true"},signal:AbortSignal.timeout(2000)}).catch(()=>null);
-    const purge=purgeSessionCache();
+    const purge=purgeSessionCache();setPreferenceOwner(null);
     responseEtagCache.clear();
     for(const key of [AUTH_TOKEN_KEY,AUTH_USER_KEY,"atlas_latest_packages","atlas_latest_ad_counts","atlas_latest_ad_counts_by_competitor","atlas_latest_target_name","atlas_latest_comp_id","atlas_has_latest_scan","atlas_last_scan_time",COUNTRY_SCAN_JOB_KEY,COUNTRY_SCAN_ANNOUNCED_KEY])localStorage.removeItem(key);
     setAuthToken(null);setCurrentUser(null);setCheckingSession(true);
@@ -977,7 +975,7 @@ function App() {
       .then(async res=>{if(!res.ok)throw new Error("Session invalid");return res.json();})
       .then(data=>{
         if(cancelled||logoutPending.current||!data.user)return;
-        setCacheScope(data.cacheScope||crypto.randomUUID());
+        setCacheScope(data.cacheScope||crypto.randomUUID());setPreferenceOwner(data.user);
         localStorage.setItem(AUTH_USER_KEY,JSON.stringify(data.user));
         setCurrentUser(data.user);setAuthToken(token);
       }).catch(()=>{if(!cancelled&&!logoutPending.current){localStorage.removeItem(AUTH_TOKEN_KEY);localStorage.removeItem(AUTH_USER_KEY);setLoginError("Please sign in to continue.");}})
@@ -1414,12 +1412,12 @@ function App() {
       const res = await fetchJson(`${API_BASE}/api/auth/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...(SAME_ORIGIN_API ? {"x-atlas-session-mode":"cookie"} : {}) },
-        body: JSON.stringify({ username:user,password:pass,...(mfaRequired?{mfaCode}: {}) })
+        body: JSON.stringify({ username:user,password:pass })
       });
 
       if(!res.token||!res.user)throw new Error("Invalid session response.");
       responseEtagCache.clear();
-      setCacheScope(res.cacheScope||crypto.randomUUID());
+      setCacheScope(res.cacheScope||crypto.randomUUID());setPreferenceOwner(res.user);
       localStorage.setItem(AUTH_TOKEN_KEY, res.token);
       localStorage.setItem(AUTH_USER_KEY, JSON.stringify(res.user));
       setAuthToken(res.token);
@@ -1431,10 +1429,9 @@ function App() {
         setActiveTab(getFirstAllowedTab(res.user));
       }
       setUsernameInput("");
-      setPasswordInput("");setMfaCode("");setMfaRequired(false);
+      setPasswordInput("");
     } catch (err) {
-      if(err.code==="MFA_REQUIRED"){setMfaRequired(true);setLoginError(err.message);}
-      else setLoginError(err.message || "Invalid credentials.");
+      setLoginError(err.message || "Invalid credentials.");
     } finally {
       setIsLoggingIn(false);
     }
@@ -2808,7 +2805,7 @@ function App() {
                 autoComplete="username"
                 disabled={isLoggingIn}
                 value={usernameInput}
-                onChange={(e) => { setUsernameInput(e.target.value); setLoginError(""); setMfaRequired(false);setMfaCode(""); }}
+                onChange={(e) => { setUsernameInput(e.target.value); setLoginError(""); }}
                 className="w-full h-10 bg-input-bg text-text-main border border-border-subtle rounded-lg px-3 text-[13px] outline-none focus:border-accent focus:bg-surface-solid transition-colors disabled:opacity-60"
               />
             </div>
@@ -2824,7 +2821,6 @@ function App() {
               />
             </div>
 
-            {mfaRequired && <div className="space-y-1.5"><label htmlFor="atlas-mfa" className="text-xs font-medium text-text-muted block">Authenticator code</label><input id="atlas-mfa" type="text" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={mfaCode} onChange={e=>setMfaCode(e.target.value.replace(/\D/g,""))} autoFocus className="w-full h-10 bg-input-bg text-text-main border border-border-subtle rounded-lg px-3 text-[13px]" required /></div>}
             {loginError && (
               <div className="atlas-badge-danger border flex items-start gap-2 text-xs rounded-lg px-3 py-2.5">
                 <AtlasIcon name="error" size={16} className="mt-0.5 shrink-0" />
@@ -2949,11 +2945,11 @@ function App() {
             <AnimatePresence>
               {activeDropdown === "globalSearch" && globalSearchQuery.trim().length >= 2 && (
                 <motion.div
-                  initial={{ opacity: 0, y: -4, scale: 0.99 }}
+                  initial={{ opacity: 0, y: -4, scale: 0.985 }}
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   exit={{ opacity: 0, y: -4, scale: 0.99 }}
                   transition={{ duration: 0.12 }}
-                  className="absolute top-11 left-0 right-0 bg-surface-solid border border-border-subtle rounded-xl shadow-lg overflow-hidden z-[70]"
+                  className="atlas-global-results absolute top-11 left-0 right-0 bg-surface-solid border border-border-subtle rounded-xl shadow-lg overflow-hidden z-[70]"
                 >
                   {globalSearchResultCount === 0 ? (
                     <div className="px-4 py-7 text-center text-[13px] text-text-muted">
@@ -5071,7 +5067,7 @@ function App() {
             onTokenUpdated={(newToken, updatedUser, cacheScope) => {
               responseEtagCache.clear();setCacheScope(cacheScope||crypto.randomUUID());setAuthToken(newToken);
               if (updatedUser) {
-                setCurrentUser(updatedUser);
+                setPreferenceOwner(updatedUser);setCurrentUser(updatedUser);
                 localStorage.setItem(AUTH_USER_KEY, JSON.stringify(updatedUser));
               }
             }}

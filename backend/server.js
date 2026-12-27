@@ -14,8 +14,6 @@ getSessionSecret();
 const { requireApiAccess, validStoredPermissions, allowedIds, validIds, TABS, canonicalPath } = require('./AccessPolicy');
 const { initializeSessions, createSessionStore, readToken, usingCookie, issueResponse, clearCookie, audit } = require('./SessionStore');
 const { createLimiter, rejectLimit, createConcurrency } = require('./RequestLimits');
-const { loadMfaSecrets, verifyMfa } = require('./AdministratorMfa');
-const mfaSecrets = loadMfaSecrets();
 const loginIpLimit = createLimiter({windowMs:900000,max:100});
 const loginAccountLimit = createLimiter({windowMs:900000,max:15});
 const passwordConcurrency = createConcurrency(8);
@@ -508,12 +506,6 @@ app.post("/api/auth/login", async (req, res) => {
       void audit(pool,user.id,"login_failed",null,401);
       return res.status(401).json({ error: "Invalid username or password." });
     }
-    const mfaSecret = user.role === 'admin' && mfaSecrets.get(user.username.toLowerCase());
-    if (mfaSecret && !await verifyMfa(pool,user,mfaSecret,req.body?.mfaCode)) {
-      void audit(pool,user.id,'mfa_required',null,428);
-      return res.status(428).json({error:'Enter your authenticator code.',code:'MFA_REQUIRED'});
-    }
-
     if (passwordResult.needsUpgrade) {
       const upgradedHash = await hashPassword(password);
       await pool.query("UPDATE users SET password_hash = $2 WHERE id = $1", [user.id, upgradedHash]);
