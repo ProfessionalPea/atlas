@@ -3061,6 +3061,8 @@ function registerPlayStoreRoutes({ app, pool }) {
   });
 
   // 2. Full Play Store Intelligence Overview
+  app.get('/api/play/publisher-search', require('./PublisherSearch').createPublisherSearch(pool, 'play'));
+
   app.get('/api/play/overview', async (req, res) => {
     try {
       const allowedCompIds =

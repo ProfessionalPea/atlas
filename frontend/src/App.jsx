@@ -1,3 +1,4 @@
+import { usePublisherSearch } from "./lib/usePublisherSearch.js";
 import { lazy, memo, startTransition, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
 import { cn } from "./lib/utils";
@@ -41,9 +42,9 @@ export const ATLAS_BUILD_REV = "2026.11.26-summary-cache";
 function GooglePlayIcon({ className = "w-5 h-5" }) {
   return (
     <svg aria-hidden="true" viewBox="0 0 24 24" className={className} fill="none"
-      stroke="currentColor" strokeWidth="1.65" strokeLinejoin="round">
-      <path d="M4 3.5Q4 1.7 5.7 2.6L21 11.1Q22.5 12 21 12.9L5.7 21.4Q4 22.3 4 20.5Z" />
-      <path d="m4.6 2.8 12.3 12.4M4.6 21.2 16.9 8.8" />
+      stroke="currentColor" strokeWidth="1.9" strokeLinejoin="round" strokeLinecap="round">
+      <path d="M5 5.4Q5 3.4 7 4.4L19.1 11Q21 12 19.1 13L7 19.6Q5 20.6 5 18.6Z" />
+      <path d="m5.8 4.7 10.5 10.1M5.8 19.3 16.3 9.2" />
     </svg>
   );
 }
@@ -649,7 +650,7 @@ function App() {
 
   const getFirstAllowedTab = useCallback((userObj = currentUser) => {
     if (userObj?.role === "admin") return "dashboard";
-    const order = ["summary", "collections", "playStore", "amazon", "automated"];
+    const order = ["playStore", "amazon", "summary", "collections", "automated"];
     return order.find((t) => isTabAllowedForUser(t, userObj)) || "playStore";
   }, [currentUser, isTabAllowedForUser]);
 
@@ -723,11 +724,8 @@ function App() {
   const recent = useRef([]);
   const [amazonJump, setAmazonJump] = useState(null);
   const clearAmazonJump = useCallback(() => setAmazonJump(null), []);
-  const [compact, setCompact] = useState(() => localStorage.getItem("atlas_density") === "compact");
-  const changeDensity = enabled => {
-    setCompact(enabled);
-    try { localStorage.setItem("atlas_density", enabled ? "compact" : "comfortable"); } catch { /* session only */ }
-  };
+  const [playPublisherJump, setPlayPublisherJump] = useState(null);
+  const consumePlayPublisherJump = useCallback(() => setPlayPublisherJump(null), []);
   useEffect(() => {
     if (!currentUser) return;
     function shortcut(e) {
@@ -872,10 +870,11 @@ function App() {
     return "dark";
   });
   const [accent, setAccent] = useState(() => (localStorage.getItem("atlas_accent") === "mono" ? "mono" : "cobalt"));
-  const [studio, setStudio] = useState(() => {
-    try { return localStorage.getItem("atlas_layout") !== "classic"; }
-    catch { return true; }
-  });
+  const studio = true; // Studio is the sole workspace layout.
+  useEffect(() => {
+    try { for (const key of ["atlas_layout", "atlas_density", "atlas_motion"]) localStorage.removeItem(key); }
+    catch { /* Storage may be blocked. */ }
+  }, []);
   const userScope = currentUser?.id || currentUser?.username;
   useLayoutEffect(() => {
     workspaceScroll.current.clear();
@@ -938,30 +937,14 @@ function App() {
     };
   }, [studio, userScope, activeTab]);
   const reduceMotion = useReducedMotion();
-  const [animateScenes, setAnimateScenes] = useState(() => localStorage.getItem("atlas_motion") !== "off");
-  const changeMotion = (enabled) => {
-    setAnimateScenes(enabled);
-    try { localStorage.setItem("atlas_motion", enabled ? "on" : "off"); }
-    catch { /* Session only */ }
-  };
-  const changeLayout = (enabled) => {
-    setStudio(enabled);
-    try { localStorage.setItem("atlas_layout", enabled ? "studio" : "classic"); }
-    catch { /* Keep the in-session choice when storage is disabled. */ }
-  };
-  const [pinPreferences, setPinPreferences] = useState(() => ({
-    studio: localStorage.getItem("atlas_studio_pinned") !== "false",
-    classic: localStorage.getItem("atlas_sidebar_pinned") === "true"
-  }));
-  const layout = studio ? "studio" : "classic";
-  const sidebarPinned = pinPreferences[layout];
+  const animateScenes = true; // CSS and the scroll controller honor OS reduced motion.
+  const layout = "studio";
+  const [sidebarPinned, setSidebarPinned] = useState(() => localStorage.getItem("atlas_studio_pinned") !== "false");
   const [sidebarHovered, setSidebarHovered] = useState(false);
   const toggleSidebarPin = () => {
     const next = !sidebarPinned;
-    setPinPreferences({ ...pinPreferences, [layout]: next });
-    try {
-      localStorage.setItem(studio ? "atlas_studio_pinned" : "atlas_sidebar_pinned", String(next));
-    } catch { /* Session only */ }
+    setSidebarPinned(next);
+    try { localStorage.setItem("atlas_studio_pinned", String(next)); } catch { /* Session only */ }
   };
 
   const jumpToTeam = useRef(false);
@@ -975,6 +958,9 @@ function App() {
     recent.current = [];
     setPalette(false);
     setAmazonJump(null);
+    setPlayPublisherJump(null);
+    setGlobalSearchQuery("");
+    setActiveDropdown(null);
     localStorage.removeItem(AUTH_TOKEN_KEY);
     localStorage.removeItem(AUTH_USER_KEY);
     setAuthToken(null);
@@ -1068,7 +1054,7 @@ function App() {
 
   // Preload heavy lazy-split views on idle so switching to Amazon feels instant
   useEffect(() => {
-    if (!authToken || !currentUser || !isTabAllowedForUser("amazon")) return undefined;
+    if (!authToken || !currentUser || !isTabAllowedForUser("amazon") || navigator.connection?.saveData) return undefined;
     const timer = window.setTimeout(() => {
       void import("./AmazonIntelligenceView.jsx");
     }, 600);
@@ -1742,7 +1728,7 @@ function App() {
 
   const searchAtlas = useCallback(value => {
     const query = value.trim().toLowerCase();
-    if (query.length < 2) return { games: [], publishers: [], competitors: [] };
+    if (query.length < 2 || !isTabAllowedForUser("playStore")) return { games: [], publishers: [], competitors: [] };
 
     const games = [];
     for (const game of visibleTrending) {
@@ -1785,8 +1771,16 @@ function App() {
     }
 
     return { games, publishers, competitors };
-  }, [visibleTrending, visibleCompetitorTree]);
-  const globalSearchResults = useMemo(() => searchAtlas(deferredGlobalSearchQuery), [searchAtlas, deferredGlobalSearchQuery]);
+  }, [visibleTrending, visibleCompetitorTree, isTabAllowedForUser]);
+  const accountSearch = usePublisherSearch(deferredGlobalSearchQuery, activeDropdown === "globalSearch",
+    isTabAllowedForUser("playStore"), isTabAllowedForUser("amazon"), userScope);
+  const globalSearchResults = useMemo(() => {
+    const local = searchAtlas(deferredGlobalSearchQuery);
+    return { ...local, publishers: [
+      ...accountSearch.results,
+      ...local.publishers.filter(p => !accountSearch.results.some(r => r.store === "play" && r.publisher_name === p.publisher_name))
+    ] };
+  }, [searchAtlas, deferredGlobalSearchQuery, accountSearch.results]);
 
   const globalSearchResultCount =
     globalSearchResults.games.length +
@@ -2686,11 +2680,23 @@ function App() {
   }, []);
 
   const openPlayStoreFromSearch = useCallback((value) => {
+    if (!isTabAllowedForUser("playStore")) return;
     if (value) setPlayStoreSearchQuery(value);
     setActiveTab("playStore");
     setActiveDropdown(null);
     window.scrollTo({ top: 0, behavior: "smooth" });
-  }, []);
+  }, [isTabAllowedForUser]);
+
+  const openPublisherFromSearch = useCallback(pub => {
+    const target = pub.store === "amazon" ? "amazon" : "playStore";
+    if (!isTabAllowedForUser(target)) return;
+    if (!pub.store) { openPlayStoreFromSearch(pub.publisher_name); return; }
+    if (target === "amazon") setAmazonJump({ kind: "publisher", publisher_name: pub.publisher_name });
+    else { setPlayStoreSearchQuery(""); setPlayPublisherJump(pub.publisher_name); }
+    setActiveDropdown(null);
+    setGlobalSearchQuery("");
+    navigateToTab(target, { scrollTop: true });
+  }, [isTabAllowedForUser, openPlayStoreFromSearch, navigateToTab]);
 
   const getTargetSourceName = () => {
     if (selectedSource === "manual") return "Manual entry";
@@ -2724,7 +2730,7 @@ function App() {
   const isSidebarExpanded = sidebarPinned || sidebarHovered;
 
   const workspaceTabs = [
-    { id: "summary", icon: "monitoring", label: "Summary" },
+    { id: "summary", icon: "monitoring", label: "Market Trends" },
     { id: "collections", icon: "layers", label: "Collections" },
     { id: "playStore", customIcon: GooglePlayIcon, label: "Play Store" },
     { id: "amazon", customIcon: AmazonAppstoreIcon, label: "Amazon" },
@@ -2743,6 +2749,7 @@ function App() {
       <div className="min-h-screen bg-bg-base text-text-main flex items-center justify-center p-5 relative">
         <div className="absolute top-4 right-4">
           <AppearanceMenu
+            studio
             theme={theme}
             accent={accent}
             onChangeTheme={(nextTheme) => applyAppearance(nextTheme, accent)}
@@ -2819,10 +2826,11 @@ function App() {
   return (
     <RecentContext.Provider value={recent}>
     <StudioContext.Provider value={studio}>
-    <div data-layout={layout} data-density={compact ? "compact" : "comfortable"} data-motion={animateScenes} data-pinned={sidebarPinned} data-section={activeTab} className="bg-bg-base text-text-main min-h-screen relative overflow-x-hidden pb-24 md:pb-0">
+    <div data-layout={layout} data-density="compact" data-motion={animateScenes} data-pinned={sidebarPinned} data-section={activeTab} className="bg-bg-base text-text-main min-h-screen relative overflow-x-hidden pb-24 md:pb-0">
       {palette && (
         <CommandPalette close={() => setPalette(false)} search={searchAtlas}
-          canPlay={isTabAllowedForUser("playStore")} openSearch={openPlayStoreFromSearch}
+          canPlay={isTabAllowedForUser("playStore")} canAmazon={isTabAllowedForUser("amazon")} userScope={userScope}
+          openPublisher={openPublisherFromSearch} openSearch={openPlayStoreFromSearch}
           recent={palette.filter(g => isTabAllowedForUser(g.asin ? "amazon" : "playStore"))}
           openGame={game => {
             if (game.asin) {
@@ -2838,12 +2846,11 @@ function App() {
               label: ["Dashboard", "Country scans", "Settings"][i], kind: "Admin",
               run: () => navigateToTab(id, { scrollTop: true })
             })) : []),
-            { label: compact ? "Comfortable rows" : "Compact rows", kind: "Appearance", run: () => changeDensity(!compact) },
             { label: "Open user guide", kind: "Help", run: () => setIsGuideOpen(true) }
           ]} />
       )}
       {/* TOP WORKSPACE HEADER */}
-      <header className="fixed top-0 left-0 right-0 h-14 z-50 bg-surface-solid/95 backdrop-blur-md border-b border-border-subtle flex items-center px-3 sm:px-4 gap-3">
+      <header id="atlas-workspace-header" className="fixed top-0 left-0 right-0 h-14 z-50 bg-surface-solid/95 backdrop-blur-md border-b border-border-subtle flex items-center px-3 sm:px-4 gap-3">
         <div className="flex items-center gap-2.5 min-w-0 sm:w-[192px]">
           <a
             href={TAB_TO_PATH[isAdmin ? "dashboard" : getFirstAllowedTab(currentUser)] || "/playstore"}
@@ -2855,6 +2862,9 @@ function App() {
             <span className="text-[15px] font-semibold tracking-tight text-text-main hidden sm:block">Atlas</span>
           </a>
         </div>
+
+          {studio && <StudioBar motion={animateScenes} section={activeTab} title={ ({ playStore: "Play Store", amazon: "Amazon", summary: "Market Trends" })[activeTab] || workspaceTabs.find(t => t.id === activeTab)?.label ||
+            ({ settings: "Settings", countryScans: "Country scans", dashboard: "Dashboard" })[activeTab]} />}
 
         <div className="atlas-search flex-1 flex justify-center min-w-0">
           <button type="button" aria-label="Open commands" onClick={() => setPalette(recent.current)} className="sm:hidden p-2"><AtlasIcon name="search" size={17} /></button>
@@ -2886,7 +2896,7 @@ function App() {
                       const hit = flatGlobalResults[globalSearchHighlightIdx];
                       setActiveDropdown(null);
                       if (hit.kind === "game") handleGameClick(hit.item);
-                      else if (hit.kind === "publisher") openPlayStoreFromSearch(hit.item.publisher_name);
+                      else if (hit.kind === "publisher") openPublisherFromSearch(hit.item);
                       else if (hit.kind === "competitor") openPlayStoreFromSearch(hit.item.name);
                       return;
                     }
@@ -2923,7 +2933,7 @@ function App() {
                 >
                   {globalSearchResultCount === 0 ? (
                     <div className="px-4 py-7 text-center text-[13px] text-text-muted">
-                      No Atlas results for “{globalSearchQuery.trim()}”.
+                      {accountSearch.loading ? "Searching publisher accounts…" : accountSearch.failed ? "Account search is temporarily unavailable." : `No Atlas results for “${globalSearchQuery.trim()}”.`}
                     </div>
                   ) : (
                     <div className="max-h-[420px] overflow-y-auto custom-scrollbar py-1.5">
@@ -2962,9 +2972,9 @@ function App() {
                             return (
                               <button
                                 type="button"
-                                key={`search-pub-${publisher.competitorId}-${publisher.id ?? publisher.publisher_name}-${index}`}
+                                key={`search-pub-${publisher.store || "play"}-${publisher.id ?? publisher.publisher_name}-${index}`}
                                 onMouseEnter={() => setGlobalSearchHighlightIdx(flatIdx)}
-                                onClick={() => openPlayStoreFromSearch(publisher.publisher_name)}
+                                onClick={() => openPublisherFromSearch(publisher)}
                                 className={cn(
                                   "w-full flex items-center gap-3 px-3.5 py-2 text-left hover:bg-input-bg transition-colors",
                                   globalSearchHighlightIdx === flatIdx && "bg-input-bg"
@@ -2972,8 +2982,8 @@ function App() {
                               >
                                 <AtlasIcon name="business" size={16} className="text-text-muted" />
                                 <div className="min-w-0 flex-1">
-                                  <div className="text-[13px] font-medium text-text-main truncate">{publisher.publisher_name}</div>
-                                  <div className="text-xs text-text-muted truncate">{publisher.competitorName || "Publisher"}</div>
+                                  <div className="text-[13px] font-medium text-text-main truncate">{publisher.display_name || publisher.publisher_name}</div>
+                                  <div className="text-xs text-text-muted truncate">{publisher.store === "amazon" ? "Amazon" : "Play Store"} · {publisher.competitorName || publisher.publisher_name}</div>
                                 </div>
                               </button>
                             );
@@ -3008,22 +3018,21 @@ function App() {
                         </div>
                       )}
 
-                      <button
+                      {accountSearch.loading && <div className="px-3.5 py-2 text-xs text-text-muted">Searching accounts…</div>}
+                      {isTabAllowedForUser("playStore") && <button
                         type="button"
                         onClick={() => openPlayStoreFromSearch(globalSearchQuery.trim())}
                         className="w-full border-t border-border-subtle px-3.5 py-2.5 text-left text-xs font-medium text-link hover:bg-input-bg transition-colors flex items-center justify-between"
                       >
                         View results in Play Store
                         <AtlasIcon name="arrow_forward" size={15} />
-                      </button>
+                      </button>}
                     </div>
                   )}
                 </motion.div>
               )}
             </AnimatePresence>
           </div>
-          {studio && <StudioBar motion={animateScenes} section={activeTab} title={workspaceTabs.find(t => t.id === activeTab)?.label ||
-            ({ settings: "Settings", countryScans: "Country scans", dashboard: "Dashboard" })[activeTab]} />}
         </div>
 
         <div className="studio-header-controls relative flex items-center justify-end gap-2 sm:w-[320px]" onClick={(e) => e.stopPropagation()}>
@@ -3054,10 +3063,6 @@ function App() {
 
           <AppearanceMenu
             studio={studio}
-            onChangeLayout={changeLayout}
-            compact={compact} onDensity={changeDensity}
-            animateScenes={animateScenes}
-            onChangeMotion={changeMotion}
             theme={theme}
             accent={accent}
             onChangeTheme={(nextTheme) => applyAppearance(nextTheme, accent)}
@@ -3215,7 +3220,7 @@ function App() {
                 <AtlasIcon name={tab.icon} size={18} />
               )}
               {isSidebarExpanded && <span className="truncate">{studio ? ({
-                playStore: "Play Store Intelligence", amazon: "Amazon Intelligence", summary: "Market Summary"
+                playStore: "Play Store Intelligence", amazon: "Amazon Intelligence", summary: "Market Trends"
               }[tab.id] || tab.label) : tab.label}</span>}
             </a>
           ))}
@@ -4193,7 +4198,7 @@ function App() {
 
           {/* SUMMARY MARKET PULSE TAB */}
           {activeTab === "summary" && (
-            <Suspense fallback={<WorkspaceSkeleton title="Summary" />}>
+            <Suspense fallback={<WorkspaceSkeleton title="Market Trends" />}>
               <MarketSummaryView
                 onOpenCountryScan={(pkg) => handleViewSavedCountryScan(pkg)}
                 onSearchInPlayStore={(query) => {
@@ -4221,6 +4226,7 @@ function App() {
               studio={studio}
               onOpenCountryScan={(pkg) => handleViewSavedCountryScan(pkg)}
               initialSearchQuery={playStoreSearchQuery}
+              publisherJump={playPublisherJump} consumePublisherJump={consumePlayPublisherJump}
               onConsumeInitialSearch={() => setPlayStoreSearchQuery("")}
               isAdmin={isAdmin}
             />

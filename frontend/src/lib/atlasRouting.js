@@ -64,8 +64,8 @@ export function resolvePlayStoreSubTab(pathname) {
 }
 
 export const SUMMARY_SUBTAB_TO_PATH = {
-  overview: "/summary",
-  trends: "/summary/trends",
+  overview: "/summary/overview",
+  trends: "/summary",
   genres: "/summary/genres",
   competitors: "/summary/competitors",
   newcomers: "/summary/newcomers",
@@ -74,7 +74,8 @@ export const SUMMARY_SUBTAB_TO_PATH = {
 
 export function resolveSummarySubTab(pathname) {
   const p = normalizePathname(pathname);
-  if (p === "/summary") return "overview";
+  if (p === "/summary") return "trends";
+  if (p === "/summary/overview") return "overview";
   if (p === "/summary/trends") return "trends";
   if (p === "/summary/genres") return "genres";
   if (p === "/summary/competitors") return "competitors";

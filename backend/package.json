@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "test:security": "node --test Security.test.js GameArtwork.test.js",
+    "test:security": "node --test Security.test.js GameArtwork.test.js PublisherSearch.test.js",
     "test:scan": "node --test ScanAccounting.test.js",
     "test:summary": "node --test MarketSummary.test.js",
     "test:country-batch": "node --test CountryBatchFilter.test.js",

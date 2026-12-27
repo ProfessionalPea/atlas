@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import AtlasIcon from "./components/ui/AtlasIcon.jsx";
 
@@ -21,6 +21,8 @@ export default function AtlasSelect({
   const [query, setQuery] = useState("");
   const [highlightedIndex, setHighlightedIndex] = useState(-1);
   const [resolvedAlign, setResolvedAlign] = useState(align);
+  const [placement, setPlacement] = useState({ above: false, maxHeight: 320 });
+  const listId = useId();
   const rootRef = useRef(null);
   const listRef = useRef(null);
   const searchInputRef = useRef(null);
@@ -62,7 +64,8 @@ export default function AtlasSelect({
           (opt) =>
             String(opt.label || "").toLowerCase().includes(q) ||
             String(opt.subtext || "").toLowerCase().includes(q) ||
-            String(opt.group || "").toLowerCase().includes(q)
+            String(opt.group || "").toLowerCase().includes(q) ||
+            String(opt.searchText || opt.value || "").toLowerCase().includes(q)
         );
     return list.map((opt, idx) => ({ ...opt, _flatIdx: idx }));
   }, [flatOptions, query]);
@@ -84,28 +87,36 @@ export default function AtlasSelect({
       const activeIdx = filteredOptions.findIndex((opt) => String(opt.value) === String(value));
       setHighlightedIndex(activeIdx >= 0 ? activeIdx : filteredOptions.length > 0 ? 0 : -1);
 
-      if (typeof window !== "undefined" && rootRef.current) {
-        const rect = rootRef.current.getBoundingClientRect();
-        const estimatedWidth = 280;
-        if (align === "right") {
-          setResolvedAlign(rect.right - estimatedWidth < 12 ? "left" : "right");
-        } else {
-          setResolvedAlign(rect.left + estimatedWidth > window.innerWidth - 12 ? "right" : "left");
-        }
-      } else {
-        setResolvedAlign(align);
-      }
-
-      if (shouldSearch) {
-        setTimeout(() => {
-          searchInputRef.current?.focus();
-        }, 40);
-      }
+      const focusTimer = shouldSearch ? setTimeout(() => searchInputRef.current?.focus({ preventScroll: true }), 20) : null;
+      return () => clearTimeout(focusTimer);
     } else {
       setQuery("");
       setHighlightedIndex(-1);
     }
   }, [open, shouldSearch, align]);
+
+  // Fit the menu to actual available viewport space, including bottom toolbars.
+  useEffect(() => {
+    if (!open) return;
+    let frame = 0;
+    const place = () => {
+      frame = 0;
+      const rect = rootRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const width = Math.min(340, Math.max(220, rect.width), window.innerWidth - 24);
+      const right = rect.right - width >= 12 && (align === "right" || rect.left + width > window.innerWidth - 12);
+      setResolvedAlign(right ? "right" : "left");
+      const below = window.innerHeight - rect.bottom - 12;
+      const above = rect.top - 12;
+      const flip = below < 280 && above > below;
+      setPlacement({ above: flip, maxHeight: Math.max(88, Math.min(320, flip ? above : below)) });
+    };
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(place); };
+    place();
+    window.addEventListener("resize", schedule, { passive: true });
+    window.addEventListener("scroll", schedule, { passive: true });
+    return () => { cancelAnimationFrame(frame); window.removeEventListener("resize", schedule); window.removeEventListener("scroll", schedule); };
+  }, [open, align]);
 
   // Keep highlighted option within bounds as query changes
   useEffect(() => {
@@ -122,9 +133,12 @@ export default function AtlasSelect({
     if (!open || highlightedIndex < 0 || !listRef.current) return;
     const el = listRef.current.querySelector(`[data-atlas-option-idx="${highlightedIndex}"]`);
     if (el && typeof el.scrollIntoView === "function") {
-      el.scrollIntoView({ block: "nearest" });
+      const menu = listRef.current;
+      const child = el.getBoundingClientRect(), container = menu.getBoundingClientRect();
+      if (child.bottom > container.bottom) menu.scrollTop += child.bottom - container.bottom;
+      else if (child.top < container.top + (shouldSearch ? 43 : 0)) menu.scrollTop -= container.top + (shouldSearch ? 43 : 0) - child.top;
     }
-  }, [highlightedIndex, open]);
+  }, [highlightedIndex, open, shouldSearch]);
 
   const handleMenuKeyDown = (event) => {
     if (!open) {
@@ -200,6 +214,7 @@ export default function AtlasSelect({
         aria-label={ariaLabel}
         aria-haspopup="listbox"
         aria-expanded={open}
+        aria-controls={open ? listId : undefined}
         onClick={() => setOpen((prev) => !prev)}
         onKeyDown={handleMenuKeyDown}
         className={`h-9 px-3 rounded-lg bg-surface-solid border border-border-subtle hover:border-border-strong text-text-main text-xs font-medium transition-colors flex items-center justify-between gap-2 cursor-pointer select-none ${buttonClassName} ${
@@ -237,6 +252,7 @@ export default function AtlasSelect({
         {open && (
           <motion.div
             ref={listRef}
+            id={listId}
             role="listbox"
             aria-label={ariaLabel}
             initial={{ opacity: 0, y: 4, scale: 0.98 }}
@@ -245,7 +261,8 @@ export default function AtlasSelect({
             transition={{ duration: 0.13, ease: [0.16, 1, 0.3, 1] }}
             className={`absolute ${
               resolvedAlign === "right" ? "right-0" : "left-0"
-            } top-full mt-1.5 z-[100] min-w-[220px] max-w-[min(340px,calc(100vw-24px))] max-h-80 overflow-y-auto bg-surface-solid border border-border-subtle rounded-xl shadow-lg p-1.5 flex flex-col gap-1 ${menuClassName}`}
+            } ${placement.above ? "bottom-full mb-1.5" : "top-full mt-1.5"} z-[100] min-w-[min(220px,calc(100vw-24px))] max-w-[min(340px,calc(100vw-24px))] overflow-y-auto bg-surface-solid border border-border-subtle rounded-xl shadow-lg p-1.5 flex flex-col gap-1 ${menuClassName}`}
+            style={{ maxHeight: placement.maxHeight, minWidth: "min(220px, calc(100vw - 24px))" }}
             onClick={(e) => e.stopPropagation()}
           >
           {/* Quick Search */}
@@ -261,9 +278,11 @@ export default function AtlasSelect({
                   ref={searchInputRef}
                   type="text"
                   value={query}
-                  onChange={(e) => setQuery(e.target.value)}
+                  onChange={(e) => { setQuery(e.target.value); setHighlightedIndex(0); }}
                   onKeyDown={handleMenuKeyDown}
                   placeholder={searchPlaceholder}
+                  aria-label={searchPlaceholder}
+                  aria-controls={listId}
                   className="w-full h-8 pl-8 pr-7 rounded-lg bg-input-bg border border-border-subtle text-xs text-text-main placeholder:text-text-muted focus:outline-none focus:border-accent"
                 />
                 {query && (
@@ -325,7 +344,7 @@ export default function AtlasSelect({
                         {opt.icon && (
                           <AtlasIcon name={opt.icon} size={15} className="text-text-muted shrink-0" />
                         )}
-                        <span className="truncate">{opt.label}</span>
+                        <span className="min-w-0"><span className="block truncate">{opt.label}</span>{opt.subtext && opt.subtext !== opt.label && <small className="block truncate text-text-muted font-normal">{opt.subtext}</small>}</span>
                       </div>
 
                       <div className="flex items-center gap-1.5 shrink-0 ml-1">

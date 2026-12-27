@@ -524,6 +524,7 @@ function detectTitleTrends({
   const windowStart = addDays(todayKey, -(windowDays - 1));
   const last7Start = addDays(todayKey, -6);
   const prev7Start = addDays(todayKey, -13);
+  const previousWindowStart = addDays(windowStart, -windowDays);
 
   const recentGames = [];
   const baselineGames = [];
@@ -555,6 +556,8 @@ function detectTitleTrends({
           distinctiveCount: meta.distinctiveCount,
           recentMatches: [],
           baselineMatches: [],
+          baselinePkgSet: new Set(),
+          previousWindowCount: 0,
           pkgSet: new Set(),
           competitorMap: new Map(), // compKey -> { key, name, pkgs: Set, pubs: Set }
           publisherSet: new Set(),
@@ -597,7 +600,12 @@ function detectTitleTrends({
     for (const meta of terms) {
       const bucket = termBuckets.get(meta.term);
       if (!bucket) continue;
+      if (bucket.baselinePkgSet.has(game.package_name) || bucket.pkgSet.has(game.package_name)) continue;
+      bucket.baselinePkgSet.add(game.package_name);
       bucket.baselineMatches.push({ game, dateKey });
+      if (dateKey >= previousWindowStart) bucket.previousWindowCount += 1;
+      // On a 7-day view the previous week lives outside the selected window.
+      if (dateKey >= prev7Start && dateKey < last7Start) bucket.prev7dCount += 1;
     }
   }
 
@@ -608,7 +616,9 @@ function detectTitleTrends({
 
     // Require at least one distinctive non-boilerplate word for trending waves,
     // OR 3+ distinct competitors for multi-word gameplay concepts
-    const distinctCompetitors = b.competitorMap.size;
+    // One account assigned to several competitor folders is not independent
+    // adoption. Bound breadth by the distinct known publisher accounts.
+    const distinctCompetitors = Math.min(b.competitorMap.size, b.publisherSet.size || b.competitorMap.size);
     if (b.distinctiveCount === 0 && distinctCompetitors < 3) continue;
 
     const baselineCount = b.baselineMatches.length;
@@ -670,6 +680,7 @@ function detectTitleTrends({
       status,
       matchingGamesCount: recentCount,
       baselineGamesCount: baselineCount,
+      previousWindowCount: b.previousWindowCount,
       distinctCompetitors,
       distinctPublishers,
       firstDetectedAt: b.firstDetectedAt,

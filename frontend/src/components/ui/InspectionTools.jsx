@@ -1,4 +1,5 @@
-import { useContext, useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
+import { useContext, useEffect, useRef, useState } from "react";
 import { StudioContext } from "./StudioContext";
 import AtlasIcon from "./AtlasIcon";
 
@@ -111,6 +112,13 @@ export function HistoryPanel({ points }) {
 
 
 export function SyncLine({ active }) {
-  const studio = useContext(StudioContext);
-  return studio && active ? <div role="status" className="sync-line"><span className="sr-only">Updating results</span></div> : null;
+  const [target, setTarget] = useState(null);
+  useEffect(() => {
+    if (!active) return;
+    const timer = setTimeout(() => setTarget(document.getElementById("atlas-workspace-header")), 140);
+    return () => { clearTimeout(timer); setTarget(null); };
+  }, [active]);
+  return active && target ? createPortal(
+    <div role="status" className="sync-line"><span className="sr-only">Updating results</span></div>, target
+  ) : null;
 }

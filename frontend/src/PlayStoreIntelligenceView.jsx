@@ -1,3 +1,4 @@
+import { scopedCompetitorOptions } from "./lib/catalogScopes.js";
 import { useColumnPreferences, PLAY_COLUMNS } from "./components/ui/useColumnPreferences.js";
 import { SyncLine } from "./components/ui/InspectionTools.jsx";
 import { SecondaryFilters, ExportAction, FilterChips, ColumnMenu, CompactNumber } from "./components/ui/InspectionTools.jsx";
@@ -47,7 +48,6 @@ const SAMPLE_PLAY_LINKS = [
   "https://play.google.com/store/apps/developer?id=Crushiz"
 ];
 
-const PUB_COMPARISON_STORAGE_KEY = "atlas_play_publisher_comparison_open_v1";
 
 function formatRelativeTime(iso) {
   if (!iso) return "Never";
@@ -149,6 +149,7 @@ function PlayStoreIntelligenceView({
   studio,
   onOpenCountryScan,
   initialSearchQuery = "",
+  publisherJump, consumePublisherJump,
   onConsumeInitialSearch,
   isAdmin = false
 }) {
@@ -222,6 +223,7 @@ function PlayStoreIntelligenceView({
   }, []);
 
   const [selectedPkgSet, setSelectedPkgSet] = useState(() => new Set());
+  const [refreshingSelected, setRefreshingSelected] = useState(false);
   const togglePkgSelect = useCallback((pkg, e) => {
     if (e) e.stopPropagation();
     setSelectedPkgSet((prev) => {
@@ -246,6 +248,18 @@ function PlayStoreIntelligenceView({
       if (onConsumeInitialSearch) onConsumeInitialSearch();
     }
   }, [initialSearchQuery, onConsumeInitialSearch]);
+
+  useEffect(() => {
+    if (!publisherJump) return;
+    setSelectedListId("all");
+    setSelectedPublisher(publisherJump);
+    setSearchQuery("");
+    setSelectedPricing("all");
+    setSelectedStatus("all");
+    setDurationPreset("all");
+    setAppTypeFilter("all");
+    consumePublisherJump();
+  }, [publisherJump, consumePublisherJump]);
 
   // Launch Duration / Date Filter state (defaulting to Last Updated Date so updated/reskinned games appear)
   const [dateBasis, setDateBasis] = useState(() => initialUi.dateBasisV2 || "last_updated_date"); // "last_updated_date" | "release_date" | "first_seen_at"
@@ -355,27 +369,6 @@ function PlayStoreIntelligenceView({
 
   // Progressive table & publisher rendering state for instant UI responsiveness
   const [visibleRowCount, setVisibleRowCount] = useState(100);
-  const [showAllPublishers, setShowAllPublishers] = useState(() => Boolean(initialUi.showAllPublishers));
-  const [publisherComparisonOpen, setPublisherComparisonOpen] = useState(() => {
-    try {
-      return localStorage.getItem(PUB_COMPARISON_STORAGE_KEY) === "true";
-    } catch {
-      return false;
-    }
-  });
-
-  const togglePublisherComparison = useCallback(() => {
-    setPublisherComparisonOpen((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem(PUB_COMPARISON_STORAGE_KEY, String(next));
-      } catch {
-        // Ignore storage errors
-      }
-      return next;
-    });
-  }, []);
-
   useEffect(() => {
     setViewUiState("play_view", {
       appTypeFilter,
@@ -386,8 +379,7 @@ function PlayStoreIntelligenceView({
       searchQuery,
       sortBy,
       dateBasisV2: dateBasis,
-      durationPreset,
-      showAllPublishers
+      durationPreset
     });
   }, [
     appTypeFilter,
@@ -398,8 +390,7 @@ function PlayStoreIntelligenceView({
     searchQuery,
     sortBy,
     dateBasis,
-    durationPreset,
-    showAllPublishers
+    durationPreset
   ]);
 
   // Single-game refresh state + Keyword Intelligence + tactile action states
@@ -419,14 +410,6 @@ function PlayStoreIntelligenceView({
   const catalogSectionRef = useRef(null);
   const overviewLengthRef = useRef(0);
   overviewLengthRef.current = (overview?.games || []).length;
-
-  const scrollToCatalogIfBelowFold = useCallback(() => {
-    if (typeof window === "undefined" || !catalogSectionRef.current) return;
-    const rect = catalogSectionRef.current.getBoundingClientRect();
-    if (rect.top > window.innerHeight - 100) {
-      catalogSectionRef.current.scrollIntoView({ behavior: "smooth", block: "start" });
-    }
-  }, []);
 
   const handleCopyPackageId = useCallback(async (pkg, e) => {
     if (e) e.stopPropagation();
@@ -1095,12 +1078,12 @@ function PlayStoreIntelligenceView({
       if (selectedListId === "all") return true;
       if (activeGroupObj) {
         const pubId = Number(p.id);
-        const lIds = Array.isArray(p.list_ids) ? p.list_ids : [];
-        if (activeGroupObj.publisher_ids && activeGroupObj.publisher_ids.includes(pubId)) return true;
-        if (activeGroupObj.list_ids && lIds.some((lid) => activeGroupObj.list_ids.includes(lid))) return true;
+        const lIds = Array.isArray(p.list_ids) ? p.list_ids.map(Number) : [];
+        if (activeGroupObj.publisher_ids && activeGroupObj.publisher_ids.map(Number).includes(pubId)) return true;
+        if (activeGroupObj.list_ids && lIds.some((lid) => activeGroupObj.list_ids.map(Number).includes(lid))) return true;
         return false;
       }
-      const lIds = Array.isArray(p.list_ids) ? p.list_ids : [];
+      const lIds = Array.isArray(p.list_ids) ? p.list_ids.map(Number) : [];
       if (selectedListId === "ungrouped") return lIds.length === 0;
       return lIds.includes(Number(selectedListId));
     });
@@ -1126,11 +1109,6 @@ function PlayStoreIntelligenceView({
     }
     return { games, apps, total: (overview.games || []).length };
   }, [overview.games]);
-
-  const ungroupedCount = useMemo(
-    () => (overview.publishers || []).filter((p) => !p.list_ids || p.list_ids.length === 0).length,
-    [overview.publishers]
-  );
 
   const unscannedPublisherCount = useMemo(
     () =>
@@ -1269,62 +1247,6 @@ function PlayStoreIntelligenceView({
   }, [overview.games, visiblePublisherNames, selectedPublisher, evaluateGameDate, appTypeFilter]);
 
   // Per-publisher stats dynamically computed for the active date filter and app/game mode
-  const publisherStatsByName = useMemo(() => {
-    const map = new Map();
-    for (const pub of visiblePublishers) {
-      map.set(pub.publisher_name, {
-        total: 0,
-        free: 0,
-        paid: 0,
-        installs: 0,
-        dailyDelta: 0,
-        unknownDate: 0,
-        allTimeMatching: 0,
-        allTimeTotal: Number(pub.total_games) || 0
-      });
-    }
-    for (const g of overview.games || []) {
-      if (appTypeFilter === "game" && !isGameItem(g)) continue;
-      if (appTypeFilter === "app" && isGameItem(g)) continue;
-      const entry = map.get(g.publisher_name);
-      if (!entry) continue;
-      entry.allTimeMatching += 1;
-      const dEval = evaluateGameDate(g);
-      if (!dEval.known) entry.unknownDate += 1;
-      if (dEval.inRange) {
-        entry.total += 1;
-        if (g.pricing === "paid" || Number(g.price) > 0 || g.is_paid === true) {
-          entry.paid += 1;
-        } else {
-          entry.free += 1;
-        }
-        entry.installs += Number(g.real_installs ?? g.min_installs) || 0;
-        entry.dailyDelta += Number(g.installs_delta_1d) || 0;
-      }
-    }
-    return map;
-  }, [visiblePublishers, overview.games, evaluateGameDate, appTypeFilter]);
-
-  // When filtering by Game or App, omit publishers that have 0 titles in this category
-  const comparisonPublishers = useMemo(() => {
-    return visiblePublishers.filter((pub) => {
-      const st = publisherStatsByName.get(pub.publisher_name);
-      if (!st) return false;
-      if (appTypeFilter !== "all" && st.allTimeMatching === 0) return false;
-      return true;
-    });
-  }, [visiblePublishers, publisherStatsByName, appTypeFilter]);
-
-  const maxPublisherGames = useMemo(() => {
-    return Math.max(
-      1,
-      ...comparisonPublishers.map((p) => {
-        const st = publisherStatsByName.get(p.publisher_name);
-        return st ? st.total : 0;
-      })
-    );
-  }, [comparisonPublishers, publisherStatsByName]);
-
   const filteredGames = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return (overview.games || [])
@@ -1402,48 +1324,13 @@ function PlayStoreIntelligenceView({
     [overview.publishers, selectedPublisher]
   );
 
-  const competitorSelectOptions = useMemo(() => {
-    const list = [
-      {
-        value: "all",
-        label: `All Competitors (${overview.publishers.length} accounts)`,
-        icon: "public"
-      }
-    ];
-
-    if ((overview.competitorGroups || []).length > 0) {
-      overview.competitorGroups.forEach((grp) => {
-        const compCount = Array.isArray(grp.competitor_names) ? grp.competitor_names.length : (grp.competitor_ids?.length || 0);
-        list.push({
-          value: `group_${grp.id}`,
-          label: grp.name,
-          group: "Competitor Batches (Groups)",
-          badge: `${compCount} ${compCount === 1 ? "comp" : "comps"} · ${grp.account_count || 0} accts`,
-          icon: "folder_special"
-        });
-      });
-    }
-
-    (overview.lists || []).forEach((item) => {
-      list.push({
-        value: item.id,
-        label: item.name,
-        group: "Individual Competitors",
-        badge: `${item.account_count || 0} accounts`,
-        icon: "folder"
-      });
-    });
-
-    if (ungroupedCount > 0) {
-      list.push({
-        value: "ungrouped",
-        label: `Ungrouped Accounts (${ungroupedCount})`,
-        icon: "folder_open"
-      });
-    }
-
-    return list;
-  }, [overview.publishers.length, overview.competitorGroups, overview.lists, ungroupedCount]);
+  const competitorSelectOptions = useMemo(() => scopedCompetitorOptions({ publishers: overview.publishers, competitorGroups: overview.competitorGroups, lists: overview.lists }),
+    [overview.publishers, overview.competitorGroups, overview.lists]);
+  useEffect(() => {
+    if (loading || competitorSelectOptions.some(o => String(o.value) === String(selectedListId))) return;
+    setSelectedListId("all");
+    setSelectedPublisher("all");
+  }, [loading, competitorSelectOptions, selectedListId]);
 
   const publisherSelectOptions = useMemo(() => {
     const list = [
@@ -1459,6 +1346,8 @@ function PlayStoreIntelligenceView({
       list.push({
         value: pub.publisher_name,
         label: getDisplayName(pub.publisher_name),
+        subtext: pub.display_name ? pub.publisher_name : undefined,
+        searchText: [pub.publisher_name, pub.source_url, pub.id].filter(Boolean).join(" "),
         badge: `${gCount} ${gCount === 1 ? "game" : "games"}`,
         icon: "storefront"
       });
@@ -1942,10 +1831,11 @@ function PlayStoreIntelligenceView({
   };
 
   // Single Game 1-Click Refresh (patches local state & IndexedDB in-place without re-downloading 3,500+ games)
-  const handleRefreshSingleGame = async (pkgOrGame, e) => {
+  const handleRefreshSingleGame = async (pkgOrGame, e, { batch = false } = {}) => {
+    if (!isAdmin || (!batch && refreshingSelected)) return false;
     if (e) e.stopPropagation();
     const pkg = typeof pkgOrGame === "string" ? pkgOrGame : pkgOrGame?.package_name;
-    if (!pkg || refreshingPkg) return;
+    if (!pkg || (!batch && refreshingPkg)) return false;
     setRefreshingPkg(pkg);
     try {
       const res = await fetcher(`${API_BASE}/api/play/games/${encodeURIComponent(pkg)}/refresh`, {
@@ -1983,21 +1873,24 @@ function PlayStoreIntelligenceView({
               };
             });
             const nextOverview = { ...prev, games: nextGames };
-            void setCachedCatalogue("play_overview", nextOverview, cachedEtagRef.current);
+            if (!batch) void setCachedCatalogue("play_overview", nextOverview, cachedEtagRef.current);
             return nextOverview;
           });
           setActiveGameDrawer((prev) => (prev && prev.package_name === pkg ? { ...prev, ...freshGame } : prev));
-          await loadOverview();
-        } else {
-          await loadOverview();
         }
-        AtlasFeedback.toast(`Refreshed ${data?.game?.title || pkg}.`, { tone: "success" });
+        if (!batch) {
+          await loadOverview();
+          AtlasFeedback.toast(`Refreshed ${data?.game?.title || pkg}.`, { tone: "success" });
+        }
+        return true;
       } else {
-        AtlasFeedback.toast(data?.error || `Failed to refresh ${pkg}.`, { tone: "danger" });
+        if (!batch) AtlasFeedback.toast(data?.error || `Failed to refresh ${pkg}.`, { tone: "danger" });
+        return false;
       }
     } catch (err) {
       console.error("Game refresh failed:", err);
-      AtlasFeedback.toast(err?.message || `Failed to refresh ${pkg}.`, { tone: "danger" });
+      if (!batch) AtlasFeedback.toast(err?.message || `Failed to refresh ${pkg}.`, { tone: "danger" });
+      return false;
     } finally {
       setRefreshingPkg(null);
     }
@@ -3184,6 +3077,7 @@ function PlayStoreIntelligenceView({
                 options={competitorSelectOptions}
                 ariaLabel="Select competitor"
                 placeholder="All Competitors"
+                searchable
                 searchPlaceholder="Search competitors & batches..."
                 buttonClassName="max-w-[260px]"
               />
@@ -3201,6 +3095,7 @@ function PlayStoreIntelligenceView({
                 options={publisherSelectOptions}
                 ariaLabel="Select publisher"
                 placeholder="All Accounts"
+                searchable
                 searchPlaceholder="Search publisher accounts..."
                 buttonClassName="max-w-[260px]"
               />
@@ -3517,340 +3412,9 @@ function PlayStoreIntelligenceView({
         ]}
       />
 
-      {/* PUBLISHER COMPARISON (COLLAPSIBLE) */}
-      <div className="bg-surface-solid border border-border-subtle rounded-xl overflow-hidden flex flex-col">
-        <div
-          className={`px-4 py-3 flex flex-wrap items-center justify-between gap-2 ${
-            publisherComparisonOpen ? "border-b border-border-subtle" : ""
-          }`}
-        >
-          <button
-            type="button"
-            aria-expanded={publisherComparisonOpen}
-            onClick={togglePublisherComparison}
-            className="flex items-center gap-2.5 text-left min-w-0 flex-1 group cursor-pointer"
-          >
-            <AtlasIcon
-              name={publisherComparisonOpen ? "expand_less" : "expand_more"}
-              size={16}
-              className="text-text-muted group-hover:text-text-main shrink-0 transition-colors"
-            />
-            <span className="text-sm font-semibold text-text-main shrink-0">
-              Publisher Comparison
-            </span>
-            <span className="text-xs text-text-muted tabular-nums shrink-0">
-              {comparisonPublishers.length} accounts
-            </span>
-            {!publisherComparisonOpen &&
-              (selectedPublisher !== "all" || selectedPricing !== "all" || dateWindow.active) && (
-                <div className="hidden sm:flex items-center gap-1.5 min-w-0 flex-wrap pl-1">
-                  {selectedPublisher !== "all" && (
-                    <Badge tone="accent">{getDisplayName(selectedPublisher)}</Badge>
-                  )}
-                  {selectedPricing !== "all" && (
-                    <Badge tone={selectedPricing === "free" ? "success" : "warning"}>
-                      {selectedPricing === "free" ? "Free" : "Paid"}
-                    </Badge>
-                  )}
-                  {dateWindow.active && <Badge tone="neutral">{dateWindow.label}</Badge>}
-                </div>
-              )}
-          </button>
-
-          <div className="flex items-center gap-3 text-xs shrink-0">
-            {(selectedPublisher !== "all" || selectedPricing !== "all" || durationPreset !== "all") && (
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedPublisher("all");
-                  setSelectedPricing("all");
-                  setDurationPreset("all");
-                }}
-                className="text-link font-medium hover:underline cursor-pointer"
-              >
-                Reset Filters
-              </button>
-            )}
-            {publisherComparisonOpen && (
-              <>
-                <span className="inline-flex items-center gap-1.5 text-text-muted">
-                  <span className="w-2.5 h-2.5 rounded-sm bg-emerald-600 inline-block" /> Free
-                </span>
-                <span className="inline-flex items-center gap-1.5 text-text-muted">
-                  <span className="w-2.5 h-2.5 rounded-sm bg-amber-600 inline-block" /> Paid
-                </span>
-              </>
-            )}
-            <button
-              type="button"
-              onClick={togglePublisherComparison}
-              className="text-xs text-text-muted hover:text-text-main font-medium cursor-pointer hidden sm:inline"
-            >
-              {publisherComparisonOpen ? "Collapse" : "Expand"}
-            </button>
-          </div>
-        </div>
-
-        {publisherComparisonOpen && dateWindow.active && (
-          <div className="px-4 py-2 bg-input-bg/25 border-b border-border-subtle text-xs text-text-muted">
-            Showing games from: {dateWindow.label}
-          </div>
-        )}
-
-        {publisherComparisonOpen && (
-          <>
-            {comparisonPublishers.length === 0 ? (
-          <div className="py-10 px-4 text-center text-xs text-text-muted flex flex-col items-center gap-3">
-            <span>
-              {visiblePublishers.length === 0
-                ? "No publisher accounts in this Competitor List yet."
-                : `No publisher accounts found with ${appTypeFilter === "all" ? "titles" : appTypeFilter + "s"} in this view.`}
-            </span>
-            {activeListObj && (
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => openListManager(activeListObj)}
-                  className="h-9 px-3 rounded-lg bg-surface-solid border border-border-subtle text-text-main font-medium hover:border-border-strong"
-                >
-                  Select Existing Accounts
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setScanTargetListIds([activeListObj.id]);
-                    setShowScannerModal(true);
-                  }}
-                  className="h-9 px-3.5 rounded-lg bg-btn-primary hover:bg-btn-primary-hover text-btn-primary-fg font-semibold"
-                >
-                  Add &amp; Scan New Links
-                </button>
-              </div>
-            )}
-          </div>
-        ) : (
-          <div className="divide-y divide-border-subtle">
-            {(showAllPublishers ? comparisonPublishers : comparisonPublishers.slice(0, 35)).map((pub) => {
-              const pSt = publisherStatsByName.get(pub.publisher_name) || {
-                total: Number(pub.total_games) || 0,
-                free: Number(pub.free_games) || 0,
-                paid: Number(pub.paid_games) || 0,
-                installs: Number(pub.total_installs) || 0,
-                dailyDelta: Number(pub.daily_installs_delta) || 0,
-                allTimeMatching: Number(pub.total_games) || 0,
-                allTimeTotal: Number(pub.total_games) || 0
-              };
-              const effectiveAllTime = appTypeFilter !== "all" ? (pSt.allTimeMatching ?? 0) : (Number(pub.total_games) || 0);
-              const total = pSt.total;
-              const free = pSt.free === 0 && pSt.paid === 0 && total > 0 ? total : pSt.free;
-              const paid = pSt.paid;
-              const freeWidthPct = (free / maxPublisherGames) * 100;
-              const paidWidthPct = (paid / maxPublisherGames) * 100;
-              const isSelected = selectedPublisher === pub.publisher_name;
-              const dispName = getDisplayName(pub.publisher_name);
-              const hasCustomName = dispName !== pub.publisher_name;
-              const syncMeta = getPublisherSyncState(pub);
-              const isScanningThisPub =
-                scanStatus.running &&
-                String(scanStatus.currentPublisher || "").trim().toLowerCase() ===
-                  String(pub.publisher_name || "").trim().toLowerCase();
-
-              return (
-                <div
-                  key={pub.id}
-                  className={`px-4 py-3 transition-colors ${
-                    isSelected
-                      ? "bg-accent/10 border-l-2 border-l-btn-primary"
-                      : "hover:bg-input-bg/40"
-                  }`}
-                >
-                  <div className="flex flex-col md:flex-row md:items-center gap-3">
-                    {/* Account Identity & Status */}
-                    <div className="md:w-72 shrink-0 flex items-center justify-between gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const clearing = isSelected && selectedPricing === "all";
-                          setSelectedPublisher(clearing ? "all" : pub.publisher_name);
-                          setSelectedPricing("all");
-                          if (!clearing) scrollToCatalogIfBelowFold();
-                        }}
-                        className="text-left min-w-0 flex-1"
-                      >
-                        <div className="text-[13px] font-semibold text-text-main hover:text-link truncate">
-                          {dispName}
-                        </div>
-                        <div className="flex items-center gap-1.5 text-[11px] text-text-muted truncate mt-0.5">
-                          <span
-                            className={`font-medium ${syncMeta.textTone}`}
-                            title={syncMeta.warningText || `Last synced: ${syncMeta.lastSyncedText}`}
-                          >
-                            {syncMeta.dataLabel}
-                          </span>
-                          <span>· {syncMeta.lastSyncedText}</span>
-                          {syncMeta.hasRefreshWarning && (
-                            <span title={syncMeta.warningText} className="text-sem-warning inline-flex items-center">
-                              <AtlasIcon name="info" size={12} />
-                            </span>
-                          )}
-                          {hasCustomName && <span className="truncate">· {pub.publisher_name}</span>}
-                        </div>
-                      </button>
-
-                      {isAdmin && (
-                        <div className="flex items-center gap-0.5 shrink-0">
-                          <button
-                            type="button"
-                            disabled={scanStatus.running}
-                            onClick={() => handleRescanPublisher(pub)}
-                            title={`Scan / Refresh Play Store catalogue for ${dispName}`}
-                            className="p-1.5 rounded-lg hover:bg-input-bg text-text-muted hover:text-sem-success transition disabled:opacity-40"
-                          >
-                            <AtlasIcon
-                              name="refresh"
-                              size={14}
-                              className={isScanningThisPub ? "animate-spin text-sem-success" : ""}
-                            />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={countryQueueStatus.running || pSt.allTimeTotal === 0}
-                            onClick={() =>
-                              handleStartCountryQueue({
-                                scope: "publisher",
-                                publisherId: pub.id,
-                                skipDays: countryBatchSkipDays
-                              })
-                            }
-                            title={`Scan Country Availability for all games of ${dispName}`}
-                            className="p-1.5 rounded-lg hover:bg-input-bg text-text-muted hover:text-link transition disabled:opacity-40"
-                          >
-                            <AtlasIcon name="public" size={14} />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setEditingPublisher({
-                                id: pub.id,
-                                publisher_name: pub.publisher_name,
-                                display_name: pub.display_name || "",
-                                list_ids: Array.isArray(pub.list_ids) ? [...pub.list_ids] : []
-                              })
-                            }
-                            title="Rename account or assign Parent Competitor"
-                            className="p-1.5 rounded-lg hover:bg-input-bg text-text-muted hover:text-text-main transition"
-                          >
-                            <AtlasIcon name="edit" size={14} />
-                          </button>
-                          {activeListObj && (
-                            <button
-                              type="button"
-                              disabled={removingPublisherId === pub.id}
-                              onClick={() => handleRemoveFromCurrentList(pub.id, activeListObj.id)}
-                              title={`Remove "${dispName}" from list "${activeListObj.name}"`}
-                              className="p-1.5 rounded-lg hover:bg-input-bg text-text-muted hover:text-sem-danger transition disabled:opacity-40"
-                            >
-                              <AtlasIcon
-                                name={removingPublisherId === pub.id ? "progress_activity" : "folder_off"}
-                                size={14}
-                                className={removingPublisherId === pub.id ? "animate-spin text-sem-danger" : ""}
-                              />
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Stacked Bar */}
-                    <div className="flex-1 flex items-center gap-1 h-7 bg-input-bg rounded-lg p-1 overflow-hidden">
-                      {total === 0 ? (
-                        <span className="text-[11px] text-text-muted px-2">
-                          {effectiveAllTime === 0
-                            ? "Unscanned — Click refresh icon to fetch catalogue"
-                            : `No ${appTypeFilter === "app" ? "apps" : appTypeFilter === "game" ? "games" : "titles"} in selected period (${effectiveAllTime} all-time)`}
-                        </span>
-                      ) : (
-                        <>
-                          {free > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSelectedPublisher(pub.publisher_name);
-                                setSelectedPricing("free");
-                                scrollToCatalogIfBelowFold();
-                              }}
-                              style={{ width: `${Math.max(freeWidthPct, 3)}%` }}
-                              title={`${dispName}: ${free} Free ${appTypeFilter === "app" ? "apps" : "games"} (click to filter)`}
-                              className="h-full rounded-md bg-emerald-600 hover:bg-emerald-500 transition flex items-center justify-center text-[11px] font-semibold text-white overflow-hidden whitespace-nowrap px-1 select-none tabular-nums"
-                            >
-                              {freeWidthPct >= 18 ? `${free} Free` : freeWidthPct >= 10 ? `${free}F` : freeWidthPct >= 5 ? String(free) : ""}
-                            </button>
-                          )}
-                          {paid > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSelectedPublisher(pub.publisher_name);
-                                setSelectedPricing("paid");
-                                scrollToCatalogIfBelowFold();
-                              }}
-                              style={{ width: `${Math.max(paidWidthPct, 3)}%` }}
-                              title={`${dispName}: ${paid} Paid ${appTypeFilter === "app" ? "apps" : "games"} (click to filter)`}
-                              className="h-full rounded-md bg-amber-600 hover:bg-amber-500 transition flex items-center justify-center text-[11px] font-semibold text-white overflow-hidden whitespace-nowrap px-1 select-none tabular-nums"
-                            >
-                              {paidWidthPct >= 18 ? `${paid} Paid` : paidWidthPct >= 10 ? `${paid}P` : paidWidthPct >= 5 ? String(paid) : ""}
-                            </button>
-                          )}
-                        </>
-                      )}
-                    </div>
-
-                    {/* Compact Metrics */}
-                    <div className="md:w-72 shrink-0 flex items-center justify-between md:justify-end gap-3 text-xs text-text-muted font-mono tabular-nums">
-                      <span>
-                        <strong className="text-text-main">{total}</strong>
-                        {dateWindow.active ? `/${effectiveAllTime}` : (appTypeFilter === "app" ? " apps" : appTypeFilter === "game" ? " games" : " titles")}
-                      </span>
-                      <span title="Total Real Installs" className="text-sem-success font-semibold">
-                        {formatCompactNumber(pSt.installs)}
-                      </span>
-                      {pSt.dailyDelta > 0 && (
-                        <span title="Daily Install Velocity" className="text-link">
-                          +{formatCompactNumber(pSt.dailyDelta)}/d
-                        </span>
-                      )}
-                      <span className="inline-flex items-center gap-1">
-                        <AtlasIcon name="star" size={12} className="text-sem-warning" />
-                        {pub.avg_rating ? Number(pub.avg_rating).toFixed(1) : "—"}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-
-        {comparisonPublishers.length > 35 && (
-          <div className="px-4 py-3 border-t border-border-subtle bg-input-bg/30 flex justify-center">
-            <button
-              type="button"
-              onClick={() => setShowAllPublishers((prev) => !prev)}
-              className="h-8 px-4 rounded-lg bg-surface-solid hover:bg-input-bg border border-border-subtle text-xs font-medium text-text-main transition"
-            >
-              {showAllPublishers
-                ? "Show fewer accounts"
-                : `Show all ${comparisonPublishers.length} accounts (+${comparisonPublishers.length - 35} more)`}
-            </button>
-          </div>
-        )}
-          </>
-        )}
-      </div>
-
       {/* SELECTED PUBLISHER SUMMARY BAR */}
       {selectedPublisherObj && (
-        <div className="bg-surface-solid border border-border-subtle rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="publisher-scope-card bg-surface-solid border border-border-subtle rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <div className="text-sm font-semibold text-text-main flex flex-wrap items-center gap-2.5">
               <span>Account: {getDisplayName(selectedPublisherObj.publisher_name)}</span>
@@ -3863,9 +3427,9 @@ function PlayStoreIntelligenceView({
                     type="button"
                     disabled={scanStatus.running}
                     onClick={() => handleRescanPublisher(selectedPublisherObj)}
-                    className="text-xs text-sem-success hover:underline inline-flex items-center gap-1 disabled:opacity-50"
+                    className="publisher-refresh text-xs disabled:opacity-50"
                   >
-                    <AtlasIcon name="refresh" size={13} /> Refresh Catalogue
+                    <AtlasIcon name="refresh" size={13} /> {scanStatus.running ? "Scan in progress" : "Refresh this account"}
                   </button>
                   <button
                     type="button"
@@ -3901,7 +3465,7 @@ function PlayStoreIntelligenceView({
               </a>
             </div>
             <div className="text-xs text-text-muted mt-1 tabular-nums">
-              {selectedPublisherObj.total_games} all-time games ({selectedPublisherObj.free_games} Free ·{" "}
+              {getPublisherSyncState(selectedPublisherObj).dataLabel} · {getPublisherSyncState(selectedPublisherObj).lastSyncedText} · {selectedPublisherObj.total_games} all-time games ({selectedPublisherObj.free_games} Free ·{" "}
               {selectedPublisherObj.paid_games} Paid) ·{" "}
               {Number(selectedPublisherObj.total_installs || 0).toLocaleString()} total installs ·{" "}
               {Number(selectedPublisherObj.total_reviews || 0).toLocaleString()} reviews
@@ -4257,7 +3821,7 @@ function PlayStoreIntelligenceView({
       {appTypeFilter !== "suspended_accounts" && appTypeFilter !== "suspended_games" && appTypeFilter !== "republished_games" && (
       <div
         ref={catalogSectionRef}
-        className="bg-surface-solid border border-border-subtle rounded-xl p-5 flex flex-col gap-4"
+        className="catalog-card bg-surface-solid border border-border-subtle rounded-xl p-5 flex flex-col gap-4"
       >
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div>
@@ -4350,18 +3914,46 @@ function PlayStoreIntelligenceView({
           </div>
         </div>
 
+        {isAdmin && selectedPkgSet.size > 0 && (
+          <div className="catalog-selection" role="status">
+            <strong>{selectedPkgSet.size} {selectedPkgSet.size === 1 ? "title" : "titles"} selected</strong>
+            {refreshingSelected && refreshingPkg && <span className="text-text-muted">Refreshing {refreshingPkg}</span>}
+            <button type="button" disabled={Boolean(refreshingPkg) || refreshingSelected}
+              onClick={async () => {
+                const packages = [...selectedPkgSet];
+                setRefreshingSelected(true);
+                try {
+                  // Sequential requests avoid issuing concurrent refreshes and racing cache writes.
+                  const failed = [];
+                  for (const pkg of packages) {
+                    if (!await handleRefreshSingleGame(pkg, null, { batch: true })) failed.push(pkg);
+                  }
+                  await loadOverview();
+                  setSelectedPkgSet(new Set(failed));
+                  AtlasFeedback.toast(`Refreshed ${packages.length - failed.length} of ${packages.length} titles.${failed.length ? " Retry the remaining selection." : ""}`,
+                    { tone: failed.length ? "warning" : "success" });
+                } finally { setRefreshingSelected(false); }
+              }} className="h-8 px-3 rounded-lg bg-btn-primary text-btn-primary-fg font-semibold disabled:opacity-50">
+              <AtlasIcon name="refresh" size={14} /> {refreshingSelected ? "Refreshing…" : "Refresh selected"}
+            </button>
+            <button type="button" disabled={refreshingSelected} onClick={() => setSelectedPkgSet(new Set())}
+              className="h-8 px-3 rounded-lg bg-surface-solid border border-border-subtle">Clear selection</button>
+          </div>
+        )}
         {loading ? (
           <TableSkeleton rows={8} cols={isAdmin ? 10 : 9} />
         ) : (
           <>
             <div className="catalog-scroll overflow-x-auto border border-border-subtle rounded-xl max-h-[540px] overflow-y-auto">
-              <table className="research-table research-play w-full text-left text-xs" data-hidden-columns={columns.attribute}>
+              <table className={`research-table research-play w-full text-left text-xs ${isAdmin ? "" : "research-readonly"}`} data-hidden-columns={columns.attribute}>
                 <thead className="bg-input-bg text-text-muted uppercase tracking-wider text-[11px] sticky top-0 z-10 border-b border-border-subtle">
                   <tr>
-                    <th className="py-3 pl-3 pr-1 w-8">
-                      <input
+                    <th className="py-3 pl-3 pr-1 w-8 selection-cell">
+                      {isAdmin && <input
                         type="checkbox"
-                        aria-label="Select all visible games"
+                        aria-label="Select all visible games for refresh"
+                        title="Select visible games for refresh"
+                        disabled={refreshingSelected}
                         checked={
                           filteredGames.slice(0, visibleRowCount).length > 0 &&
                           filteredGames.slice(0, visibleRowCount).every((g) => selectedPkgSet.has(g.package_name))
@@ -4375,7 +3967,7 @@ function PlayStoreIntelligenceView({
                             return next;
                           });
                         }}
-                      />
+                      />}
                     </th>
                     <th className="py-3 px-4 font-semibold">Game</th>
                     <th className="py-3 px-3 font-semibold">Account</th>
@@ -4446,13 +4038,14 @@ function PlayStoreIntelligenceView({
                         onClick={() => setActiveGameDrawer(g)}
                         className="hover:bg-input-bg/50 cursor-pointer transition-colors"
                       >
-                        <td className="py-2.5 pl-3 pr-1 w-8" onClick={(e) => e.stopPropagation()}>
-                          <input
+                        <td className="py-2.5 pl-3 pr-1 w-8 selection-cell" onClick={(e) => e.stopPropagation()}>
+                          {isAdmin && <input
                             type="checkbox"
-                            aria-label={`Select ${g.title}`}
+                            aria-label={`Select ${g.title} for refresh`}
+                            disabled={refreshingSelected}
                             checked={selectedPkgSet.has(g.package_name)}
                             onChange={(e) => togglePkgSelect(g.package_name, e)}
-                          />
+                          />}
                         </td>
                         <td className="py-2.5 px-4">
                           <div className="flex items-center gap-3 min-w-0">
@@ -6582,35 +6175,7 @@ function PlayStoreIntelligenceView({
         onSaved={() => loadOverview({ fresh: true })}
       />
 
-      {selectedPkgSet.size > 0 && (
-        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[80] bg-surface-solid border border-border-strong shadow-2xl rounded-2xl px-4 py-2.5 flex flex-wrap items-center gap-3 text-xs">
-          <span className="font-semibold text-text-main tabular-nums">
-            {selectedPkgSet.size} selected
-          </span>
-          {isAdmin && (
-            <button
-              type="button"
-              onClick={() => {
-                for (const pkg of selectedPkgSet) {
-                  void handleRefreshSingleGame(pkg);
-                }
-                AtlasFeedback.toast(`Queued refresh for ${selectedPkgSet.size} game(s).`, { tone: "success" });
-                setSelectedPkgSet(new Set());
-              }}
-              className="h-8 px-3 rounded-lg bg-btn-primary text-btn-primary-fg font-semibold hover:bg-btn-primary-hover transition"
-            >
-              Refresh Selected
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => setSelectedPkgSet(new Set())}
-            className="h-8 px-3 rounded-lg bg-input-bg border border-border-subtle text-text-muted hover:text-text-main font-medium"
-          >
-            Clear
-          </button>
-        </div>
-      )}
+
     </div>
   );
 }

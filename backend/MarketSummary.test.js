@@ -446,3 +446,30 @@ test('7. strictly separates Play Store release_date vs Atlas discovery date (fir
     ['com.newlaunch.newfind', 'com.oldlaunch.newfind']
   );
 });
+
+test('Title trends compare the prior week even when selected window is 7 days', () => {
+  const rows = [
+    makeRow({ _idx: 1, package_name: 'com.test.wave1', title: 'Zorblax Quest', release_date: '2026-11-18', publisher_id: 1, competitor_id: 1, list_id: 1 }),
+    makeRow({ _idx: 2, package_name: 'com.test.wave2', title: 'Zorblax Quest Adventure', release_date: '2026-11-17', publisher_id: 2, competitor_id: 2, list_id: 2 }),
+    makeRow({ _idx: 3, package_name: 'com.test.wave3', title: 'Zorblax Quest', release_date: '2026-11-10', publisher_id: 3, competitor_id: 3, list_id: 3 }),
+    makeRow({ _idx: 4, package_name: 'com.test.wave4', title: 'Zorblax Quest', release_date: '2026-10-10', publisher_id: 4, competitor_id: 4, list_id: 4 })
+  ];
+  const trends = detectTitleTrends({ games: deduplicateGames(rows), windowDays: 7, dateBasis: 'release_date', now: FIXED_NOW });
+  const trend = trends.repeated.find(t => t.phrase.includes('zorblax'));
+  assert.ok(trend);
+  assert.equal(trend.matchingGamesCount, 2);
+  assert.equal(trend.baselineGamesCount, 2);
+  assert.equal(trend.previousWindowCount, 1);
+  assert.equal(trend.prev7dCount, 1);
+});
+
+test('One publisher assigned to several folders is not a multi-competitor trend', () => {
+  const rows = [
+    makeRow({ _idx: 1, package_name: 'com.test.overlap1', title: 'Zorblax Quest 1', release_date: '2026-11-18', publisher_id: 10, competitor_id: 1, list_id: 1 }),
+    makeRow({ _idx: 2, package_name: 'com.test.overlap2', title: 'Zorblax Quest 2', release_date: '2026-11-17', publisher_id: 10, competitor_id: 2, list_id: 2 }),
+    makeRow({ _idx: 3, package_name: 'com.test.overlap3', title: 'Zorblax Quest 3', release_date: '2026-11-16', publisher_id: 10, competitor_id: 3, list_id: 3 })
+  ];
+  const trends = detectTitleTrends({ games: deduplicateGames(rows), windowDays: 7, dateBasis: 'release_date', now: FIXED_NOW });
+  assert.ok(trends.singleCompetitor.some(t => t.phrase.includes('zorblax') && t.distinctCompetitors === 1));
+  assert.ok(!trends.emerging.some(t => t.phrase.includes('zorblax')));
+});

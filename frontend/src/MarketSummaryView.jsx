@@ -29,8 +29,22 @@ import {
 } from "./components/ui/UiPrimitives.jsx";
 
 const EXCLUDED_PHRASES_STORAGE_KEY = "atlas_summary_excluded_phrases_v1";
-const SUMMARY_CACHE_PREFIX = "market_summary:";
+const SUMMARY_CACHE_PREFIX = "market_summary:v2:";
 const SUMMARY_UI_STATE_KEY = "summary_view";
+function periodPreferenceKey() {
+  try {
+    const user = JSON.parse(localStorage.getItem("atlas_auth_user") || "null");
+    return user?.id != null ? `atlas_trends_period:${user.id}` : null;
+  } catch { return null; }
+}
+function savedPeriod() {
+  try {
+    const key = periodPreferenceKey();
+    const value = key ? localStorage.getItem(key) : null;
+    return ["7d", "14d", "30d", "90d"].includes(value) ? value : "30d";
+  } catch { return "30d"; }
+}
+
 
 function makeSummaryCacheKey(windowRange, appType, dateBasis, competitorId) {
   return `${SUMMARY_CACHE_PREFIX}${windowRange}|${appType}|${dateBasis}|${competitorId}`;
@@ -52,10 +66,10 @@ function formatUpdatedLabel(tsOrIso) {
 }
 
 const WINDOW_OPTIONS = [
-  { value: "7d", label: "7d" },
-  { value: "14d", label: "14d" },
-  { value: "30d", label: "30d" },
-  { value: "90d", label: "90d" }
+  { value: "7d", label: "7 days" },
+  { value: "14d", label: "14 days" },
+  { value: "30d", label: "30 days" },
+  { value: "90d", label: "90 days" }
 ];
 
 const SEGMENT_OPTIONS = [
@@ -269,11 +283,11 @@ export default function MarketSummaryView({
   const studio = useContext(StudioContext);
   const [initialSnap] = useState(() => {
     const ui = getViewUiState(SUMMARY_UI_STATE_KEY, {
-      windowRange: "30d",
+      windowRange: savedPeriod(),
       appType: "all",
       dateBasisV2: "last_updated_date",
       competitorId: "all",
-      activeSubTab: "overview",
+      activeSubTab: "trends",
       trendMode: "emerging",
       showSingleCompetitor: false,
       genreMode: "primary",
@@ -290,6 +304,9 @@ export default function MarketSummaryView({
   });
 
   const [windowRange, setWindowRange] = useState(() => initialSnap.ui.windowRange);
+  useEffect(() => {
+    try { const key = periodPreferenceKey(); if (key) localStorage.setItem(key, windowRange); } catch { /* Storage can be unavailable. */ }
+  }, [windowRange]);
   const [appType, setAppType] = useState(() => initialSnap.ui.appType);
   const [dateBasis, setDateBasis] = useState(() => initialSnap.ui.dateBasisV2 || "last_updated_date");
   const [competitorId, setCompetitorId] = useState(() => initialSnap.ui.competitorId);
@@ -308,7 +325,7 @@ export default function MarketSummaryView({
       const fromUrl = resolveSummarySubTab(window.location.pathname);
       if (fromUrl) return fromUrl;
     }
-    return initialSnap.ui.activeSubTab || "overview";
+    return initialSnap.ui.activeSubTab || "trends";
   });
 
   useEffect(() => {
@@ -959,7 +976,7 @@ export default function MarketSummaryView({
           <Scene />
           <div className="flex items-center gap-2.5 flex-wrap">
             <h1 className="text-[20px] sm:text-[22px] font-semibold tracking-[-0.02em] text-text-main">
-              {studio ? "Market Summary" : "Summary"}
+              Market Trends
             </h1>
 
             {coverage && (
@@ -1023,7 +1040,7 @@ export default function MarketSummaryView({
             )}
           </div>
           <p className="text-[13px] text-text-muted mt-0.5 tabular-nums">
-            {studio ? "Market movements across your tracked catalogue" : "Market intelligence across tracked titles"}{updatedLabel ? ` · ${updatedLabel}` : ""}
+            {studio ? "Discover recurring game concepts across your tracked catalogue" : "Market intelligence across tracked titles"}{updatedLabel ? ` · ${updatedLabel}` : ""}
           </p>
         </div>
 
@@ -1054,7 +1071,8 @@ export default function MarketSummaryView({
               }`}
             >
               <AtlasIcon name="tune" size={14} />
-              <span>More filters</span>
+              <span>{DATE_BASIS_OPTIONS.find(o => o.value === dateBasis)?.label || "Date basis"}</span>
+              <AtlasIcon name="expand_more" size={12} />
               {secondaryFilterCount > 0 && (
                 <span className="px-1.5 py-0.2 rounded-full bg-surface-solid text-text-main text-[11px] font-mono tabular-nums border border-border-subtle">
                   {secondaryFilterCount}
@@ -1172,7 +1190,7 @@ export default function MarketSummaryView({
 
       {/* Initial Loading or Error */}
       {loading && !data ? (
-        <SummarySkeleton />
+        <SummarySkeleton trends={activeSubTab === "trends"} />
       ) : error && !data ? (
         <EmptyState
           icon="warning"
@@ -1190,39 +1208,17 @@ export default function MarketSummaryView({
         />
       ) : data ? (
         <>
-          {/* CLEAN UNDERLINE 5-TAB NAVIGATION (OVERVIEW DEFAULT) */}
-          <nav
-            aria-label="Summary analysis sections"
-            className="summary-analysis-nav flex items-center gap-5 border-b border-border-subtle overflow-x-auto custom-scrollbar -mb-1"
-          >
-            {SUMMARY_TABS.map((tab) => {
-              const active = activeSubTab === tab.id;
-              const count = tabCounts[tab.id];
-              return (
-                <a
-                  key={tab.id}
-                  href={SUMMARY_SUBTAB_TO_PATH[tab.id] || "/summary"}
-                  aria-current={active ? "page" : undefined}
-                  onClick={(e) => {
-                    if (!isPlainLeftClick(e)) return;
-                    e.preventDefault();
-                    setActiveSubTab(tab.id);
-                  }}
-                  className={`pb-2.5 pt-1 text-[13px] transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 border-b-2 cursor-pointer ${
-                    active
-                      ? "border-btn-primary text-text-main font-semibold"
-                      : "border-transparent text-text-muted hover:text-text-main font-medium"
-                  }`}
-                >
-                  <span>{tab.label}</span>
-                  {count !== null && (
-                    <span className="text-[11px] font-mono text-text-muted tabular-nums">
-                      {count}
-                    </span>
-                  )}
-                </a>
-              );
-            })}
+          <nav aria-label="Market analysis sections" className="summary-analysis-nav flex items-center border-b border-border-subtle">
+            <a href={SUMMARY_SUBTAB_TO_PATH.trends} aria-current={activeSubTab === "trends" ? "page" : undefined}
+              onClick={e => { if (!isPlainLeftClick(e)) return; e.preventDefault(); setActiveSubTab("trends"); }}
+              className={`pb-2.5 pt-1 text-sm font-semibold inline-flex items-center gap-2 border-b-2 ${activeSubTab === "trends" ? "border-accent text-text-main" : "border-transparent text-text-muted"}`}>
+              Title Trends <span className="text-xs font-normal tabular-nums text-text-muted">{tabCounts.trends}</span>
+            </a>
+            <div className="ml-auto mb-2">
+              <AtlasSelect value={activeSubTab} onChange={setActiveSubTab}
+                options={SUMMARY_TABS.filter(tab => tab.id !== "trends").map(tab => ({ value: tab.id, label: tab.label }))}
+                ariaLabel="More analysis" placeholder="More analysis" searchable={false} align="right" />
+            </div>
           </nav>
 
           {/* OVERVIEW DIGEST TAB (DEFAULT) */}
@@ -1372,14 +1368,14 @@ export default function MarketSummaryView({
               ) : (
                 <div className="bg-surface-solid border border-border-subtle rounded-xl overflow-hidden">
                   <div className="overflow-x-auto custom-scrollbar">
-                    <table className="w-full text-left border-collapse min-w-[760px]">
+                    <table className="trend-table w-full text-left border-collapse min-w-[760px]">
                       <thead>
                         <tr className="border-b border-border-subtle bg-input-bg/35 text-xs font-medium text-text-muted">
                           <th className="py-2.5 px-4">Title Phrase</th>
                           <th className="py-2.5 px-3">Spread</th>
-                          <th className="py-2.5 px-3">Matches</th>
+                          <th className="py-2.5 px-3">Period matches</th>
                           <th className="py-2.5 px-3">7d Pace</th>
-                          <th className="py-2.5 px-3">First Seen</th>
+                          <th className="py-2.5 px-3">First in period</th>
                           <th className="py-2.5 px-4 text-right">Actions</th>
                         </tr>
                       </thead>
@@ -1423,7 +1419,7 @@ export default function MarketSummaryView({
                                     {t.matchingGamesCount} recent
                                   </div>
                                   <div className="text-[11px] text-text-muted">
-                                    {t.baselineGamesCount} prior
+                                    {t.previousWindowCount != null ? `${t.previousWindowCount} previous period` : `${t.baselineGamesCount} earlier titles`}
                                   </div>
                                 </td>
                                 <td className="py-3 px-3 tabular-nums whitespace-nowrap">
@@ -1431,7 +1427,11 @@ export default function MarketSummaryView({
                                     {t.last7dCount} in 7d
                                   </div>
                                   <div className="text-[11px] text-text-muted">
-                                    vs {t.prev7dCount} prior
+                                    vs {t.prev7dCount} previous 7d
+                                  </div>
+                                  <div className="trend-pace" aria-hidden="true">
+                                    <span style={{ "--pace": `${Math.max(2, 12 * t.prev7dCount / Math.max(1, t.prev7dCount, t.last7dCount))}px` }} />
+                                    <span style={{ "--pace": `${Math.max(2, 12 * t.last7dCount / Math.max(1, t.prev7dCount, t.last7dCount))}px` }} />
                                   </div>
                                 </td>
                                 <td className="py-3 px-3 tabular-nums whitespace-nowrap">
@@ -1473,6 +1473,7 @@ export default function MarketSummaryView({
                                         setExpandedTrendKey(isExpanded ? null : t.phrase)
                                       }
                                       className="h-7 w-7 rounded-md hover:bg-input-bg text-text-muted hover:text-text-main inline-flex items-center justify-center cursor-pointer"
+                                      aria-expanded={isExpanded}
                                       aria-label={isExpanded ? "Collapse details" : "Expand details"}
                                     >
                                       <AtlasIcon
@@ -1488,6 +1489,11 @@ export default function MarketSummaryView({
                                 <tr className="bg-input-bg/25">
                                   <td colSpan={6} className="px-4 py-4">
                                     <div className="flex flex-col gap-3">
+                                      <p className="text-xs text-text-muted leading-relaxed">
+                                        {t.matchingGamesCount} distinct titles across {t.distinctCompetitors} competitor scopes in the selected period.
+                                        {" "}Ranking uses competitor breadth and the phrase’s share of recent titles compared with earlier catalogue history.
+                                        {" "}Evidence is based on the selected date basis, not search demand.
+                                      </p>
                                       <div className="flex flex-wrap items-center justify-between gap-2">
                                         <div className="flex flex-wrap items-center gap-1.5">
                                           {(t.competitorBreakdown || []).map((c) => (
