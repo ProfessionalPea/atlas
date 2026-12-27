@@ -51,6 +51,17 @@ for (const [platform, register, invalidate, expectedQueries] of [
     assert.deepEqual(two.body.competitorGroups[0].competitor_names,['Second']);
     assert.equal((await call(admin)).body.games.length,2);
     assert.equal(calls,expectedQueries);
+    const [adminPage, readerPage, otherPage] = await Promise.all([
+      call(admin,{paged:'1',limit:'1'}),
+      call(reader([7]),{paged:'1',q:'Example 22'}),
+      call(reader([9]),{paged:'1',q:'Example 22'})
+    ]);
+    assert.equal(adminPage.body.pagination.total,2);
+    assert.equal(adminPage.body.games.length,1);
+    assert.equal(readerPage.body.pagination.total,0);
+    assert.equal(otherPage.body.pagination.total,1);
+    assert.equal(otherPage.body.games[0].publisher_id,22);
+    assert.equal(calls,expectedQueries);
     assert.equal((await call(admin,{fresh:'1'},all.headers.ETag)).body.games.length,2);
     assert.equal(calls,expectedQueries*2);
     invalidate();

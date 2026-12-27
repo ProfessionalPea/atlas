@@ -1,3 +1,4 @@
+const { sendCataloguePage } = require('./CataloguePage');
 const { createVersionedReadCache, catalogueScopeKey } = require('./VersionedReadCache');
 const { allowedIds, scopeCatalogRows, scopeGroup, canReadGame, canSaveLookup } = require('./AccessPolicy');
 const fs = require('fs');
@@ -594,13 +595,14 @@ function registerAmazonRoutes({ app, pool }) {
 
       const scopeKey = catalogueScopeKey(allowedCompIds);
 
+      const paged = req.query?.paged === '1';
       const clientEtag = req.get('if-none-match');
       const currentEtag = `W/"amazon-${amazonCatalogueVersion}-${scopeKey}"`;
-      res.set('ETag', currentEtag);
+      if (!paged) res.set('ETag', currentEtag);
       res.set('Cache-Control', 'private, no-cache');
 
       const forceFresh = req.query?.fresh === '1';
-      if (!forceFresh && clientEtag && clientEtag === currentEtag) {
+      if (!paged && !forceFresh && clientEtag && clientEtag === currentEtag) {
         return res.status(304).end();
       }
 
@@ -750,6 +752,7 @@ function registerAmazonRoutes({ app, pool }) {
       }
       return basePayload;
       }, { fresh: forceFresh });
+      if (paged) return sendCataloguePage(req, res, result, 'amazon');
       res.json(result);
     } catch (err) {
       console.error('[Amazon Overview Error]:', err);

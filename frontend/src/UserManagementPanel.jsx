@@ -37,7 +37,7 @@ export default function UserManagementPanel({ currentUserId }) {
     try {
       const [uRes, pRes] = await Promise.all([
         atlasFetch(`${API_BASE}/api/admin/users`, { headers: authHeaders() }),
-        atlasFetch(`${API_BASE}/api/play/overview`, { headers: authHeaders() })
+        atlasFetch(`${API_BASE}/api/play/overview?paged=1&limit=0`, { headers: authHeaders() })
       ]);
       if (uRes.ok) {
         const uData = await uRes.json();
