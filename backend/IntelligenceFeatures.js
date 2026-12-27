@@ -226,27 +226,7 @@ async function getGameKeywordAnalysis(pool, gplay, selector, value) {
   return analysis;
 }
 
-async function isGameAllowedForUser(pool, req, { gameId = null, packageName = null } = {}) {
-  if (req.user?.role === 'admin') return true;
-  const ids = req.user?.permissions?.allowedCompetitorIds;
-  if (!Array.isArray(ids) || ids.length === 0) return true;
-  const allowed = ids.map(Number).filter((n) => Number.isInteger(n) && n > 0);
-  if (allowed.length === 0) return true;
-
-  const { rows } = await pool.query(
-    `SELECT 1
-     FROM games g
-     LEFT JOIN account_games ag ON ag.game_id = g.id
-     LEFT JOIN accounts a ON a.id = ag.account_id
-     LEFT JOIN play_list_publishers plp ON plp.publisher_id = ag.account_id
-     LEFT JOIN play_lists pl ON pl.id = plp.list_id
-     WHERE ($1::int IS NOT NULL AND g.id = $1 OR $2::text IS NOT NULL AND LOWER(g.package_name) = LOWER($2))
-       AND (a.competitor_id = ANY($3::int[]) OR pl.competitor_id = ANY($3::int[]))
-     LIMIT 1`,
-    [gameId, packageName, allowed]
-  );
-  return rows.length > 0;
-}
+async function isGameAllowedForUser(pool,req,selection) { return require('./AccessPolicy').canReadGame(pool,req.user,selection); }
 
 function registerIntelligenceRoutes({ app, pool, gplay }) {
   app.get('/api/games/:id/keywords', async (req, res) => {

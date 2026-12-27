@@ -1,3 +1,4 @@
+import { atlasFetch } from "./lib/atlasFetch.js";
 import { scopedCompetitorOptions } from "./lib/catalogScopes.js";
 import { useColumnPreferences, AMAZON_COLUMNS } from "./components/ui/useColumnPreferences.js";
 import { SyncLine } from "./components/ui/InspectionTools.jsx";
@@ -151,7 +152,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump }) {
   const columns = useColumnPreferences("amazon");
   const fetcher = useCallback((url, options = {}) => {
     const token = localStorage.getItem("atlas_auth_token");
-    return fetch(url, {
+    return atlasFetch(url, {
       ...options,
       headers: {
         ...(options.body ? { "Content-Type": "application/json" } : {}),

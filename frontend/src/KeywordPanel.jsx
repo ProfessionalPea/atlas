@@ -1,3 +1,4 @@
+import { atlasFetch } from "./lib/atlasFetch.js";
 import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
 import { createPortal } from "react-dom";
@@ -12,7 +13,7 @@ const keywordClientCache = new Map();
 
 async function fetchJson(url, options = {}) {
   const token = localStorage.getItem(AUTH_TOKEN_KEY);
-  const response = await fetch(url, {
+  const response = await atlasFetch(url, {
     ...options,
     headers: {
       ...options.headers,

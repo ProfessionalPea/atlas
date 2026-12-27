@@ -1,3 +1,4 @@
+import { atlasFetch } from "./lib/atlasFetch.js";
 import { usePublisherSearch } from "./lib/usePublisherSearch.js";
 import { lazy, memo, startTransition, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
@@ -10,7 +11,7 @@ import AppearanceMenu from "./components/ui/AppearanceMenu.jsx";
 import { StudioBar, CommandPalette } from "./components/ui/StudioFlow";
 import { RecentContext, StudioContext } from "./components/ui/StudioContext";
 import { Badge, KpiStrip, PageHeader, WorkspaceSkeleton } from "./components/ui/UiPrimitives.jsx";
-import { getCachedCatalogue, getMemoryCatalogue, setCachedCatalogue } from "./lib/atlasCache.js";
+import { getCachedCatalogue, getMemoryCatalogue, setCachedCatalogue, setCacheScope, purgeSessionCache } from "./lib/atlasCache.js";
 import {
   TAB_TO_PATH,
   resolveTabFromPath,
@@ -59,7 +60,7 @@ function AmazonAppstoreIcon({ className = "w-5 h-5" }) {
 }
 
 // NGROK URL / API base live in apiConfig.js (shared by all modules)
-import { API_BASE } from "./apiConfig.js";
+import { API_BASE, SAME_ORIGIN_API } from "./apiConfig.js";
 
 function focusTeamPanel() {
   const panel = document.getElementById("team-access");
@@ -149,23 +150,16 @@ async function fetchJson(url, options = {}) {
     ...options.headers,
   };
 
-  const response = await fetch(url, { ...options, headers });
+  const response = await atlasFetch(url, { ...options, headers });
 
   if (response.status === 304 && cachedEtagEntry) {
     return cachedEtagEntry.data;
   }
 
-  if (response.status === 401) {
-    localStorage.removeItem(AUTH_TOKEN_KEY);
-    localStorage.removeItem(AUTH_USER_KEY);
-    window.dispatchEvent(new CustomEvent("atlas:unauthorized"));
-    throw new Error("Unauthorized: Please log in.");
-  }
-
   const text = await response.text();
   let data;
   try { data = text ? JSON.parse(text) : null; } catch { throw new Error("Invalid server response."); }
-  if (!response.ok) throw new Error(data?.error || `Error ${response.status}`);
+  if (!response.ok) {const error=new Error(data?.error || `Error ${response.status}`);error.code=data?.code;throw error;}
   if (isGet) {
     const respEtag = response.headers.get("ETag");
     if (respEtag) {
@@ -627,10 +621,11 @@ const LiveDirectory = memo(function LiveDirectory({
 
 function App() {
   console.log("[Atlas Intelligence] Active build:", ATLAS_BUILD_REV);
-  const [authToken, setAuthToken] = useState(() => localStorage.getItem(AUTH_TOKEN_KEY));
-  const [currentUser, setCurrentUser] = useState(() => {
-    try { return JSON.parse(localStorage.getItem(AUTH_USER_KEY)) || null; } catch { return null; }
-  });
+  const [authToken, setAuthToken] = useState(null);
+  const [currentUser, setCurrentUser] = useState(null);
+  const [checkingSession,setCheckingSession]=useState(()=>Boolean(localStorage.getItem(AUTH_TOKEN_KEY)));
+  const [mfaRequired,setMfaRequired]=useState(false);
+  const [mfaCode,setMfaCode]=useState("");
   const [usernameInput, setUsernameInput] = useState("");
   const [passwordInput, setPasswordInput] = useState("");
   const [loginError, setLoginError] = useState("");
@@ -654,11 +649,7 @@ function App() {
     return order.find((t) => isTabAllowedForUser(t, userObj)) || "playStore";
   }, [currentUser, isTabAllowedForUser]);
 
-  const [initialDashCache] = useState(() => {
-    const token = localStorage.getItem(AUTH_TOKEN_KEY);
-    const user = localStorage.getItem(AUTH_USER_KEY);
-    return token && user ? getMemoryCatalogue("atlas_dashboard_meta")?.data || null : null;
-  });
+  const initialDashCache = null;
 
   const [activeTab, setActiveTab] = useState(() => {
     try {
@@ -954,28 +945,55 @@ function App() {
     jumpToTeam.current = false;
   }, [activeTab]);
 
-  const handleLogout = useCallback(() => {
-    recent.current = [];
-    setPalette(false);
-    setAmazonJump(null);
-    setPlayPublisherJump(null);
-    setGlobalSearchQuery("");
-    setActiveDropdown(null);
-    localStorage.removeItem(AUTH_TOKEN_KEY);
-    localStorage.removeItem(AUTH_USER_KEY);
-    setAuthToken(null);
-    setCurrentUser(null);
-    setActiveTab("dashboard");
+  const logoutPending=useRef(false);
+  const handleLogout = useCallback(async (notifyServer=true) => {
+    if(logoutPending.current)return;
+    logoutPending.current=true;
+    const token=localStorage.getItem(AUTH_TOKEN_KEY);
+    const outgoing=notifyServer===true || typeof notifyServer==='object';
+    // Server revocation is attempted before forgetting the credential; UI is
+    // cleared immediately. Reload drops every in-memory data snapshot.
+    let revoke;
+    if(outgoing&&token)revoke=atlasFetch(`${API_BASE}/api/auth/logout`,{method:"POST",headers:{"x-atlas-token":token,"ngrok-skip-browser-warning":"true"},signal:AbortSignal.timeout(2000)}).catch(()=>null);
+    const purge=purgeSessionCache();
+    responseEtagCache.clear();
+    for(const key of [AUTH_TOKEN_KEY,AUTH_USER_KEY,"atlas_latest_packages","atlas_latest_ad_counts","atlas_latest_ad_counts_by_competitor","atlas_latest_target_name","atlas_latest_comp_id","atlas_has_latest_scan","atlas_last_scan_time",COUNTRY_SCAN_JOB_KEY,COUNTRY_SCAN_ANNOUNCED_KEY])localStorage.removeItem(key);
+    setAuthToken(null);setCurrentUser(null);setCheckingSession(true);
+    await Promise.race([Promise.allSettled([revoke,purge]),new Promise(resolve=>setTimeout(resolve,2200))]);
+    window.location.reload();
   }, []);
 
   useEffect(() => {
-    const handleUnauthorized = () => {
-      handleLogout();
-      setLoginError("Session expired. Please log in again.");
-    };
-    window.addEventListener("atlas:unauthorized", handleUnauthorized);
-    return () => window.removeEventListener("atlas:unauthorized", handleUnauthorized);
-  }, [handleLogout]);
+    const fn=()=>void handleLogout(false);
+    window.addEventListener("atlas:unauthorized",fn);
+    return ()=>window.removeEventListener("atlas:unauthorized",fn);
+  },[handleLogout]);
+
+  useEffect(()=>{
+    const token=localStorage.getItem(AUTH_TOKEN_KEY);
+    if(!token){setCheckingSession(false);return;}
+    let cancelled=false;
+    atlasFetch(`${API_BASE}/api/auth/me`,{headers:{"x-atlas-token":token,"ngrok-skip-browser-warning":"true"},signal:AbortSignal.timeout(10000)})
+      .then(async res=>{if(!res.ok)throw new Error("Session invalid");return res.json();})
+      .then(data=>{
+        if(cancelled||logoutPending.current||!data.user)return;
+        setCacheScope(data.cacheScope||crypto.randomUUID());
+        localStorage.setItem(AUTH_USER_KEY,JSON.stringify(data.user));
+        setCurrentUser(data.user);setAuthToken(token);
+      }).catch(()=>{if(!cancelled&&!logoutPending.current){localStorage.removeItem(AUTH_TOKEN_KEY);localStorage.removeItem(AUTH_USER_KEY);setLoginError("Please sign in to continue.");}})
+      .finally(()=>{if(!cancelled&&!logoutPending.current)setCheckingSession(false);});
+    return()=>{cancelled=true;};
+  },[]);
+
+  // Low-cost verification on return to a tab; permission changes revoke the
+  // session and wipe the validated data cache before another user signs in.
+  useEffect(()=>{
+    if(!authToken)return;
+    const verify=()=>{if(document.hidden)return;void atlasFetch(`${API_BASE}/api/auth/me`,{headers:{"x-atlas-token":authToken,"ngrok-skip-browser-warning":"true"}}).catch(()=>{});};
+    const id=setInterval(verify,60000);
+    document.addEventListener("visibilitychange",verify);
+    return()=>{clearInterval(id);document.removeEventListener("visibilitychange",verify);};
+  },[authToken]);
 
   useEffect(() => {
     const closeDropdowns = () => {
@@ -1395,10 +1413,13 @@ function App() {
       setLoginError("");
       const res = await fetchJson(`${API_BASE}/api/auth/login`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username: user, password: pass })
+        headers: { "Content-Type": "application/json", ...(SAME_ORIGIN_API ? {"x-atlas-session-mode":"cookie"} : {}) },
+        body: JSON.stringify({ username:user,password:pass,...(mfaRequired?{mfaCode}: {}) })
       });
 
+      if(!res.token||!res.user)throw new Error("Invalid session response.");
+      responseEtagCache.clear();
+      setCacheScope(res.cacheScope||crypto.randomUUID());
       localStorage.setItem(AUTH_TOKEN_KEY, res.token);
       localStorage.setItem(AUTH_USER_KEY, JSON.stringify(res.user));
       setAuthToken(res.token);
@@ -1410,9 +1431,10 @@ function App() {
         setActiveTab(getFirstAllowedTab(res.user));
       }
       setUsernameInput("");
-      setPasswordInput("");
+      setPasswordInput("");setMfaCode("");setMfaRequired(false);
     } catch (err) {
-      setLoginError(err.message || "Invalid credentials.");
+      if(err.code==="MFA_REQUIRED"){setMfaRequired(true);setLoginError(err.message);}
+      else setLoginError(err.message || "Invalid credentials.");
     } finally {
       setIsLoggingIn(false);
     }
@@ -2744,6 +2766,7 @@ function App() {
   ) : null;
 
   // FULL-SCREEN SECURITY GATE FOR UNAUTHENTICATED USERS
+  if (checkingSession) return <div className="min-h-screen bg-bg-base text-text-main flex items-center justify-center" role="status"><img src="/favicon.svg" alt="Atlas" className="w-10 h-10"/><span className="sr-only">Checking your session</span></div>;
   if (!authToken || !currentUser) {
     return (
       <div className="min-h-screen bg-bg-base text-text-main flex items-center justify-center p-5 relative">
@@ -2785,7 +2808,7 @@ function App() {
                 autoComplete="username"
                 disabled={isLoggingIn}
                 value={usernameInput}
-                onChange={(e) => { setUsernameInput(e.target.value); setLoginError(""); }}
+                onChange={(e) => { setUsernameInput(e.target.value); setLoginError(""); setMfaRequired(false);setMfaCode(""); }}
                 className="w-full h-10 bg-input-bg text-text-main border border-border-subtle rounded-lg px-3 text-[13px] outline-none focus:border-accent focus:bg-surface-solid transition-colors disabled:opacity-60"
               />
             </div>
@@ -2801,6 +2824,7 @@ function App() {
               />
             </div>
 
+            {mfaRequired && <div className="space-y-1.5"><label htmlFor="atlas-mfa" className="text-xs font-medium text-text-muted block">Authenticator code</label><input id="atlas-mfa" type="text" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={mfaCode} onChange={e=>setMfaCode(e.target.value.replace(/\D/g,""))} autoFocus className="w-full h-10 bg-input-bg text-text-main border border-border-subtle rounded-lg px-3 text-[13px]" required /></div>}
             {loginError && (
               <div className="atlas-badge-danger border flex items-start gap-2 text-xs rounded-lg px-3 py-2.5">
                 <AtlasIcon name="error" size={16} className="mt-0.5 shrink-0" />
@@ -5044,8 +5068,8 @@ function App() {
           <ChangePasswordModal
             isOpen={showChangePasswordModal}
             onClose={() => setShowChangePasswordModal(false)}
-            onTokenUpdated={(newToken, updatedUser) => {
-              setAuthToken(newToken);
+            onTokenUpdated={(newToken, updatedUser, cacheScope) => {
+              responseEtagCache.clear();setCacheScope(cacheScope||crypto.randomUUID());setAuthToken(newToken);
               if (updatedUser) {
                 setCurrentUser(updatedUser);
                 localStorage.setItem(AUTH_USER_KEY, JSON.stringify(updatedUser));

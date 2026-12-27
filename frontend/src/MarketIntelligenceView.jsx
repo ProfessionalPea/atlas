@@ -1,3 +1,4 @@
+import { atlasFetch } from "./lib/atlasFetch.js";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { API_BASE } from "./apiConfig.js";
 import AtlasFeedback from "./AtlasFeedback.jsx";
@@ -8,7 +9,7 @@ const AUTH_TOKEN_KEY = "atlas_auth_token";
 
 async function fetchJson(url, options = {}) {
   const token = localStorage.getItem(AUTH_TOKEN_KEY);
-  const response = await fetch(url, {
+  const response = await atlasFetch(url, {
     ...options,
     headers: {
       ...(options.body ? { "Content-Type": "application/json" } : {}),
@@ -62,7 +63,7 @@ export default memo(function MarketIntelligenceView({ isAdmin = false, onOpenCou
     else setLoading(true);
     try {
       const token = localStorage.getItem(AUTH_TOKEN_KEY);
-      const response = await fetch(`${API_BASE}/api/play/overview${fresh ? "?fresh=1" : ""}`, {
+      const response = await atlasFetch(`${API_BASE}/api/play/overview${fresh ? "?fresh=1" : ""}`, {
         headers: {
           "ngrok-skip-browser-warning": "69420",
           ...(token ? { "x-atlas-token": token } : {}),

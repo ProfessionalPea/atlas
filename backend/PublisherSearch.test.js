@@ -9,11 +9,12 @@ async function request(store, q, user) {
   await createPublisherSearch(pool, store)({ query: { q }, user }, res);
   return { query, res };
 }
-test('Play publisher typeahead uses the same list or competitor membership as overview', async () => {
+test('Play publisher typeahead uses the canonical competitor membership as overview', async () => {
   const { query, res } = await request('play', "  Acme'_%  ", { role: 'user', permissions: { allowedCompetitorIds: [42, '7', 'bad'] } });
   assert.deepEqual(query.params, ["acme'_%", [42, 7]]);
   assert.match(query.sql, /play_list_publishers/);
-  assert.match(query.sql, /l.id = ANY.*l.competitor_id = ANY/);
+  assert.match(query.sql, /l.competitor_id = ANY/);
+  assert.doesNotMatch(query.sql, /l.id = ANY/);
   assert.match(query.sql, /NOT COALESCE\(p.is_suspended_account, false\)/);
   assert.match(query.sql, /LIMIT 5/);
   assert.equal(res['Cache-Control'], 'private, no-store');

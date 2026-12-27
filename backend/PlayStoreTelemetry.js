@@ -1959,8 +1959,11 @@ function registerPlayTelemetryRoutes({ app, pool }) {
       const pkg = String(req.params.packageName || '').trim();
       if (!pkg) return res.status(400).json({ error: 'packageName is required' });
 
-      // Always refresh live ad-signal card status quickly from ad_creatives
-      await runCardStatusPipeline(pool, pkg).catch(() => {});
+      if (!(await require('./AccessPolicy').canReadGame(pool,req.user,{packageName:pkg}))) {
+        return res.status(403).json({error:'Forbidden: Game is outside your permitted competitors.'});
+      }
+      // Reader GET is strictly read-only; admin retains existing refresh behavior.
+      if(req.user.role==='admin') await runCardStatusPipeline(pool, pkg).catch(() => {});
 
       const { rows } = await pool.query(
         `SELECT g.*,
@@ -2001,6 +2004,7 @@ function registerPlayTelemetryRoutes({ app, pool }) {
         return res.json(rows[0]);
       }
 
+      if(req.user.role!=='admin') return rows.length?res.json(rows[0]):res.status(404).json({error:'Game not found.'});
       const result = await runFullTelemetryForPackage(pool, pkg, { forceRefresh: true });
       notifyTelemetryCacheInvalidators();
       return res.json(result.game);

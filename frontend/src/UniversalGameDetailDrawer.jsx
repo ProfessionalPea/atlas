@@ -1,3 +1,4 @@
+import { atlasFetch } from "./lib/atlasFetch.js";
 import { PlayDossierMetrics } from "./components/ui/GameDossier.jsx";
 import { StudioContext } from "./components/ui/StudioContext";
 import { InspectionNav, HistoryPanel } from "./components/ui/InspectionTools.jsx";
@@ -53,7 +54,7 @@ export default function UniversalGameDetailDrawer({
     setCollectionsLoading(true);
     try {
       const token = localStorage.getItem("atlas_auth_token") || "";
-      const res = await fetch(`${API_BASE}/api/collections`, {
+      const res = await atlasFetch(`${API_BASE}/api/collections`, {
         headers: token ? { "x-atlas-token": token } : {}
       });
       const data = await res.json().catch(() => ({}));
@@ -77,7 +78,7 @@ export default function UniversalGameDetailDrawer({
     setTogglingCollectionId(colId);
     try {
       const token = localStorage.getItem("atlas_auth_token") || "";
-      const res = await fetch(`${API_BASE}/api/collections/${colId}/items`, {
+      const res = await atlasFetch(`${API_BASE}/api/collections/${colId}/items`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -121,7 +122,7 @@ export default function UniversalGameDetailDrawer({
     setIsSavingManual(true);
     setManualMessage(null);
     try {
-      const res = await fetch(
+      const res = await atlasFetch(
         `${API_BASE}/api/play/games/${encodeURIComponent(game.package_name)}/manual-pricing`,
         {
           method: "POST",

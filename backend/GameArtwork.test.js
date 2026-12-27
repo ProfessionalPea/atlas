@@ -10,7 +10,7 @@ function routeWith({ allowed = true, header = 'https://play-lh.googleusercontent
     get(path, fn) { if (path === '/api/play/games/:packageName/artwork') handler = fn; } };
   registerPlayStoreRoutes({ app, pool: { async query(sql, params) {
     if (sql.includes('allowedCompetitorIds') || sql.includes('SELECT 1')) {
-      assert.deepEqual(params, ['com.example.game', [7]]);
+      assert.deepEqual(params, [null, 'com.example.game', [7]]);
       return { rows: allowed ? [{ one: 1 }] : [] };
     }
     assert.match(sql, /SELECT header_image FROM games/);
@@ -28,7 +28,7 @@ function routeWith({ allowed = true, header = 'https://play-lh.googleusercontent
     return { ...result, queriedArtwork };
   } };
 }
-const restrictedUser = { role: 'user', permissions: { allowedCompetitorIds: [7] } };
+const restrictedUser = { role: 'view-only', permissions: { allowedCompetitorIds: [7] } };
 
 test('stored artwork is fetched only for a permitted package', async () => {
   const result = await routeWith().call(restrictedUser);

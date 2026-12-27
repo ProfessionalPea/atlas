@@ -1,17 +1,22 @@
 // Lightweight, zero-dependency L1 memory + IndexedDB + BroadcastChannel caching layer
 const DB_NAME = "atlas_intelligence_cache";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_NAME = "catalogues";
-export const CACHE_SCHEMA_VERSION = 2;
+export const CACHE_SCHEMA_VERSION = 3;
+let activeScope = null;
+export function setCacheScope(scope) { if(scope !== activeScope){activeScope=scope||null;memoryCatalogueCache.clear();viewUiStateCache.clear();} }
+const scopedKey=key=>activeScope?activeScope+":"+key:null;
 
 const memoryCatalogueCache = new Map();
 const viewUiStateCache = new Map();
 
 export function getMemoryCatalogue(key) {
+  key = scopedKey(key); if (!key) return null;
   return memoryCatalogueCache.get(key) || null;
 }
 
 export function markCatalogueValidated(key) {
+  key = scopedKey(key); if (!key) return;
   const existing = memoryCatalogueCache.get(key);
   if (existing) {
     existing.lastValidatedAt = Date.now();
@@ -19,11 +24,13 @@ export function markCatalogueValidated(key) {
 }
 
 export function getViewUiState(key, defaults = {}) {
+  key = scopedKey(key); if (!key) return {...defaults};
   const saved = viewUiStateCache.get(key);
   return saved ? { ...defaults, ...saved } : { ...defaults };
 }
 
 export function setViewUiState(key, partial) {
+  key = scopedKey(key); if (!key) return;
   const prev = viewUiStateCache.get(key) || {};
   viewUiStateCache.set(key, { ...prev, ...partial });
 }
@@ -42,6 +49,9 @@ function getDB() {
         const db = e.target.result;
         if (!db.objectStoreNames.contains(STORE_NAME)) {
           db.createObjectStore(STORE_NAME, { keyPath: "key" });
+        } else {
+          // Purge pre-security, unscoped catalog data.
+          e.target.transaction.objectStore(STORE_NAME).clear();
         }
       };
       req.onsuccess = () => resolve(req.result);
@@ -58,6 +68,7 @@ function getDB() {
 }
 
 export async function getCachedCatalogue(key) {
+  key = scopedKey(key); if (!key) return null;
   const mem = memoryCatalogueCache.get(key);
   if (mem) return mem;
   try {
@@ -72,6 +83,7 @@ export async function getCachedCatalogue(key) {
         if (res && res.schemaVersion !== CACHE_SCHEMA_VERSION) {
           return resolve(null);
         }
+        if (!activeScope || !key.startsWith(activeScope+":")) return resolve(null);
         if (res && !memoryCatalogueCache.has(key)) {
           memoryCatalogueCache.set(key, { ...res, lastValidatedAt: 0 });
         }
@@ -86,6 +98,7 @@ export async function getCachedCatalogue(key) {
 }
 
 export async function setCachedCatalogue(key, data, etag) {
+  key = scopedKey(key); if (!key) return false;
   const entry = {
     key,
     data,
@@ -97,7 +110,7 @@ export async function setCachedCatalogue(key, data, etag) {
   memoryCatalogueCache.set(key, entry);
   try {
     const db = await getDB();
-    if (!db) return false;
+    if (!db || !activeScope || !key.startsWith(activeScope+":")) return false;
     return new Promise((resolve) => {
       const tx = db.transaction(STORE_NAME, "readwrite");
       const store = tx.objectStore(STORE_NAME);
@@ -118,6 +131,7 @@ export async function setCachedCatalogue(key, data, etag) {
 }
 
 export async function clearCachedCatalogue(key) {
+  key = scopedKey(key); if (!key) return;
   if (!key) return;
   memoryCatalogueCache.delete(key);
   try {
@@ -136,7 +150,7 @@ export async function clearCachedCatalogue(key) {
 }
 
 export async function clearCachedCataloguesByPrefix(prefix) {
-  if (!prefix) return;
+  prefix = scopedKey(prefix); if (!prefix) return;
   for (const k of [...memoryCatalogueCache.keys()]) {
     if (String(k).startsWith(prefix)) {
       memoryCatalogueCache.delete(k);
@@ -183,8 +197,8 @@ function getChannel() {
 export function broadcastCatalogueUpdate(platform, etag) {
   try {
     const ch = getChannel();
-    if (ch) {
-      ch.postMessage({ type: "CATALOGUE_UPDATED", platform, etag, timestamp: Date.now() });
+    if (ch && activeScope) {
+      ch.postMessage({ type: "CATALOGUE_UPDATED", scope:activeScope, platform, etag, timestamp: Date.now() });
     }
   } catch {
     // Ignore BroadcastChannel errors
@@ -195,10 +209,24 @@ export function onCatalogueUpdate(callback) {
   const ch = getChannel();
   if (!ch) return () => {};
   const handler = (event) => {
-    if (event.data && event.data.type === "CATALOGUE_UPDATED") {
+    if (event.data && event.data.type === "CATALOGUE_UPDATED" && activeScope && event.data.scope===activeScope) {
       callback(event.data);
     }
   };
   ch.addEventListener("message", handler);
   return () => ch.removeEventListener("message", handler);
+}
+
+export async function purgeSessionCache() {
+  const scope=activeScope;
+  setCacheScope(null);
+  if(!scope)return;
+  try {
+    const db=await getDB();if(!db)return;
+    await new Promise(resolve=>{
+      const tx=db.transaction(STORE_NAME,"readwrite"),store=tx.objectStore(STORE_NAME),req=store.getAllKeys();
+      req.onsuccess=()=>{for(const key of req.result||[])if(String(key).startsWith(scope+":"))store.delete(key);};
+      tx.oncomplete=tx.onerror=tx.onabort=resolve;
+    });
+  }catch{/* storage may be unavailable */}
 }

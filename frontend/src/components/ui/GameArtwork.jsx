@@ -1,3 +1,4 @@
+import { atlasFetch } from "../../lib/atlasFetch.js";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { StudioContext, RecentContext } from "./StudioContext";
@@ -31,7 +32,7 @@ export function DetailHeader({ children, game, className }) {
     if (!studio || !pkg || suppliedArtwork) return;
     const controller = new AbortController();
     const token = localStorage.getItem("atlas_auth_token");
-    fetch(`${API_BASE}/api/play/games/${encodeURIComponent(pkg)}/artwork`, {
+    atlasFetch(`${API_BASE}/api/play/games/${encodeURIComponent(pkg)}/artwork`, {
       signal: controller.signal,
       headers: { "ngrok-skip-browser-warning": "true", ...(token ? { "x-atlas-token": token } : {}) }
     }).then(res => res.ok ? res.json() : null).then(data => {

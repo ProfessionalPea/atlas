@@ -4,12 +4,16 @@ on:
   pull_request:
     paths:
       - "backend/**"
+      - "frontend/**"
+      - "docs/security-rollout.md"
       - ".github/workflows/backend-security.yml"
   push:
     branches:
       - main
     paths:
       - "backend/**"
+      - "frontend/**"
+      - "docs/security-rollout.md"
       - ".github/workflows/backend-security.yml"
 
 permissions:
@@ -35,6 +39,13 @@ jobs:
 
       - name: Install backend dependencies
         run: npm ci
+
+      - name: Scan tracked files for leaked credentials
+        run: node CheckSecrets.js
+
+      - name: Audit production dependencies
+        continue-on-error: true
+        run: npm audit --omit=dev --audit-level=high
 
       - name: Run security regression tests
         run: npm run test:security
