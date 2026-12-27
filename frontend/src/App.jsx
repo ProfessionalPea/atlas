@@ -4276,11 +4276,9 @@ function App() {
           <UniversalGameDetailDrawer
             game={selectedGame}
             onClose={closeDrawer}
-            onSelectGame={(sibling) => setSelectedGame(sibling)}
             onRefreshTelemetry={handleRefreshGameTelemetry}
             isRefreshing={telemetryRefreshingPkg === selectedGame.package_name}
             onOpenCountryScan={(pkg) => handleStartCountryScan(pkg)}
-            allGames={trending}
             isAdmin={isAdmin}
           />
         )}

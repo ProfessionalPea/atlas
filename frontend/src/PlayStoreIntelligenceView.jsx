@@ -6567,11 +6567,9 @@ function PlayStoreIntelligenceView({
           <UniversalGameDetailDrawer
             game={activeGameDrawer}
             onClose={() => setActiveGameDrawer(null)}
-            onSelectGame={(sibling) => setActiveGameDrawer(sibling)}
             onRefreshTelemetry={handleRefreshSingleGame}
             isRefreshing={refreshingPkg === activeGameDrawer.package_name}
             onOpenCountryScan={onOpenCountryScan}
-            allGames={overview?.games || []}
             isAdmin={isAdmin}
           />
         )}

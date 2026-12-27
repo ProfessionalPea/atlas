@@ -1294,9 +1294,7 @@ export default function CollectionsView({ isAdmin = false, onOpenCountryScan = n
         <UniversalGameDetailDrawer
           game={activeGameDrawer}
           onClose={() => setActiveGameDrawer(null)}
-          onSelectGame={(nextGame) => setActiveGameDrawer(nextGame)}
           onOpenCountryScan={onOpenCountryScan}
-          allGames={detailData?.items?.filter((i) => i.store === "play") || []}
           isAdmin={isAdmin}
         />
 

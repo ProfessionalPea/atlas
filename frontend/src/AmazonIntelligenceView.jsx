@@ -3,7 +3,7 @@ import { SyncLine } from "./components/ui/InspectionTools.jsx";
 import { SecondaryFilters, ExportAction, FilterChips, ColumnMenu } from "./components/ui/InspectionTools.jsx";
 import { CatalogRow } from "./components/ui/StudioFlow.jsx";
 import { StudioContext } from "./components/ui/StudioContext";
-import { DossierStat, DossierFact, DossierIdentifier, DossierPortfolio } from "./components/ui/GameDossier";
+import { DossierStat, DossierFact, DossierIdentifier } from "./components/ui/GameDossier";
 import { GameIcon, DetailHeader } from "./components/ui/GameArtwork.jsx";
 import React, { useState, useEffect, useMemo, useCallback, useRef, memo } from "react";
 import { createPortal } from "react-dom";
@@ -3704,64 +3704,6 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump }) {
                   </a>
                   </>}
 
-                  {(() => {
-                    const siblings = gamesByPublisher.get(activeGameDrawer.publisher_name) || [];
-                    const paidSiblings = siblings.filter((g) => g.pricing === "paid" && g.asin !== activeGameDrawer.asin);
-                    const freeSiblings = siblings.filter((g) => g.pricing === "free" && g.asin !== activeGameDrawer.asin);
-                    const dispPub = getDisplayName(activeGameDrawer.publisher_name);
-                    if (studio) return <>
-                      <DossierPortfolio title={`${dispPub}’s paid titles`} entries={paidSiblings} onSelect={setActiveGameDrawer} store="amazon" limit={15} description="Candidate paid games potentially promoted by this publisher’s free catalogue." />
-                      <DossierPortfolio title={`${dispPub}’s top free titles`} entries={freeSiblings} onSelect={setActiveGameDrawer} store="amazon" limit={15} />
-                    </>;
-                    return (
-                      <div className="flex flex-col gap-4 border-t border-border-subtle pt-4">
-                        <div>
-                          <h4 className="text-xs font-semibold text-sem-warning">
-                            {dispPub}&rsquo;s Paid Titles ({paidSiblings.length})
-                          </h4>
-                          <p className="text-xs text-text-muted mb-2 mt-0.5">
-                            Candidate paid games potentially promoted by this publisher&rsquo;s free catalogue:
-                          </p>
-                          <div className="flex flex-col gap-1.5 max-h-48 overflow-y-auto">
-                            {paidSiblings.slice(0, 15).map((s) => (
-                              <button
-                                key={s.asin}
-                                type="button"
-                                onClick={() => setActiveGameDrawer(s)}
-                                className="p-2.5 rounded-lg bg-input-bg hover:bg-surface-solid border border-transparent hover:border-border-subtle flex items-center justify-between gap-2 text-left text-xs transition"
-                              >
-                                <span className="truncate text-text-main font-medium">{s.title}</span>
-                                <span className="font-mono text-sem-warning shrink-0 tabular-nums">
-                                  ${Number(s.price || 0).toFixed(2)} · {s.review_count || 0} rev
-                                </span>
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-
-                        <div>
-                          <h4 className="text-xs font-semibold text-sem-success">
-                            {dispPub}&rsquo;s Top Free Titles ({freeSiblings.length})
-                          </h4>
-                          <div className="flex flex-col gap-1.5 max-h-48 overflow-y-auto mt-1.5">
-                            {freeSiblings.slice(0, 15).map((s) => (
-                              <button
-                                key={s.asin}
-                                type="button"
-                                onClick={() => setActiveGameDrawer(s)}
-                                className="p-2.5 rounded-lg bg-input-bg hover:bg-surface-solid border border-transparent hover:border-border-subtle flex items-center justify-between gap-2 text-left text-xs transition"
-                              >
-                                <span className="truncate text-text-main font-medium">{s.title}</span>
-                                <span className="font-mono text-sem-success shrink-0 tabular-nums">
-                                  FREE · {Number(s.review_count || 0).toLocaleString()} rev
-                                </span>
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })()}
                   </div>
                 </div>
               </motion.aside>

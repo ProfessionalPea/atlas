@@ -1,8 +1,8 @@
-import { PlayDossierMetrics, DossierPortfolio } from "./components/ui/GameDossier.jsx";
+import { PlayDossierMetrics } from "./components/ui/GameDossier.jsx";
 import { StudioContext } from "./components/ui/StudioContext";
 import { InspectionNav, HistoryPanel } from "./components/ui/InspectionTools.jsx";
 import { DetailHeader } from "./components/ui/GameArtwork.jsx";
-import { useState, useEffect, useMemo, useRef, useContext, useId } from "react";
+import { useState, useEffect, useRef, useContext, useId } from "react";
 import { createPortal } from "react-dom";
 import { motion } from "framer-motion";
 import AtlasFeedback from "./AtlasFeedback.jsx";
@@ -11,23 +11,12 @@ import { Badge } from "./components/ui/UiPrimitives.jsx";
 import { API_BASE } from "./apiConfig.js";
 import { KeywordPanel } from "./KeywordPanel.jsx";
 
-function formatCompactNumber(val) {
-  const n = Number(val);
-  if (!Number.isFinite(n) || n === 0) return "0";
-  if (n >= 1e9) return (n / 1e9).toFixed(1).replace(/\.0$/, "") + "B";
-  if (n >= 1e6) return (n / 1e6).toFixed(1).replace(/\.0$/, "") + "M";
-  if (n >= 1e3) return (n / 1e3).toFixed(1).replace(/\.0$/, "") + "K";
-  return n.toLocaleString();
-}
-
 export default function UniversalGameDetailDrawer({
   game,
   onClose,
-  onSelectGame,
   onRefreshTelemetry,
   isRefreshing = false,
   onOpenCountryScan,
-  allGames = [],
   isAdmin = false
 }) {
   const studio = useContext(StudioContext);
@@ -174,22 +163,6 @@ export default function UniversalGameDetailDrawer({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [keywordTarget, onClose]);
 
-  const siblings = useMemo(() => {
-    if (!game || !allGames || allGames.length === 0) return [];
-    const pubName = (game.publisher_name || game.developer_name || "").trim().toLowerCase();
-    if (!pubName) return [];
-    return allGames
-      .filter((g) => {
-        const otherPub = (g.publisher_name || g.developer_name || "").trim().toLowerCase();
-        return otherPub === pubName && g.package_name !== game.package_name;
-      })
-      .sort((a, b) => {
-        const aInst = Number(a.real_installs ?? a.min_installs ?? 0);
-        const bInst = Number(b.real_installs ?? b.min_installs ?? 0);
-        return bInst - aInst;
-      });
-  }, [game, allGames]);
-
   if (!game) return null;
 
   const publisherDisplayName =
@@ -302,6 +275,7 @@ export default function UniversalGameDetailDrawer({
   const keywordsAction = (<button
                   type="button"
                   data-atlas-keywords="1"
+                  aria-label="Keywords Intelligence"
                   onClick={() =>
                     setKeywordTarget({
                       packageName: game.package_name,
@@ -311,7 +285,7 @@ export default function UniversalGameDetailDrawer({
                   className="h-9 px-3 rounded-lg bg-surface-solid border border-border-subtle hover:bg-input-bg text-text-main text-xs font-medium transition-colors flex items-center justify-center gap-1.5"
                 >
                   <AtlasIcon name="key" size={15} className="text-text-muted" />
-                  Keywords Intelligence
+                  {studio ? "Keywords" : "Keywords Intelligence"}
                 </button>);
   const collectionAction = isAdmin && game.package_name && (
                   <div className="relative">
@@ -558,7 +532,7 @@ export default function UniversalGameDetailDrawer({
               </DetailHeader>
 
               {studio && <div className="dossier-toolbar">
-                {storeLink}
+                <div className="dossier-primary-actions">{storeLink}{keywordsAction}</div>
                 <InspectionNav tabs={["Overview", "Performance", "Availability"]} active={section} select={selectSection} idPrefix={inspectionId} />
               </div>}
               <div className={studio ? "dossier-content" : "contents"}>
@@ -576,9 +550,19 @@ export default function UniversalGameDetailDrawer({
                 </section>}
                 {studio ? <section hidden={section !== "Overview"} role="tabpanel" id={inspectionId + "-Overview"} aria-labelledby={inspectionId + "-tab-Overview"} className="dossier-overview">
                   <PlayDossierMetrics game={game} release={game.original_release_date ? String(game.original_release_date).slice(0, 10) : formattedRelease} firstSeen={firstSeenText} onCopy={() => AtlasFeedback.copy(game.package_name, "Package ID")} />
-                  <div className="dossier-actions">
-                    {countryLiveCount != null || !isAdmin ? countryAction : <div className="dossier-unscanned"><AtlasIcon name="public" size={16} /> No country scan data</div>}
-                    {keywordsAction}
+                  <div className="dossier-country-summary">
+                    <div className="dossier-country-copy">
+                      <AtlasIcon name="public" size={20} />
+                      <div><strong>Country availability</strong><span>{countryLiveCount != null ? `Live in ${countryLiveCount} of 176 countries` : "Not yet scanned"}</span></div>
+                    </div>
+                    {(countryLiveCount != null || isAdmin) && (
+                      <button type="button" className="dossier-country-details" onClick={() => {
+                        if (countryLiveCount != null && onOpenCountryScan) onOpenCountryScan(game.package_name);
+                        else { selectSection("Availability"); document.getElementById(inspectionId + "-tab-Availability")?.focus(); }
+                      }}>
+                        {countryLiveCount != null ? "View countries" : "Scan options"} <AtlasIcon name="chevron_right" size={16} />
+                      </button>
+                    )}
                   </div>
                   {isAdmin && <details className="dossier-management">
                     <summary><AtlasIcon name="settings" size={17} /> <span>Management</span><AtlasIcon name="expand_more" size={17} className="dossier-management-chevron" /></summary>
@@ -591,7 +575,6 @@ export default function UniversalGameDetailDrawer({
                       {monetizationEditor}
                     </div>
                   </details>}
-                  <DossierPortfolio title={`Other titles by ${publisherDisplayName}`} entries={siblings} onSelect={onSelectGame} />
                 </section> : <>
                   {monetizationEditor}
                   {classicMetrics}
@@ -599,45 +582,6 @@ export default function UniversalGameDetailDrawer({
                     {refreshTelemetry}{countryAction}{keywordsAction}{collectionAction}{classicStoreLink}
                   </div>
                 </>}
-              {/* Sibling Games */}
-              {!studio && siblings.length > 0 && (
-                <div className="flex flex-col gap-2.5 border-t border-border-subtle pt-4">
-                  <h4 className="text-[13px] font-semibold text-text-main">
-                    Other Titles by {publisherDisplayName} ({siblings.length})
-                  </h4>
-                  <div className="border border-border-subtle rounded-xl divide-y divide-border-subtle max-h-60 overflow-y-auto custom-scrollbar">
-                    {siblings.slice(0, 25).map((s) => (
-                      <button
-                        key={s.package_name}
-                        type="button"
-                        onClick={() => onSelectGame && onSelectGame(s)}
-                        className="w-full px-3 py-2.5 hover:bg-input-bg/60 flex items-center justify-between gap-2 text-left text-xs transition-colors"
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          {s.icon ? (
-                            <img
-                              src={s.icon}
-                              loading="lazy"
-                              decoding="async"
-                              alt=""
-                              className="w-6 h-6 rounded-md object-cover shrink-0 border border-border-subtle"
-                            />
-                          ) : (
-                            <div className="w-6 h-6 rounded-md bg-input-bg border border-border-subtle shrink-0" />
-                          )}
-                          <span className="truncate text-[13px] text-text-main font-medium">
-                            {s.title}
-                          </span>
-                        </div>
-                        <span className="font-mono text-text-muted shrink-0 text-xs tabular-nums">
-                          {formatCompactNumber(s.real_installs ?? s.min_installs)} ·{" "}
-                          {s.release_date ? String(s.release_date).slice(0, 10) : "—"}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
               </div>
             </div>
           </motion.aside>
