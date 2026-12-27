@@ -3,13 +3,11 @@ name: Video Library metadata checks
 on:
   pull_request:
     paths:
-      - 'backend/VideoLibraryMetadata.js'
       - 'backend/AtlasExtensions.js'
       - '.github/workflows/video-library-metadata.yml'
   push:
     branches: [main]
     paths:
-      - 'backend/VideoLibraryMetadata.js'
       - 'backend/AtlasExtensions.js'
       - '.github/workflows/video-library-metadata.yml'
 
@@ -24,5 +22,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - run: node --check VideoLibraryMetadata.js
+      # VideoLibraryMetadata.js was retired with creative storage.
+      # Retain this workflow/job name for compatibility with existing required checks.
       - run: node --check AtlasExtensions.js
