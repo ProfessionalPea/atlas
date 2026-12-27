@@ -395,7 +395,7 @@ const corsOptions = {
   },
   credentials: true,
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-  exposedHeaders: ["ETag", "Cache-Control"],
+  exposedHeaders: ["ETag", "Cache-Control", "Server-Timing"],
   maxAge: 86400,
   allowedHeaders: [
     "Origin",
@@ -426,6 +426,7 @@ app.use((_req, res, next) => {
   next();
 });
 app.use(cors(corsOptions));
+app.use("/api", require("./PerformanceMetrics").workspaceTiming);
 app.use(compression({ threshold: 1024, level: 6 }));
 app.use(express.json({ limit: "1mb" }));
 const trustedCookieOrigin = req => {

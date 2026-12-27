@@ -1,4 +1,6 @@
 const express = require('express');
+const { allowedIds } = require('./AccessPolicy');
+const { catalogueScopeKey } = require('./VersionedReadCache');
 const { getDatabasePool } = require('./Security');
 const gplayRaw = require('google-play-scraper');
 const gplay = gplayRaw.default || gplayRaw;
@@ -60,7 +62,7 @@ if (!express.application[SCAN_STATUS_BRIDGE]) {
   // Shared in-memory cache + coalesced fetcher for /api/trending, /api/competitors, and /api/stats
   // so initial parallel page loads and tab switches run a single slim query and return in <5ms.
   let directoryVersion = Date.now();
-  const directoryCache = {
+  let directoryCache = {
     stats: null,
     trending: null,
     competitors: null,
@@ -70,12 +72,8 @@ if (!express.application[SCAN_STATUS_BRIDGE]) {
   };
 
   function invalidateDirectoryCache(options = {}) {
-    directoryVersion = Date.now();
-    directoryCache.stats = null;
-    directoryCache.trending = null;
-    directoryCache.competitors = null;
-    directoryCache.etag = null;
-    directoryCache.expiresAt = 0;
+    directoryVersion = Math.max(Date.now(), directoryVersion + 1);
+    directoryCache = { stats: null, trending: null, competitors: null, etag: null, expiresAt: 0, inflight: null };
     if (options?.cascade !== false && typeof invalidatePlayOverviewCache === 'function') {
       invalidatePlayOverviewCache({ cascade: false });
     }
@@ -90,12 +88,6 @@ if (!express.application[SCAN_STATUS_BRIDGE]) {
   if (typeof registerPlayCacheInvalidator === 'function') {
     registerPlayCacheInvalidator(() => {
       invalidateDirectoryCache({ cascade: false });
-      if (typeof invalidateMarketSummaryCache === 'function') {
-        invalidateMarketSummaryCache();
-      }
-      if (typeof invalidateCollectionsCache === 'function') {
-        invalidateCollectionsCache();
-      }
     });
   }
   if (typeof registerTelemetryCacheInvalidator === 'function') {
@@ -111,21 +103,14 @@ if (!express.application[SCAN_STATUS_BRIDGE]) {
       return directoryCache.inflight;
     }
 
-    directoryCache.inflight = (async () => {
+    const cache = directoryCache;
+    const version = directoryVersion;
+    cache.inflight = (async () => {
       try {
         const [compRes, accRes, gamesRes, totalGamesRes] = await Promise.all([
           extensionPool.query('SELECT * FROM competitors ORDER BY id DESC'),
           extensionPool.query('SELECT * FROM accounts ORDER BY id ASC'),
           extensionPool.query(`
-            WITH creative_meta AS (
-              SELECT
-                package_name,
-                MAX(last_seen_at) AS latest_creative_seen,
-                COUNT(*)::int AS total_creatives
-              FROM ad_creatives
-              WHERE package_name IS NOT NULL
-              GROUP BY package_name
-            )
             SELECT
               ag.account_id,
               a.publisher_name,
@@ -159,8 +144,6 @@ if (!express.application[SCAN_STATUS_BRIDGE]) {
               g.store_scanned_at,
               g.first_seen_at,
               g.last_seen_at,
-              cm.latest_creative_seen,
-              cm.total_creatives,
               CASE
                 WHEN g.card_status IN ('open', 'active') THEN 'open'
                 WHEN g.card_status = 'closed' THEN 'closed'
@@ -170,7 +153,6 @@ if (!express.application[SCAN_STATUS_BRIDGE]) {
             LEFT JOIN account_games ag ON g.id = ag.game_id
             LEFT JOIN accounts a ON ag.account_id = a.id
             LEFT JOIN competitors c ON a.competitor_id = c.id
-            LEFT JOIN creative_meta cm ON cm.package_name = g.package_name
             ORDER BY g.ad_count DESC, g.id ASC
           `),
           extensionPool.query('SELECT COUNT(*)::int AS count FROM games')
@@ -230,22 +212,23 @@ if (!express.application[SCAN_STATUS_BRIDGE]) {
           });
         }
 
-        directoryCache.stats = {
+        cache.stats = {
           competitors: competitors.length,
           accounts: accounts.length,
           games: Number(totalGamesRes.rows[0]?.count) || 0
         };
-        directoryCache.trending = gameRows;
-        directoryCache.competitors = tree;
-        directoryCache.etag = `W/"dir-${directoryVersion}"`;
-        directoryCache.expiresAt = Date.now() + 90000;
-        return directoryCache;
+        cache.trending = gameRows;
+        cache.competitors = tree;
+        cache.version = version;
+        cache.etag = `W/"dir-${version}"`;
+        cache.expiresAt = Date.now() + 90000;
+        return cache;
       } finally {
-        directoryCache.inflight = null;
+        cache.inflight = null;
       }
     })();
 
-    return directoryCache.inflight;
+    return cache.inflight;
   }
 
   function sendGzippedJson(req, res, body, customEtag = null) {
@@ -271,13 +254,13 @@ if (!express.application[SCAN_STATUS_BRIDGE]) {
       const reqPath = String(req?.originalUrl || req?.path || '').split('?')[0];
       const isMutating = method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE';
       const statusCode = Number(this.statusCode || 200);
-      if (isMutating && statusCode < 400 && reqPath !== '/api/auth/login') {
+      if (isMutating && statusCode < 400 && !reqPath.startsWith('/api/auth/')) {
         invalidateDirectoryCache();
       }
       const existingEtag = this.getHeader('ETag');
       if (
         existingEtag &&
-        req?.method === 'GET' &&
+        req?.method === 'GET' && req?.query?.fresh !== '1' && statusCode < 300 &&
         req?.headers?.['if-none-match'] === existingEtag &&
         !this.headersSent
       ) {
@@ -307,6 +290,10 @@ if (!express.application[SCAN_STATUS_BRIDGE]) {
   };
 
   let lastSyncedTerminalScanKey = null;
+  function scopedDirectoryEtag(req, version) {
+    const ids = allowedIds(req.user);
+    return `W/"dir-${version}-${catalogueScopeKey(ids === null ? null : new Set(ids))}"`;
+  }
   const originalGet = express.application.get;
   express.application.get = function atlasDiscoveryGet(path, ...handlers) {
     if (path === '/api/scan-status') {
@@ -335,14 +322,17 @@ if (!express.application[SCAN_STATUS_BRIDGE]) {
     } else if (path === '/api/trending') {
       return originalGet.call(this, path, async (req, res) => {
         try {
-          const expectedEtag = `W/"dir-${directoryVersion}"`;
+          const expectedEtag = scopedDirectoryEtag(req, directoryVersion);
           if (req.headers['if-none-match'] === expectedEtag && directoryCache.trending && directoryCache.expiresAt > Date.now()) {
             res.setHeader('ETag', expectedEtag);
             res.setHeader('Cache-Control', 'private, no-cache');
             return res.status(304).end();
           }
           const data = await ensureDirectoryDataLoaded();
-          return sendGzippedJson(req, res, data.trending, data.etag);
+          const ids = allowedIds(req.user);
+          const allowed = ids === null ? null : new Set(ids);
+          const rows = allowed ? data.trending.filter(row => allowed.has(Number(row.competitor_id))) : data.trending;
+          return sendGzippedJson(req, res, rows, scopedDirectoryEtag(req, data.version || directoryVersion));
         } catch (err) {
           console.error('[Fast Trending Error]:', err.message);
           return res.status(500).json({ error: 'Fail' });
@@ -351,21 +341,25 @@ if (!express.application[SCAN_STATUS_BRIDGE]) {
     } else if (path === '/api/competitors') {
       return originalGet.call(this, path, async (req, res) => {
         try {
-          const expectedEtag = `W/"dir-${directoryVersion}"`;
+          const expectedEtag = scopedDirectoryEtag(req, directoryVersion);
           if (req.headers['if-none-match'] === expectedEtag && directoryCache.competitors && directoryCache.expiresAt > Date.now()) {
             res.setHeader('ETag', expectedEtag);
             res.setHeader('Cache-Control', 'private, no-cache');
             return res.status(304).end();
           }
           const data = await ensureDirectoryDataLoaded();
-          return sendGzippedJson(req, res, data.competitors, data.etag);
+          const ids = allowedIds(req.user);
+          const allowed = ids === null ? null : new Set(ids);
+          const rows = allowed ? data.competitors.filter(row => !row.is_unassigned && allowed.has(Number(row.id))) : data.competitors;
+          return sendGzippedJson(req, res, rows, scopedDirectoryEtag(req, data.version || directoryVersion));
         } catch (err) {
           console.error('[Fast Competitors Error]:', err.message);
           return res.status(500).json({ error: 'Fail' });
         }
       });
     } else if (path === '/api/stats') {
-      return originalGet.call(this, path, async (req, res) => {
+      return originalGet.call(this, path, async (req, res, next) => {
+        if (allowedIds(req.user) !== null) return handlers[0](req, res, next);
         try {
           if (directoryCache.stats && directoryCache.expiresAt > Date.now()) {
             return res.json(directoryCache.stats);

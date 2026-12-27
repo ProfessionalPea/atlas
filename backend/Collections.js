@@ -2,6 +2,8 @@ const { allowedIds } = require('./AccessPolicy');
 const COLLECTIONS_CACHE_TTL_MS = 3 * 60 * 1000;
 let collectionsVersion = Date.now();
 let datasetCache = { expiresAt: 0, data: null, inflight: null };
+let collectionWarmPool = null;
+let collectionWarmTimer = null;
 
 const APP_CATEGORIES = new Set([
   'tools', 'productivity', 'personalization', 'photography', 'maps & navigation',
@@ -16,9 +18,9 @@ const APP_CATEGORIES = new Set([
 const KEY_MARKETS = ['US', 'IN', 'GB', 'DE', 'JP'];
 
 function invalidateCollectionsCache() {
-  collectionsVersion = Date.now();
-  datasetCache.expiresAt = 0;
-  datasetCache.data = null;
+  collectionsVersion = Math.max(Date.now(), collectionsVersion + 1);
+  datasetCache = { expiresAt: 0, data: null, inflight: null };
+  scheduleCollectionsWarmup();
 }
 
 async function initializeCollectionsStorage(pool) {
@@ -401,7 +403,7 @@ function serializeCollectionItem(item) {
 }
 
 async function fetchCollectionsDataset(pool) {
-  const [playRes, listsRes, groupsRes, customColsRes, customItemsRes] = await Promise.all([
+  const [playRes, listsRes, groupsRes, customColsRes, customItemsRes, amazonRows, countryRows] = await Promise.all([
     pool.query(`
       WITH play_memberships AS (
         SELECT
@@ -470,11 +472,8 @@ async function fetchCollectionsDataset(pool) {
       ORDER BY g.name ASC
     `).catch(() => ({ rows: [] })),
     pool.query(`SELECT * FROM atlas_collections ORDER BY updated_at DESC, id DESC`),
-    pool.query(`SELECT * FROM atlas_collection_items ORDER BY id ASC`)
-  ]);
-
-  // Independent optional sources. Keep the existing empty fallback for each.
-  const [amazonRows, countryRows] = await Promise.all([
+    pool.query(`SELECT * FROM atlas_collection_items ORDER BY id ASC`),
+    // Independent optional sources. Keep the existing empty fallback for each.
     pool.query(`
       WITH amz_memberships AS (
         SELECT
@@ -519,10 +518,13 @@ async function fetchCollectionsDataset(pool) {
         WHERE status = 'complete'
         ORDER BY package_name, id DESC
       )
-      SELECT l.package_name, r.country_code, r.release_state
+      SELECT l.package_name,
+        ARRAY_AGG(r.country_code::text) FILTER (WHERE r.release_state = 'unavailable') AS unavailable_codes,
+        ARRAY_AGG(r.country_code::text) FILTER (WHERE r.release_state = 'live') AS live_codes
       FROM latest_cs l
       JOIN package_country_scan_results r ON r.scan_id = l.id
       WHERE r.release_state IN ('unavailable', 'live')
+      GROUP BY l.package_name
     `).then(result => result.rows).catch(() => [])
   ]);
 
@@ -530,14 +532,14 @@ async function fetchCollectionsDataset(pool) {
   const liveByPkg = new Map();
   for (const row of countryRows) {
     const pkg = String(row.package_name || '').trim().toLowerCase();
-    const code = String(row.country_code || '').trim().toUpperCase();
-    if (!pkg || !code) continue;
-    if (row.release_state === 'unavailable') {
-      if (!unavailableByPkg.has(pkg)) unavailableByPkg.set(pkg, new Set());
-      unavailableByPkg.get(pkg).add(code);
-    } else if (row.release_state === 'live') {
-      if (!liveByPkg.has(pkg)) liveByPkg.set(pkg, new Set());
-      liveByPkg.get(pkg).add(code);
+    if (!pkg) continue;
+    for (const [codes, target] of [[row.unavailable_codes, unavailableByPkg], [row.live_codes, liveByPkg]]) {
+      if (!Array.isArray(codes)) continue;
+      if (!target.has(pkg)) target.set(pkg, new Set());
+      for (const raw of codes) {
+        const code = String(raw || '').trim().toUpperCase();
+        if (code) target.get(pkg).add(code);
+      }
     }
   }
 
@@ -663,24 +665,38 @@ async function getCollectionsDataset(pool, forceFresh = false) {
   if (!forceFresh && datasetCache.data && datasetCache.expiresAt > Date.now()) {
     return datasetCache.data;
   }
-  if (!forceFresh && datasetCache.data && !datasetCache.inflight) {
-    void getCollectionsDataset(pool, true).catch(() => {});
+  if (!forceFresh && datasetCache.data) {
+    if (!datasetCache.inflight) void getCollectionsDataset(pool, true).catch(() => {});
     return datasetCache.data;
   }
   if (datasetCache.inflight) return datasetCache.inflight;
 
-  datasetCache.inflight = fetchCollectionsDataset(pool)
+  const cache = datasetCache;
+  cache.inflight = fetchCollectionsDataset(pool)
     .then((data) => {
-      collectionsVersion = data.version || Date.now();
-      datasetCache.data = data;
-      datasetCache.expiresAt = Date.now() + COLLECTIONS_CACHE_TTL_MS;
+      if (cache === datasetCache) {
+        collectionsVersion = Math.max(collectionsVersion + 1, data.version || Date.now());
+        data.version = collectionsVersion;
+        cache.data = data;
+        cache.expiresAt = Date.now() + COLLECTIONS_CACHE_TTL_MS;
+      }
       return data;
     })
     .finally(() => {
-      datasetCache.inflight = null;
+      cache.inflight = null;
     });
 
-  return datasetCache.inflight;
+  return cache.inflight;
+}
+
+// Warm only after a quiet period; no browser prefetch or repeated timer polling.
+function scheduleCollectionsWarmup() {
+  if (!collectionWarmPool) return;
+  clearTimeout(collectionWarmTimer);
+  collectionWarmTimer = setTimeout(() => {
+    void getCollectionsDataset(collectionWarmPool).catch(err => console.warn('[Collections warmup]', err.message));
+  }, 20000);
+  collectionWarmTimer.unref?.();
 }
 
 function toSummaryEntry(entry) {
@@ -721,6 +737,8 @@ function itemMatchesAllowedCompetitors(item, allowedSet) {
 }
 
 function registerCollectionsRoutes({ app, pool }) {
+  collectionWarmPool = pool;
+  scheduleCollectionsWarmup();
   app.get('/api/collections', async (req, res) => {
     try {
       const forceFresh = req.query?.fresh === '1';

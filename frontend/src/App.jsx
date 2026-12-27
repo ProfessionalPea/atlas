@@ -162,7 +162,7 @@ async function fetchJson(url, options = {}) {
   if (!response.ok) {const error=new Error(data?.error || `Error ${response.status}`);error.code=data?.code;throw error;}
   if (isGet) {
     const respEtag = response.headers.get("ETag");
-    if (respEtag) {
+    if (respEtag && token === localStorage.getItem(AUTH_TOKEN_KEY)) {
       responseEtagCache.set(url, { etag: respEtag, data });
     }
   } else {
@@ -763,6 +763,10 @@ function App() {
   const [isStartingScan, setIsStartingScan] = useState(false);
   const [isSyncingDashboard, setIsSyncingDashboard] = useState(false);
   const [isScanMinimized, setIsScanMinimized] = useState(false);
+  const [platformActivity, setPlatformActivity] = useState({ play: false, sheet: false, amazon: false });
+  const updatePlatformActivity = useCallback((kind, active) => {
+    setPlatformActivity(prev => prev[kind] === active ? prev : { ...prev, [kind]: active });
+  }, []);
   const [savingCompetitor, setSavingCompetitor] = useState(false);
   const [savingList, setSavingList] = useState(false);
   const [savingRecipient, setSavingRecipient] = useState(false);
@@ -1093,10 +1097,14 @@ function App() {
   }, [theme, accent]);
 
   const hasFreshDashLoadRef = useRef(false);
+  const initialLoadTokenRef = useRef(null);
+  const dashboardLoadGeneration = useRef(0);
 
   // Parallel data load with a single batched React state commit on settle
   const loadAllData = useCallback(async () => {
     if (!authToken || !currentUser) return;
+    const generation = ++dashboardLoadGeneration.current;
+    const isCurrent = () => generation === dashboardLoadGeneration.current && authToken === localStorage.getItem(AUTH_TOKEN_KEY) && !logoutPending.current;
     setIsSyncingDashboard(true);
     const freshData = {};
     let nextEmails = null;
@@ -1107,6 +1115,7 @@ function App() {
       fetchJson(`${API_BASE}/api/stats`).then(data => {
         statsFulfilled = true;
         freshData.stats = data?.error ? { competitors: 0, accounts: 0, games: 0 } : data;
+        if (isCurrent()) setStats(freshData.stats);
       }),
       fetchJson(`${API_BASE}/api/competitors`).then(data => {
         const val = Array.isArray(data) ? data : [];
@@ -1133,6 +1142,11 @@ function App() {
           (a, b) => (Number(b.ad_count) || 0) - (Number(a.ad_count) || 0)
         );
         freshData.trending = derivedTrending;
+        if (isCurrent()) {
+          hasFreshDashLoadRef.current = true;
+          setCompetitorTree(realCompetitorTree);
+          setTrending(derivedTrending);
+        }
       }),
       ...(isAdmin || isTabAllowedForUser("automated")
         ? [
@@ -1163,6 +1177,7 @@ function App() {
       const anyFulfilled = results.some(result => result.status === "fulfilled");
       results.filter(result => result.status === "rejected").forEach(result => console.error("Atlas data load failed:", result.reason));
 
+      if (!isCurrent()) return;
       if (anyFulfilled) {
         hasFreshDashLoadRef.current = true;
         setIsNodeOnline(true);
@@ -1180,7 +1195,7 @@ function App() {
         setIsNodeOnline(false);
       }
     } finally {
-      setIsSyncingDashboard(false);
+      if (isCurrent()) setIsSyncingDashboard(false);
     }
   }, [authToken, currentUser]);
 
@@ -1202,11 +1217,47 @@ function App() {
     return () => { cancelled = true; };
   }, [authToken, currentUser, initialDashCache]);
 
+  // Give the visible catalog, summary or collection request a head start.
+  // Dashboard/admin routes and an active global search need these data immediately.
   useEffect(() => {
-    if (authToken && currentUser) {
-      loadAllData();
-    }
-  }, [authToken, currentUser, loadAllData]);
+    if (!authToken || !currentUser || initialLoadTokenRef.current === authToken) return;
+    const load = () => {
+      if (initialLoadTokenRef.current === authToken) return;
+      initialLoadTokenRef.current = authToken;
+      void loadAllData();
+    };
+    const foreground = ["dashboard", "settings", "automated", "countryScans"].includes(activeTab) ||
+      globalSearchQuery.trim().length >= 2 || Boolean(palette);
+    if (foreground) { load(); return; }
+    const timer = setTimeout(load, 850);
+    return () => clearTimeout(timer);
+  }, [authToken, currentUser, activeTab, globalSearchQuery, palette, loadAllData]);
+
+  useEffect(() => {
+    if (!authToken || !isAdmin) return;
+    const jobs = [
+      platformActivity.play && activeTab !== "playStore" && ["play", "/api/play/live-status"],
+      platformActivity.sheet && activeTab !== "playStore" && ["sheet", "/api/play/sheet-import-status"],
+      platformActivity.amazon && activeTab !== "amazon" && ["amazon", "/api/amazon/scan-status"]
+    ].filter(Boolean);
+    if (!jobs.length) return;
+    let stopped = false, timer;
+    const tick = async () => {
+      if (!document.hidden) await Promise.all(jobs.map(async ([kind, route]) => {
+        try {
+          const status = await fetchJson(API_BASE + route);
+          if (stopped) return;
+          const active = kind === "play"
+            ? Boolean(status.playScan?.running || status.countryQueue?.running || status.countryQueue?.paused)
+            : Boolean(status.running);
+          updatePlatformActivity(kind, active);
+        } catch { /* Preserve last-known status until next successful poll. */ }
+      }));
+      if (!stopped) timer = setTimeout(tick, 12000);
+    };
+    timer = setTimeout(tick, 12000);
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [authToken, isAdmin, activeTab, platformActivity, updatePlatformActivity]);
 
   const applyScanStatus = useCallback((status) => {
     if (!status || typeof status !== "object") return;
@@ -2953,7 +3004,7 @@ function App() {
                 >
                   {globalSearchResultCount === 0 ? (
                     <div className="px-4 py-7 text-center text-[13px] text-text-muted">
-                      {accountSearch.loading ? "Searching publisher accounts…" : accountSearch.failed ? "Account search is temporarily unavailable." : `No Atlas results for “${globalSearchQuery.trim()}”.`}
+                      {(accountSearch.loading || (isTabAllowedForUser("playStore") && !hasFreshDashLoadRef.current && (!initialLoadTokenRef.current || isSyncingDashboard))) ? "Searching Atlas…" : accountSearch.failed ? "Account search is temporarily unavailable." : `No Atlas results for “${globalSearchQuery.trim()}”.`}
                     </div>
                   ) : (
                     <div className="max-h-[420px] overflow-y-auto custom-scrollbar py-1.5">
@@ -3056,6 +3107,16 @@ function App() {
         </div>
 
         <div className="studio-header-controls relative flex items-center justify-end gap-2 sm:w-[320px]" onClick={(e) => e.stopPropagation()}>
+          {isAdmin && ((activeTab !== "playStore" && (platformActivity.play || platformActivity.sheet)) || (activeTab !== "amazon" && platformActivity.amazon) || (activeTab !== "countryScans" && isCountryScanRunning) || (activeTab !== "dashboard" && isScanning)) && (
+            <button type="button" className="atlas-scan-header" onClick={() => {
+              if (activeTab !== "playStore" && (platformActivity.play || platformActivity.sheet)) navigateToTab( "playStore", { scrollTop: true });
+              else if (activeTab !== "amazon" && platformActivity.amazon) navigateToTab( "amazon", { scrollTop: true });
+              else if (isCountryScanRunning) navigateToTab( "countryScans", { scrollTop: true });
+              else navigateToTab( "dashboard", { scrollTop: true });
+            }} title="View active scan" aria-label="View active scan">
+              <AtlasIcon name="refresh" size={15} /><span className="hidden xl:inline">Scan activity</span>
+            </button>
+          )}
           {isAdmin && activeTab === "dashboard" && (
             <div className="hidden lg:flex items-center bg-input-bg rounded-lg p-1 border border-border-subtle">
               <button
@@ -4248,6 +4309,7 @@ function App() {
               initialSearchQuery={playStoreSearchQuery}
               publisherJump={playPublisherJump} consumePublisherJump={consumePlayPublisherJump}
               onConsumeInitialSearch={() => setPlayStoreSearchQuery("")}
+              onActivityChange={updatePlatformActivity}
               isAdmin={isAdmin}
             />
           )}
@@ -4257,6 +4319,7 @@ function App() {
             <Suspense fallback={<WorkspaceSkeleton title="Amazon Appstore" />}>
               <AmazonIntelligenceView
                 jump={amazonJump} consumeJump={clearAmazonJump}
+                onActivityChange={updatePlatformActivity}
                 isAdmin={isAdmin}
               />
             </Suspense>

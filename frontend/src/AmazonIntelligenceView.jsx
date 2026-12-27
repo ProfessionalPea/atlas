@@ -147,7 +147,7 @@ function getPublisherSyncState(pub) {
   };
 }
 
-function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump }) {
+function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivityChange }) {
   const studio = React.useContext(StudioContext);
   const dossierScrollRef = useRef(null);
   const columns = useColumnPreferences("amazon");
@@ -263,6 +263,9 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump }) {
   const [validationResult, setValidationResult] = useState(null);
   const [isValidating, setIsValidating] = useState(false);
   const [scanStatus, setScanStatus] = useState({ running: false, state: "idle", log: "" });
+  useEffect(() => {
+    if (isAdmin && scanStatus.state !== "idle") onActivityChange?.("amazon", Boolean(scanStatus.running));
+  }, [isAdmin, onActivityChange, scanStatus.running, scanStatus.state]);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [dismissedAmazonScanKey, setDismissedAmazonScanKey] = useState(() => {
     try {
@@ -499,6 +502,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump }) {
         const res = await fetcher(`${API_BASE}/api/amazon/scan-status`);
         if (res.ok) {
           const st = await res.json();
+          if (disposed) return;
           if (st.running) isActive = true;
           const completedNow = Number(st.completedPublishers || 0);
           const scanJustFinished = wasScanRunningRef.current && !st.running;
@@ -517,6 +521,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump }) {
             lastCompletedPublishersRef.current = 0;
           }
           setScanStatus(st);
+          onActivityChange?.("amazon", Boolean(st.running));
           consecutivePollErrorsRef.current = 0;
         } else {
           hadError = true;
@@ -555,7 +560,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump }) {
       clearTimeout(timerId);
       document.removeEventListener("visibilitychange", handleVisibility);
     };
-  }, [isAdmin, fetcher, loadOverview]);
+  }, [isAdmin, fetcher, loadOverview, onActivityChange]);
 
   // Live elapsed timer during active scan
   useEffect(() => {
@@ -1694,7 +1699,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump }) {
             phase={scanStatus.running ? scanStatus.phase : null}
             meta={`Elapsed ${formatDurationSec(elapsedSec)} · Pages ${scanStatus.totalPagesProcessed || scanStatus.currentPage || 0} · Saved ${scanStatus.totalGamesSaved || 0}`}
             log={scanStatus.log}
-            progressPct={scanStatus.totalPublishers > 0 ? (scanStatus.running ? scanProgressPct : 100) : 100}
+            progressPct={scanStatus.totalPublishers > 0 ? scanProgressPct : null}
             onCancel={isAdmin ? handleCancelScan : undefined}
             cancelLabel="Abort & Save"
             onRetryFailed={

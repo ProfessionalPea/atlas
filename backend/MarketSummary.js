@@ -1,3 +1,5 @@
+const { allowedIds: allowedCompetitors } = require('./AccessPolicy');
+const { catalogueScopeKey } = require('./VersionedReadCache');
 const { resolveEffectivePricing } = require('./PriceClassification');
 const { detectPackageTitleMismatch } = require('./ReskinDetector');
 
@@ -7,7 +9,10 @@ const MAX_CACHE_ENTRIES = 60;
 let summaryVersion = Date.now();
 const summaryCache = new Map();
 const inflightQueries = new Map();
-const rawBaseCache = { expiresAt: 0, data: null, inflight: null };
+let rawBaseCache = { expiresAt: 0, data: null, inflight: null };
+let summaryWarmPool = null;
+let summaryWarmTimer = null;
+let summaryWarmRunning = false;
 const rawWindowCache = new Map();
 const rawWindowInflight = new Map();
 
@@ -118,11 +123,13 @@ const ALLOW_GRAM_PREFIXES = new Set(['i', 'be']);
 const ALLOW_GRAM_SECOND = new Set(['am', 'a']);
 
 function invalidateMarketSummaryCache() {
-  summaryVersion = Date.now();
+  summaryVersion = Math.max(Date.now(), summaryVersion + 1);
   summaryCache.clear();
-  rawBaseCache.expiresAt = 0;
-  rawBaseCache.data = null;
+  inflightQueries.clear();
+  rawBaseCache = { expiresAt: 0, data: null, inflight: null };
   rawWindowCache.clear();
+  rawWindowInflight.clear();
+  scheduleMarketSummaryWarmup();
 }
 
 async function initializeMarketSummaryIndexes(pool) {
@@ -1511,7 +1518,7 @@ function analyzeDataset({
   const windowStart = addDays(todayKey, -(windowDays - 1));
   const prevStart = addDays(todayKey, -(windowDays * 2 - 1));
 
-  const allowedCompIds = Array.isArray(options.allowedCompetitorIds) && options.allowedCompetitorIds.length > 0
+  const allowedCompIds = Array.isArray(options.allowedCompetitorIds)
     ? new Set(options.allowedCompetitorIds.map(Number).filter((n) => Number.isInteger(n) && n > 0))
     : null;
   const permittedRows=allowedCompIds?rows.filter(row=>allowedCompIds.has(Number(row.competitor_id))):rows;
@@ -1697,16 +1704,17 @@ async function fetchRawBaseSnapshot(pool, forceFresh = false) {
   if (!forceFresh && rawBaseCache.data && rawBaseCache.expiresAt > Date.now()) {
     return rawBaseCache.data;
   }
-  if (!forceFresh && rawBaseCache.data && !rawBaseCache.inflight) {
+  if (!forceFresh && rawBaseCache.data) {
     // Stale-while-revalidate: serve immediately and refresh in background
-    void fetchRawBaseSnapshot(pool, true).catch(() => {});
+    if (!rawBaseCache.inflight) void fetchRawBaseSnapshot(pool, true).catch(() => {});
     return rawBaseCache.data;
   }
   if (rawBaseCache.inflight) {
     return rawBaseCache.inflight;
   }
 
-  rawBaseCache.inflight = (async () => {
+  const cache = rawBaseCache;
+  cache.inflight = (async () => {
     try {
       const [gamesRes, listsRes, groupsRes] = await Promise.all([
         pool.query(`
@@ -1784,15 +1792,15 @@ async function fetchRawBaseSnapshot(pool, forceFresh = false) {
         listsRows: listsRes.rows,
         groupsRows: groupsRes.rows
       };
-      rawBaseCache.data = snapshot;
-      rawBaseCache.expiresAt = Date.now() + RAW_SNAPSHOT_TTL_MS;
+      cache.data = snapshot;
+      cache.expiresAt = Date.now() + RAW_SNAPSHOT_TTL_MS;
       return snapshot;
     } finally {
-      rawBaseCache.inflight = null;
+      cache.inflight = null;
     }
   })();
 
-  return rawBaseCache.inflight;
+  return cache.inflight;
 }
 
 async function fetchRawWindowSnapshot(pool, windowDays, forceFresh = false) {
@@ -1800,14 +1808,15 @@ async function fetchRawWindowSnapshot(pool, windowDays, forceFresh = false) {
   if (!forceFresh && cached && cached.expiresAt > Date.now()) {
     return cached.data;
   }
-  if (!forceFresh && cached && !rawWindowInflight.has(windowDays)) {
-    void fetchRawWindowSnapshot(pool, windowDays, true).catch(() => {});
+  if (!forceFresh && cached) {
+    if (!rawWindowInflight.has(windowDays)) void fetchRawWindowSnapshot(pool, windowDays, true).catch(() => {});
     return cached.data;
   }
   if (rawWindowInflight.has(windowDays)) {
     return rawWindowInflight.get(windowDays);
   }
 
+  const version = summaryVersion;
   const work = (async () => {
     try {
       const [historyRes, coverageRes] = await Promise.all([
@@ -1872,13 +1881,13 @@ async function fetchRawWindowSnapshot(pool, windowDays, forceFresh = false) {
         historyRows: historyRes.rows,
         coverageRow: coverageRes.rows[0] || null
       };
-      rawWindowCache.set(windowDays, {
+      if (version === summaryVersion) rawWindowCache.set(windowDays, {
         data: snapshot,
         expiresAt: Date.now() + RAW_SNAPSHOT_TTL_MS
       });
       return snapshot;
     } finally {
-      rawWindowInflight.delete(windowDays);
+      if (rawWindowInflight.get(windowDays) === work) rawWindowInflight.delete(windowDays);
     }
   })();
 
@@ -1897,7 +1906,7 @@ async function fetchSummaryFromDb(pool, options = {}) {
   ]);
 
   let coverageRow=windowSnapshot.coverageRow;
-  if (options.allowedCompetitorIds?.length) {
+  if (Array.isArray(options.allowedCompetitorIds)) {
     const allowed=new Set(options.allowedCompetitorIds);
     const packages=[...new Set(baseSnapshot.gamesRows.filter(r=>allowed.has(Number(r.competitor_id))).map(r=>r.package_name))];
     const scoped=await pool.query(`SELECT MIN(snapshot_date)::text AS min_dt, MAX(snapshot_date)::text AS max_dt,
@@ -1930,28 +1939,30 @@ async function computeMarketSummary(pool, options = {}) {
       : 'last_updated_date';
   const competitorId = String(options.competitorId || 'all').trim();
   const forceFresh = options.fresh === true;
-  const allowedIds = Array.isArray(options.allowedCompetitorIds) && options.allowedCompetitorIds.length > 0
+  const allowedIds = Array.isArray(options.allowedCompetitorIds)
     ? [...new Set(options.allowedCompetitorIds.map(Number).filter((n) => Number.isInteger(n) && n > 0))].sort((a, b) => a - b)
     : null;
-  const scopeKey = allowedIds && allowedIds.length > 0 ? allowedIds.join(',') : 'all';
+  const scopeKey = catalogueScopeKey(allowedIds === null ? null : new Set(allowedIds));
 
-  const cacheKey = `${windowKey}|${appType}|${dateBasis}|${competitorId}|${scopeKey}`;
+  const cacheKey = `${new Date().toISOString().slice(0,10)}|${windowKey}|${appType}|${dateBasis}|${competitorId}|${scopeKey}`;
   const cached = summaryCache.get(cacheKey);
   if (!forceFresh && cached && cached.expiresAt > Date.now()) {
     return cached.payload;
   }
-  if (!forceFresh && cached && !inflightQueries.has(cacheKey)) {
+  if (!forceFresh && cached) {
     // Stale-while-revalidate: serve warm summary immediately and refresh in background
-    void computeMarketSummary(pool, { window: windowKey, appType, dateBasis, competitorId, allowedCompetitorIds: allowedIds, fresh: true }).catch(() => {});
+    if (!inflightQueries.has(cacheKey)) void computeMarketSummary(pool, { window: windowKey, appType, dateBasis, competitorId, allowedCompetitorIds: allowedIds, fresh: true }).catch(() => {});
     return cached.payload;
   }
 
-  if (!forceFresh && inflightQueries.has(cacheKey)) {
+  if (inflightQueries.has(cacheKey)) {
     return inflightQueries.get(cacheKey);
   }
 
+  const version = summaryVersion;
   const work = fetchSummaryFromDb(pool, { window: windowKey, appType, dateBasis, competitorId, allowedCompetitorIds: allowedIds, fresh: forceFresh })
     .then((payload) => {
+      if (version !== summaryVersion) return payload;
       if (summaryCache.size >= MAX_CACHE_ENTRIES) {
         const oldestKey = summaryCache.keys().next().value;
         if (oldestKey !== undefined) summaryCache.delete(oldestKey);
@@ -1963,7 +1974,7 @@ async function computeMarketSummary(pool, options = {}) {
       return payload;
     })
     .finally(() => {
-      inflightQueries.delete(cacheKey);
+      if (inflightQueries.get(cacheKey) === work) inflightQueries.delete(cacheKey);
     });
 
   inflightQueries.set(cacheKey, work);
@@ -1971,16 +1982,27 @@ async function computeMarketSummary(pool, options = {}) {
 }
 
 async function warmDefaultMarketSummary(pool) {
+  summaryWarmPool = pool;
+  if (summaryWarmRunning) return;
+  summaryWarmRunning = true;
+  const version = summaryVersion;
   try {
-    await computeMarketSummary(pool, {
-      window: '30d',
-      appType: 'all',
-      dateBasis: 'release_date',
-      competitorId: 'all'
-    });
+    for (const window of ['30d', '7d', '14d']) {
+      if (version !== summaryVersion) break;
+      await computeMarketSummary(pool, { window, appType: 'all', dateBasis: 'last_updated_date', competitorId: 'all' });
+    }
   } catch (err) {
-    console.warn('⚠️ [Market Summary] Warmup skipped:', err.message);
+    console.warn('[Market Summary] Warmup skipped:', err.message);
+  } finally {
+    summaryWarmRunning = false;
+    if (version !== summaryVersion) scheduleMarketSummaryWarmup();
   }
+}
+function scheduleMarketSummaryWarmup() {
+  if (!summaryWarmPool) return;
+  clearTimeout(summaryWarmTimer);
+  summaryWarmTimer = setTimeout(() => void warmDefaultMarketSummary(summaryWarmPool), 15000);
+  summaryWarmTimer.unref?.();
 }
 
 function registerMarketSummaryRoutes({ app, pool }) {
@@ -1991,13 +2013,10 @@ function registerMarketSummaryRoutes({ app, pool }) {
       const competitorParam = String(req.query?.competitorId || 'all');
       const dateBasisParam = String(req.query?.dateBasis || 'release_date');
       const forceFresh = req.query?.fresh === '1';
-      const allowedCompetitorIds =
-        req.user?.role !== 'admin' && Array.isArray(req.user?.permissions?.allowedCompetitorIds) && req.user.permissions.allowedCompetitorIds.length > 0
-          ? [...new Set(req.user.permissions.allowedCompetitorIds.map(Number).filter((n) => Number.isInteger(n) && n > 0))].sort((a, b) => a - b)
-          : null;
-      const scopeKey = allowedCompetitorIds && allowedCompetitorIds.length > 0 ? allowedCompetitorIds.join(',') : 'all';
+      const allowedCompetitorIds = allowedCompetitors(req.user);
+      const scopeKey = catalogueScopeKey(allowedCompetitorIds === null ? null : new Set(allowedCompetitorIds));
 
-      const currentEtag = `W/"summary-${summaryVersion}-${windowParam}-${appTypeParam}-${dateBasisParam}-${competitorParam}-${scopeKey}"`;
+      const currentEtag = `W/"summary-${summaryVersion}-${new Date().toISOString().slice(0,10)}-${windowParam}-${appTypeParam}-${dateBasisParam}-${competitorParam}-${scopeKey}"`;
       res.set('ETag', currentEtag);
       res.set('Cache-Control', 'private, no-cache');
 
