@@ -1,3 +1,4 @@
+const { createVersionedReadCache, catalogueScopeKey } = require('./VersionedReadCache');
 const { allowedIds, scopeCatalogRows, scopeGroup, canReadGame, canSaveLookup } = require('./AccessPolicy');
 const fs = require('fs');
 const path = require('path');
@@ -495,14 +496,72 @@ function parseInputLinks(raw) {
 }
 
 // In-memory TTL cache for /api/amazon/overview so repeated tab switches and page reloads respond in <5ms
-let amazonOverviewCache = { payload: null, expiresAt: 0 };
+const amazonOverviewCache = createVersionedReadCache();
+const amazonOverviewRows = createVersionedReadCache({ maxEntries: 1 });
 let amazonCatalogueVersion = Date.now();
 function invalidateAmazonOverviewCache() {
-  amazonOverviewCache = { payload: null, expiresAt: 0 };
-  amazonCatalogueVersion = Date.now();
+  amazonOverviewCache.invalidate();
+  amazonOverviewRows.invalidate();
+  scheduleAmazonWarmup();
+  amazonCatalogueVersion = Math.max(Date.now(), amazonCatalogueVersion + 1);
+}
+
+let amazonWarmPool = null;
+let amazonWarmTimer = null;
+function loadAmazonOverviewRows(pool, forceFresh = false) {
+  return amazonOverviewRows.read("raw", () => Promise.all([
+        pool.query(`
+          SELECT *
+          FROM amazon_publishers
+          ORDER BY total_games DESC, publisher_name ASC
+        `),
+        pool.query(`
+          SELECT *
+          FROM amazon_games
+          ORDER BY COALESCE(review_count, 0) DESC, COALESCE(price, 0) DESC, title ASC
+        `),
+        pool.query(`
+          SELECT *
+          FROM amazon_scan_snapshots
+          ORDER BY scanned_at DESC
+          LIMIT 50
+        `),
+        pool.query(`
+          SELECT *
+          FROM amazon_lists
+          ORDER BY id ASC
+        `),
+        pool.query(`
+          SELECT list_id, publisher_id
+          FROM amazon_list_publishers
+        `),
+        pool.query(`
+          SELECT
+            g.id,
+            g.name,
+            g.description,
+            COALESCE(array_agg(c.id) FILTER (WHERE c.id IS NOT NULL), '{}') AS competitor_ids,
+            COALESCE(array_agg(c.name) FILTER (WHERE c.name IS NOT NULL), '{}') AS competitor_names
+          FROM competitor_groups g
+          LEFT JOIN competitor_group_members gm ON g.id = gm.group_id
+          LEFT JOIN competitors c ON gm.competitor_id = c.id
+          GROUP BY g.id
+          ORDER BY g.name ASC
+        `).catch(() => ({ rows: [] }))
+      ]), { fresh: forceFresh });
+}
+function scheduleAmazonWarmup() {
+  if (!amazonWarmPool) return;
+  clearTimeout(amazonWarmTimer);
+  amazonWarmTimer = setTimeout(() => {
+    void loadAmazonOverviewRows(amazonWarmPool).catch(err => console.warn('[Amazon catalogue warmup]', err.message));
+  }, 45000);
+  amazonWarmTimer.unref?.();
 }
 
 function registerAmazonRoutes({ app, pool }) {
+  amazonWarmPool = pool;
+  scheduleAmazonWarmup();
   // Invalidate overview cache automatically whenever any Amazon mutation runs
   app.use('/api/amazon', (req, res, next) => {
     if (req.method !== 'GET' && req.method !== 'OPTIONS') {
@@ -533,9 +592,7 @@ function registerAmazonRoutes({ app, pool }) {
       const ids = allowedIds(req.user);
       const allowedCompIds = ids === null ? null : new Set(ids);
 
-      const scopeKey = allowedCompIds && allowedCompIds.size > 0
-        ? [...allowedCompIds].sort((a, b) => a - b).join(',')
-        : 'all';
+      const scopeKey = catalogueScopeKey(allowedCompIds);
 
       const clientEtag = req.get('if-none-match');
       const currentEtag = `W/"amazon-${amazonCatalogueVersion}-${scopeKey}"`;
@@ -547,37 +604,9 @@ function registerAmazonRoutes({ app, pool }) {
         return res.status(304).end();
       }
 
-      if (!allowedCompIds && !forceFresh && amazonOverviewCache.payload && amazonOverviewCache.expiresAt > Date.now()) {
-        return res.json(amazonOverviewCache.payload);
-      }
-
-      const [pubsRes, gamesRes, snapsRes, listsRes, membershipsRes] = await Promise.all([
-        pool.query(`
-          SELECT *
-          FROM amazon_publishers
-          ORDER BY total_games DESC, publisher_name ASC
-        `),
-        pool.query(`
-          SELECT *
-          FROM amazon_games
-          ORDER BY COALESCE(review_count, 0) DESC, COALESCE(price, 0) DESC, title ASC
-        `),
-        pool.query(`
-          SELECT *
-          FROM amazon_scan_snapshots
-          ORDER BY scanned_at DESC
-          LIMIT 50
-        `),
-        pool.query(`
-          SELECT *
-          FROM amazon_lists
-          ORDER BY id ASC
-        `),
-        pool.query(`
-          SELECT list_id, publisher_id
-          FROM amazon_list_publishers
-        `)
-      ]);
+      const result = await amazonOverviewCache.read(scopeKey, async () => {
+      const rawRows = await loadAmazonOverviewRows(pool, forceFresh);
+      const [pubsRes, gamesRes, snapsRes, listsRes, membershipsRes, groupsRes] = rawRows.map(result => ({ ...result }));
 
       const scopedRows = scopeCatalogRows(allowedCompIds, listsRes.rows, membershipsRes.rows, pubsRes.rows, gamesRes.rows);
       // These query result objects are request-local (not the shared overview cache).
@@ -675,19 +704,6 @@ function registerAmazonRoutes({ app, pool }) {
       // Fetch competitor groups / batches (e.g. 'Bahria' containing Trenzy + Gaminator)
       let competitorGroups = [];
       try {
-        const groupsRes = await pool.query(`
-          SELECT 
-            g.id,
-            g.name,
-            g.description,
-            COALESCE(array_agg(c.id) FILTER (WHERE c.id IS NOT NULL), '{}') AS competitor_ids,
-            COALESCE(array_agg(c.name) FILTER (WHERE c.name IS NOT NULL), '{}') AS competitor_names
-          FROM competitor_groups g
-          LEFT JOIN competitor_group_members gm ON g.id = gm.group_id
-          LEFT JOIN competitors c ON gm.competitor_id = c.id
-          GROUP BY g.id
-          ORDER BY g.name ASC
-        `);
         competitorGroups = (groupsRes.rows || []).map(row => scopeGroup(row,allowedCompIds)).filter(row=>!allowedCompIds || row.competitor_ids.length).map((row) => {
           const matchedLists = lists.filter(
             (l) => l.competitor_id && (row.competitor_ids || []).includes(Number(l.competitor_id))
@@ -731,10 +747,10 @@ function registerAmazonRoutes({ app, pool }) {
       if (allowedCompIds) {
         const permittedPubs = new Set(publishers.map(p=>Number(p.id)));
         basePayload.snapshots = basePayload.snapshots.filter(s=>permittedPubs.has(Number(s.publisher_id)));
-      } else {
-        amazonOverviewCache = {payload:basePayload,expiresAt:Date.now()+90000};
       }
-      res.json(basePayload);
+      return basePayload;
+      }, { fresh: forceFresh });
+      res.json(result);
     } catch (err) {
       console.error('[Amazon Overview Error]:', err);
       res.status(500).json({ error: 'Failed to load Amazon intelligence overview.' });

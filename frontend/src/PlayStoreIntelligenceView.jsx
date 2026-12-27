@@ -153,6 +153,7 @@ function PlayStoreIntelligenceView({
   initialSearchQuery = "",
   publisherJump, consumePublisherJump,
   onConsumeInitialSearch,
+  onActivityChange,
   isAdmin = false
 }) {
   const columns = useColumnPreferences("play");
@@ -366,6 +367,12 @@ function PlayStoreIntelligenceView({
     failedCount: 0,
     log: ""
   });
+  useEffect(() => {
+    if (isAdmin && (scanStatus.state !== "idle" || countryQueueStatus.state !== "idle")) onActivityChange?.("play", Boolean(scanStatus.running || countryQueueStatus.running || countryQueueStatus.paused));
+  }, [isAdmin, onActivityChange, scanStatus.running, countryQueueStatus.running, countryQueueStatus.paused, scanStatus.state, countryQueueStatus.state]);
+  useEffect(() => {
+    if (isAdmin && sheetImportStatus.state !== "idle") onActivityChange?.("sheet", Boolean(sheetImportStatus.running));
+  }, [isAdmin, onActivityChange, sheetImportStatus.running, sheetImportStatus.state]);
   const [countryBatchScope, setCountryBatchScope] = useState("all"); // 'all' | 'list' | 'publisher'
   const [countryBatchSkipDays, setCountryBatchSkipDays] = useState(7);
   const [countryBatchReleaseDays, setCountryBatchReleaseDays] = useState(0); // 0 = All | 7 | 14 | 30
@@ -585,6 +592,7 @@ function PlayStoreIntelligenceView({
         const liveRes = await fetcher(`${API_BASE}/api/play/live-status`);
         if (liveRes.ok) {
           const live = await liveRes.json();
+          if (disposed) return;
           const st = live.playScan || {};
           if (st.running) isActive = true;
           const scanJustFinished = wasScanRunningRef.current && !st.running;
@@ -602,6 +610,7 @@ function PlayStoreIntelligenceView({
             void loadOverview({ fresh: true });
           }
           setCountryQueueStatus(cq);
+          onActivityChange?.("play", Boolean(st.running || cq.running || cq.paused));
         } else {
           hadError = true;
         }
@@ -640,7 +649,7 @@ function PlayStoreIntelligenceView({
       clearTimeout(timerId);
       document.removeEventListener("visibilitychange", handleVisibility);
     };
-  }, [isAdmin, fetcher, loadOverview]);
+  }, [isAdmin, fetcher, loadOverview, onActivityChange]);
 
   // Live elapsed timer during active publisher scan
   useEffect(() => {
@@ -2927,7 +2936,7 @@ function PlayStoreIntelligenceView({
             phase={scanStatus.running ? scanStatus.phase : null}
             meta={`Elapsed ${formatDurationSec(elapsedSec)} · Synced ${scanStatus.totalGamesSaved || 0} · New ${scanStatus.newGamesDiscovered || 0}`}
             log={scanStatus.log}
-            progressPct={scanStatus.totalPublishers > 0 ? (scanStatus.running ? scanProgressPct : 100) : 100}
+            progressPct={scanStatus.totalPublishers > 0 ? scanProgressPct : null}
             onCancel={isAdmin ? handleCancelScan : undefined}
             cancelLabel="Abort & Save"
             onRetryFailed={
@@ -2973,7 +2982,7 @@ function PlayStoreIntelligenceView({
               sheetImportStatus.skippedExisting > 0 ? ` · Skipped ${sheetImportStatus.skippedExisting}` : ""
             }${sheetImportStatus.gamesDiscovered > 0 ? ` · Synced ${sheetImportStatus.gamesDiscovered}` : ""}`}
             log={sheetImportStatus.log}
-            progressPct={sheetProgressPct}
+            progressPct={sheetImportStatus.totalNewAccounts > 0 ? sheetProgressPct : null}
             onCancel={isAdmin ? handleCancelSheetImport : undefined}
             cancelLabel="Abort Import"
             onRetryFailed={isAdmin ? handleRetrySheetFailed : undefined}

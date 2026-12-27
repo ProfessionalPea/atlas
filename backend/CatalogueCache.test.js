@@ -1,0 +1,60 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { registerPlayStoreRoutes, invalidatePlayOverviewCache } = require('./PlayStoreIntelligence');
+const { registerAmazonRoutes, invalidateAmazonOverviewCache } = require('./AmazonIntelligence');
+
+for (const [platform, register, invalidate, expectedQueries] of [
+  ['play', registerPlayStoreRoutes, invalidatePlayOverviewCache, 9],
+  ['amazon', registerAmazonRoutes, invalidateAmazonOverviewCache, 6]
+]) {
+  test(platform + ': concurrent admin and scoped catalogues share raw reads, never scope-specific results', async () => {
+    invalidate();
+    let handler, calls = 0;
+    const noop = () => {};
+    const app = { locals: {}, use: noop, post: noop, put: noop, delete: noop, patch: noop,
+      get(path, fn) { if (path === '/api/' + platform + '/overview') handler = fn; } };
+    const pubs = [{id: 11, publisher_name: 'One', total_games: 1}, {id: 22, publisher_name: 'Two', total_games: 1}];
+    const lists = [{id: 111, competitor_id: 7, name: 'First'}, {id: 222, competitor_id: 9, name: 'Second'}];
+    const memberships = [{list_id: 111, publisher_id: 11}, {list_id: 222, publisher_id: 22}];
+    const games = pubs.map(p => ({id: p.id, publisher_id: p.id, publisher_name: p.publisher_name,
+      title: 'Example ' + p.id, package_name: 'com.example.game' + p.id, asin: 'asin' + p.id}));
+    const groups = [{id: 123, name: 'Group', competitor_ids: [7,9], competitor_names: ['First','Second']}];
+    const pool = {async query(sql) {
+      calls++;
+      if (sql.includes('FROM competitor_groups')) return {rows: groups};
+      if (sql.includes('FROM account_games') || sql.includes('FROM amazon_games')) return {rows: games};
+      if (sql.includes('FROM ' + platform + '_list_publishers')) return {rows: memberships};
+      if (sql.includes('FROM ' + platform + '_publishers')) return {rows: pubs};
+      if (sql.includes('FROM ' + platform + '_lists')) return {rows: lists};
+      if (sql.includes('FROM ' + platform + '_scan_snapshots')) return {rows: [{publisher_id: 11},{publisher_id: 22}]};
+      return {rows: []};
+    }};
+    register({app,pool});
+    async function call(user, query = {}, etag) {
+      const result = {status: 200, headers: {}};
+      const res = {set(k,v){result.headers[k]=v;return this;},status(s){result.status=s;return this;},
+        json(body){result.body=body;return this;},end(){return this;}};
+      await handler({user,query,get(){return etag;}},res);
+      assert.equal(result.status, 200, JSON.stringify(result.body));
+      return result;
+    }
+    const reader = ids => ({role:'view-only',permissions:{allowedCompetitorIds:ids}});
+    const admin = {role:'admin'};
+    const [one, all, two, invalid] = await Promise.all([call(reader([7])),call(admin),call(reader([9])),call(reader(['bad']))]);
+    assert.equal(calls,expectedQueries);
+    for (const [result, expected] of [[one,[11]],[two,[22]],[all,[11,22]],[invalid,[]]]) {
+      assert.deepEqual(result.body.publishers.map(p=>p.id),expected);
+      assert.deepEqual(result.body.games.map(g=>g.publisher_id),expected);
+      assert.equal(result.body.summary.totalGames,expected.length);
+    }
+    assert.deepEqual(one.body.competitorGroups[0].competitor_ids,[7]);
+    assert.deepEqual(two.body.competitorGroups[0].competitor_names,['Second']);
+    assert.equal((await call(admin)).body.games.length,2);
+    assert.equal(calls,expectedQueries);
+    assert.equal((await call(admin,{fresh:'1'},all.headers.ETag)).body.games.length,2);
+    assert.equal(calls,expectedQueries*2);
+    invalidate();
+    assert.equal((await call(reader([9]))).body.games.length,1);
+    assert.equal(calls,expectedQueries*3);
+  });
+}

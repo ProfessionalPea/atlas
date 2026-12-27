@@ -1,3 +1,4 @@
+const { createVersionedReadCache, catalogueScopeKey } = require('./VersionedReadCache');
 const { allowedIds, scopeCatalogRows, scopeGroup, canReadGame, canSaveLookup } = require('./AccessPolicy');
 const fs = require('fs');
 const path = require('path');
@@ -2756,15 +2757,18 @@ async function processCountryBatchLoop(pool) {
 }
 
 // In-memory TTL cache for /api/play/overview so repeated tab switches and page reloads respond in <5ms
-let playOverviewCache = { payload: null, expiresAt: 0 };
+const playOverviewCache = createVersionedReadCache();
+const playOverviewRows = createVersionedReadCache({ maxEntries: 1 });
 let playCatalogueVersion = Date.now();
 const playCacheInvalidators = new Set();
 function registerPlayCacheInvalidator(fn) {
   if (typeof fn === 'function') playCacheInvalidators.add(fn);
 }
 function invalidatePlayOverviewCache(options = {}) {
-  playOverviewCache = { payload: null, expiresAt: 0 };
-  playCatalogueVersion = Date.now();
+  playOverviewCache.invalidate();
+  playOverviewRows.invalidate();
+  schedulePlayWarmup();
+  playCatalogueVersion = Math.max(Date.now(), playCatalogueVersion + 1);
   if (options?.cascade !== false) {
     for (const fn of playCacheInvalidators) {
       try {
@@ -2822,7 +2826,140 @@ function checkLookupRateLimit(req, bucket, maxPerMin) {
   return true;
 }
 
+let playWarmPool = null;
+let playWarmTimer = null;
+function loadPlayOverviewRows(pool, forceFresh = false) {
+  return playOverviewRows.read("raw", () => Promise.all([
+        pool.query(`
+          SELECT *
+          FROM play_publishers
+          ORDER BY total_games DESC, total_installs DESC, publisher_name ASC
+        `),
+        pool.query(`
+          SELECT *
+          FROM play_lists
+          ORDER BY id ASC
+        `),
+        pool.query(`
+          SELECT list_id, publisher_id
+          FROM play_list_publishers
+        `),
+        pool.query(`
+          SELECT
+            ag.account_id AS publisher_id,
+            p.publisher_name,
+            g.id,
+            g.package_name,
+            g.title,
+            g.category,
+            g.subcategories,
+            g.rating,
+            g.ratings_count,
+            g.icon,
+            g.installs,
+            g.installs_tier,
+            g.min_installs,
+            g.real_installs,
+            g.installs_delta_1d,
+            g.released,
+            g.release_date::text AS release_date,
+            g.original_release_date::text AS original_release_date,
+            g.last_updated_date::text AS last_updated_date,
+            g.updated,
+            g.is_paid,
+            g.price,
+            g.currency,
+            g.price_text,
+            g.ad_count,
+            g.card_status,
+            g.developer_id,
+            g.developer_name,
+            g.first_seen_at,
+            g.last_seen_at,
+            COALESCE(g.campaign_active, false) AS campaign_active,
+            g.campaign_source,
+            g.release_status,
+            g.price_status,
+            g.monetization_hint,
+            g.monetization_hint_evidence,
+            g.manual_price_status,
+            g.manual_price_note,
+            g.manual_price_by,
+            COALESCE(g.is_suspended, false) AS is_suspended,
+            g.suspended_at,
+            COALESCE(g.was_previously_suspended, false) AS was_previously_suspended,
+            g.republished_at,
+            COALESCE(g.republish_count, 0) AS republish_count,
+            g.last_suspended_at
+          FROM account_games ag
+          JOIN play_publishers p ON p.id = ag.account_id
+          JOIN games g ON g.id = ag.game_id
+          ORDER BY COALESCE(g.is_suspended, false) ASC, COALESCE(g.real_installs, g.min_installs, 0) DESC, COALESCE(g.ratings_count, 0) DESC, g.title ASC
+        `),
+        pool.query(`
+          SELECT *
+          FROM play_scan_snapshots
+          ORDER BY scanned_at DESC
+          LIMIT 10
+        `),
+        pool.query(`
+          SELECT DISTINCT ON (package_name)
+            id AS scan_id,
+            package_name,
+            live_count,
+            preregister_count,
+            early_access_count,
+            unavailable_count,
+            unknown_count,
+            completed_at
+          FROM package_country_scans
+          WHERE status = 'complete'
+          ORDER BY package_name, id DESC
+        `),
+        pool.query(`
+          SELECT DISTINCT ON (package_name)
+            package_name,
+            old_value AS previous_title,
+            changed_at
+          FROM game_change_logs
+          WHERE field_name = 'title'
+          ORDER BY package_name, changed_at DESC
+        `).catch(() => ({ rows: [] })),
+        pool.query(`
+          SELECT package_name,
+                 ARRAY_AGG(real_installs ORDER BY snapshot_date ASC) AS pts
+          FROM app_install_history
+          WHERE snapshot_date >= CURRENT_DATE - 7
+            AND real_installs IS NOT NULL
+          GROUP BY package_name
+        `).catch(() => ({ rows: [] })),
+        pool.query(`
+          SELECT
+            g.id,
+            g.name,
+            g.description,
+            COALESCE(array_agg(c.id) FILTER (WHERE c.id IS NOT NULL), '{}') AS competitor_ids,
+            COALESCE(array_agg(c.name) FILTER (WHERE c.name IS NOT NULL), '{}') AS competitor_names
+          FROM competitor_groups g
+          LEFT JOIN competitor_group_members gm ON g.id = gm.group_id
+          LEFT JOIN competitors c ON gm.competitor_id = c.id
+          GROUP BY g.id
+          ORDER BY g.name ASC
+        `).catch(() => ({ rows: [] }))
+      ]), { fresh: forceFresh });
+}
+function schedulePlayWarmup() {
+  if (!playWarmPool) return;
+  clearTimeout(playWarmTimer);
+  playWarmTimer = setTimeout(() => {
+    void loadPlayOverviewRows(playWarmPool).catch(err => console.warn('[Play catalogue warmup]', err.message));
+  }, 30000);
+  playWarmTimer.unref?.();
+}
+
 function registerPlayStoreRoutes({ app, pool }) {
+  playWarmPool = pool;
+  schedulePlayWarmup();
   // Invalidate overview cache automatically whenever any Play Store mutation runs
   app.use('/api/play', (req, res, next) => {
     if (req.method !== 'GET' && req.method !== 'OPTIONS') {
@@ -3098,9 +3235,7 @@ function registerPlayStoreRoutes({ app, pool }) {
       const ids = allowedIds(req.user);
       const allowedCompIds = ids === null ? null : new Set(ids);
 
-      const scopeKey = allowedCompIds && allowedCompIds.size > 0
-        ? [...allowedCompIds].sort((a, b) => a - b).join(',')
-        : 'all';
+      const scopeKey = catalogueScopeKey(allowedCompIds);
       const clientEtag = req.get('if-none-match');
       const currentEtag = `W/"play-${playCatalogueVersion}-${scopeKey}"`;
       if (!allowedCompIds) {
@@ -3115,115 +3250,9 @@ function registerPlayStoreRoutes({ app, pool }) {
         return res.status(304).end();
       }
 
-      if (!allowedCompIds && !forceFresh && playOverviewCache.payload && playOverviewCache.expiresAt > Date.now()) {
-        return res.json(playOverviewCache.payload);
-      }
-
-      const [pubsRes, listsRes, membershipsRes, gamesRes, snapsRes, countryLatestRes, titleChangesRes, sparklineRes] = await Promise.all([
-        pool.query(`
-          SELECT *
-          FROM play_publishers
-          ORDER BY total_games DESC, total_installs DESC, publisher_name ASC
-        `),
-        pool.query(`
-          SELECT *
-          FROM play_lists
-          ORDER BY id ASC
-        `),
-        pool.query(`
-          SELECT list_id, publisher_id
-          FROM play_list_publishers
-        `),
-        pool.query(`
-          SELECT
-            ag.account_id AS publisher_id,
-            p.publisher_name,
-            g.id,
-            g.package_name,
-            g.title,
-            g.category,
-            g.subcategories,
-            g.rating,
-            g.ratings_count,
-            g.icon,
-            g.installs,
-            g.installs_tier,
-            g.min_installs,
-            g.real_installs,
-            g.installs_delta_1d,
-            g.released,
-            g.release_date::text AS release_date,
-            g.original_release_date::text AS original_release_date,
-            g.last_updated_date::text AS last_updated_date,
-            g.updated,
-            g.is_paid,
-            g.price,
-            g.currency,
-            g.price_text,
-            g.ad_count,
-            g.card_status,
-            g.developer_id,
-            g.developer_name,
-            g.first_seen_at,
-            g.last_seen_at,
-            COALESCE(g.campaign_active, false) AS campaign_active,
-            g.campaign_source,
-            g.release_status,
-            g.price_status,
-            g.monetization_hint,
-            g.monetization_hint_evidence,
-            g.manual_price_status,
-            g.manual_price_note,
-            g.manual_price_by,
-            COALESCE(g.is_suspended, false) AS is_suspended,
-            g.suspended_at,
-            COALESCE(g.was_previously_suspended, false) AS was_previously_suspended,
-            g.republished_at,
-            COALESCE(g.republish_count, 0) AS republish_count,
-            g.last_suspended_at
-          FROM account_games ag
-          JOIN play_publishers p ON p.id = ag.account_id
-          JOIN games g ON g.id = ag.game_id
-          ORDER BY COALESCE(g.is_suspended, false) ASC, COALESCE(g.real_installs, g.min_installs, 0) DESC, COALESCE(g.ratings_count, 0) DESC, g.title ASC
-        `),
-        pool.query(`
-          SELECT *
-          FROM play_scan_snapshots
-          ORDER BY scanned_at DESC
-          LIMIT 10
-        `),
-        pool.query(`
-          SELECT DISTINCT ON (package_name)
-            id AS scan_id,
-            package_name,
-            live_count,
-            preregister_count,
-            early_access_count,
-            unavailable_count,
-            unknown_count,
-            completed_at
-          FROM package_country_scans
-          WHERE status = 'complete'
-          ORDER BY package_name, id DESC
-        `),
-        pool.query(`
-          SELECT DISTINCT ON (package_name)
-            package_name,
-            old_value AS previous_title,
-            changed_at
-          FROM game_change_logs
-          WHERE field_name = 'title'
-          ORDER BY package_name, changed_at DESC
-        `).catch(() => ({ rows: [] })),
-        pool.query(`
-          SELECT package_name,
-                 ARRAY_AGG(real_installs ORDER BY snapshot_date ASC) AS pts
-          FROM app_install_history
-          WHERE snapshot_date >= CURRENT_DATE - 7
-            AND real_installs IS NOT NULL
-          GROUP BY package_name
-        `).catch(() => ({ rows: [] }))
-      ]);
+      const result = await playOverviewCache.read(scopeKey, async () => {
+      const rawRows = await loadPlayOverviewRows(pool, forceFresh);
+      const [pubsRes, listsRes, membershipsRes, gamesRes, snapsRes, countryLatestRes, titleChangesRes, sparklineRes, groupsRes] = rawRows.map(result => ({ ...result }));
 
       const sparklineByPkg = new Map();
       for (const r of sparklineRes?.rows || []) {
@@ -3424,19 +3453,6 @@ function registerPlayStoreRoutes({ app, pool }) {
       // Fetch competitor groups / batches (e.g. 'Bahria' containing Trenzy + Gaminator)
       let competitorGroups = [];
       try {
-        const groupsRes = await pool.query(`
-          SELECT 
-            g.id,
-            g.name,
-            g.description,
-            COALESCE(array_agg(c.id) FILTER (WHERE c.id IS NOT NULL), '{}') AS competitor_ids,
-            COALESCE(array_agg(c.name) FILTER (WHERE c.name IS NOT NULL), '{}') AS competitor_names
-          FROM competitor_groups g
-          LEFT JOIN competitor_group_members gm ON g.id = gm.group_id
-          LEFT JOIN competitors c ON gm.competitor_id = c.id
-          GROUP BY g.id
-          ORDER BY g.name ASC
-        `);
         competitorGroups = (groupsRes.rows || []).map(row => scopeGroup(row,allowedCompIds)).filter(row=>!allowedCompIds || row.competitor_ids.length).map((row) => {
           const matchedLists = lists.filter(
             (l) => l.competitor_id && (row.competitor_ids || []).includes(Number(l.competitor_id))
@@ -3480,10 +3496,11 @@ function registerPlayStoreRoutes({ app, pool }) {
       };
       if (allowedCompIds) {
         payload.snapshots = [];
-        return res.json(payload);
+        return payload;
       }
-      playOverviewCache = {payload,expiresAt: Date.now()+90000};
-      res.json(payload);
+      return payload;
+      }, { fresh: forceFresh });
+      res.json(result);
     } catch (err) {
       console.error('[Play Overview Error]:', err);
       res.status(500).json({ error: 'Failed to load Play Store intelligence overview.' });

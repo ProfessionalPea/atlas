@@ -107,108 +107,50 @@ export function ScanProgressBanner({
   onDismiss = null,
   actionsExtra = null
 }) {
+  const knownProgress = progressPct != null && Number.isFinite(Number(progressPct));
   const clampedPct = Math.min(100, Math.max(0, Number(progressPct) || 0));
-  const isError = state === "error";
+  const paused = state === "paused";
+  const ongoing = running || paused;
+  const tone = state === "error" ? "danger" : paused || failedCount > 0 ? "warning" : state === "cancelled" ? "neutral" : running ? "running" : state === "complete" ? "success" : "neutral";
+  const icon = tone === "danger" ? "warning" : paused ? "pause_circle" : state === "cancelled" ? "stop_circle" : running ? "refresh" : tone === "warning" ? "warning" : "check_circle";
+  const metrics = typeof meta === "string" ? meta.split(" · ") : null;
 
   return (
-    <div className="bg-surface-solid border border-border-subtle rounded-xl p-4 flex flex-col gap-3">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-start gap-2.5 min-w-0">
-          {running ? (
-            <span className="mt-1.5 w-2 h-2 rounded-full bg-accent animate-pulse shrink-0" aria-hidden="true" />
-          ) : (
-            <AtlasIcon
-              name={
-                isError
-                  ? "warning"
-                  : state === "paused"
-                  ? "pause_circle"
-                  : state === "cancelled"
-                  ? "stop_circle"
-                  : "check_circle"
-              }
-              size={16}
-              className={`mt-0.5 ${
-                isError
-                  ? "text-sem-danger"
-                  : state === "paused"
-                  ? "text-sem-warning"
-                  : state === "cancelled"
-                  ? "text-text-muted"
-                  : "text-sem-success"
-              }`}
-            />
-          )}
-          <div className="min-w-0 flex-1">
-            <div className="text-[13px] font-medium text-text-main flex flex-wrap items-center gap-2">
-              <span>{title}</span>
-              {phase && (
-                <Badge tone={isError ? "danger" : running ? "accent" : "neutral"}>
-                  {String(phase).replace(/_/g, " ")}
-                </Badge>
-              )}
-              {meta && (
-                <span className="text-xs font-mono text-text-muted">{meta}</span>
-              )}
-            </div>
-            {log && (
-              <div className="text-xs text-text-muted font-mono truncate mt-1" title={log}>
-                {log}
-              </div>
-            )}
+    <section className="atlas-scan-activity" data-tone={tone} data-running={ongoing}>
+      <div className="atlas-scan-heading">
+        <div className="atlas-scan-icon" aria-hidden="true"><AtlasIcon name={icon} size={21} /></div>
+        <div className="min-w-0 flex-1">
+          <div className="atlas-scan-title">{title}
+            {phase && ongoing && <Badge tone={paused ? "warning" : "neutral"}>{String(phase).replace(/_/g, " ")}</Badge>}
           </div>
+          {meta && <div className="atlas-scan-meta">{metrics ? metrics.map((metric, i) => <span key={i}>{metric}</span>) : meta}</div>}
         </div>
-
-        <div className="flex items-center gap-2 shrink-0">
+        {ongoing && <span className="atlas-scan-percent tabular-nums">{knownProgress ? Math.round(clampedPct) + "%" : paused ? "Paused" : "Working…"}</span>}
+        <div className="atlas-scan-actions">
           {actionsExtra}
           {!running && failedCount > 0 && typeof onRetryFailed === "function" && (
-            <button
-              type="button"
-              disabled={retryDisabled}
-              onClick={onRetryFailed}
-              className="h-8 px-3 rounded-lg atlas-badge-warning border text-xs font-medium inline-flex items-center gap-1.5 hover:opacity-90 disabled:opacity-50"
-            >
-              <AtlasIcon name="refresh" size={14} />
-              Retry Failed ({failedCount})
+            <button type="button" disabled={retryDisabled} onClick={onRetryFailed} className="h-8 px-3 rounded-lg atlas-badge-warning border text-xs font-medium inline-flex items-center gap-1.5 hover:opacity-90 disabled:opacity-50">
+              <AtlasIcon name="refresh" size={14} /> Retry Failed ({failedCount})
             </button>
           )}
           {running && typeof onCancel === "function" && (
-            <button
-              type="button"
-              onClick={onCancel}
-              className="h-8 px-3 rounded-lg atlas-badge-danger border text-xs font-medium hover:opacity-90"
-            >
-              {cancelLabel}
-            </button>
+            <button type="button" onClick={onCancel} className="h-8 px-3 rounded-lg atlas-badge-danger border text-xs font-medium hover:opacity-90">{cancelLabel}</button>
           )}
-          {!running && typeof onDismiss === "function" && (
-            <button
-              type="button"
-              onClick={onDismiss}
-              aria-label="Dismiss banner"
-              className="h-8 w-8 rounded-lg hover:bg-input-bg text-text-muted hover:text-text-main flex items-center justify-center"
-            >
+          {!ongoing && typeof onDismiss === "function" && (
+            <button type="button" onClick={onDismiss} aria-label="Dismiss banner" className="h-8 w-8 rounded-lg hover:bg-input-bg text-text-muted hover:text-text-main flex items-center justify-center">
               <AtlasIcon name="close" size={15} />
             </button>
           )}
         </div>
       </div>
-
-      <div className="w-full h-1.5 rounded-full bg-input-bg overflow-hidden" role="progressbar" aria-label={title || "Scan progress"} aria-valuemin={0} aria-valuemax={100} aria-valuenow={running || state === "paused" ? clampedPct : 100}>
-        <div
-          style={{ transform: `scaleX(${(running || state === "paused" ? clampedPct : 100) / 100})` }}
-          className={`h-full w-full origin-left motion-safe:transition-transform duration-300 ${
-            isError
-              ? "bg-sem-danger"
-              : state === "paused"
-              ? "bg-sem-warning"
-              : running
-              ? "bg-btn-primary"
-              : "bg-sem-success"
-          }`}
-        />
-      </div>
-    </div>
+      {ongoing && <div className="atlas-scan-track" role="progressbar" aria-label={title || "Scan progress"} aria-valuemin={0} aria-valuemax={100} {...(knownProgress ? { "aria-valuenow": Math.round(clampedPct) } : {})}>
+        <div className="atlas-scan-fill" style={{ transform: `scaleX(${knownProgress ? clampedPct / 100 : 0})` }} />
+      </div>}
+      {log && <details className="atlas-scan-details" open={tone === "danger" ? true : undefined}>
+        <summary><AtlasIcon name="expand_more" size={14} /> Scan details</summary>
+        <p className="break-words">{log}</p>
+      </details>}
+    </section>
   );
 }
 
