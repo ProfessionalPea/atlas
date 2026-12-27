@@ -11,7 +11,7 @@ import AppearanceMenu from "./components/ui/AppearanceMenu.jsx";
 import { StudioBar, CommandPalette } from "./components/ui/StudioFlow";
 import { RecentContext, StudioContext } from "./components/ui/StudioContext";
 import { Badge, KpiStrip, PageHeader, WorkspaceSkeleton } from "./components/ui/UiPrimitives.jsx";
-import { getCachedCatalogue, getMemoryCatalogue, setCachedCatalogue, setCacheScope, purgeSessionCache } from "./lib/atlasCache.js";
+import { getCachedCatalogue, getMemoryCatalogue, setCachedCatalogue, setCacheScope, setPreferenceOwner, purgeSessionCache } from "./lib/atlasCache.js";
 import {
   TAB_TO_PATH,
   resolveTabFromPath,
@@ -955,7 +955,7 @@ function App() {
     // cleared immediately. Reload drops every in-memory data snapshot.
     let revoke;
     if(outgoing&&token)revoke=atlasFetch(`${API_BASE}/api/auth/logout`,{method:"POST",headers:{"x-atlas-token":token,"ngrok-skip-browser-warning":"true"},signal:AbortSignal.timeout(2000)}).catch(()=>null);
-    const purge=purgeSessionCache();
+    const purge=purgeSessionCache();setPreferenceOwner(null);
     responseEtagCache.clear();
     for(const key of [AUTH_TOKEN_KEY,AUTH_USER_KEY,"atlas_latest_packages","atlas_latest_ad_counts","atlas_latest_ad_counts_by_competitor","atlas_latest_target_name","atlas_latest_comp_id","atlas_has_latest_scan","atlas_last_scan_time",COUNTRY_SCAN_JOB_KEY,COUNTRY_SCAN_ANNOUNCED_KEY])localStorage.removeItem(key);
     setAuthToken(null);setCurrentUser(null);setCheckingSession(true);
@@ -977,7 +977,7 @@ function App() {
       .then(async res=>{if(!res.ok)throw new Error("Session invalid");return res.json();})
       .then(data=>{
         if(cancelled||logoutPending.current||!data.user)return;
-        setCacheScope(data.cacheScope||crypto.randomUUID());
+        setCacheScope(data.cacheScope||crypto.randomUUID());setPreferenceOwner(data.user);
         localStorage.setItem(AUTH_USER_KEY,JSON.stringify(data.user));
         setCurrentUser(data.user);setAuthToken(token);
       }).catch(()=>{if(!cancelled&&!logoutPending.current){localStorage.removeItem(AUTH_TOKEN_KEY);localStorage.removeItem(AUTH_USER_KEY);setLoginError("Please sign in to continue.");}})
@@ -1419,7 +1419,7 @@ function App() {
 
       if(!res.token||!res.user)throw new Error("Invalid session response.");
       responseEtagCache.clear();
-      setCacheScope(res.cacheScope||crypto.randomUUID());
+      setCacheScope(res.cacheScope||crypto.randomUUID());setPreferenceOwner(res.user);
       localStorage.setItem(AUTH_TOKEN_KEY, res.token);
       localStorage.setItem(AUTH_USER_KEY, JSON.stringify(res.user));
       setAuthToken(res.token);
@@ -2949,11 +2949,11 @@ function App() {
             <AnimatePresence>
               {activeDropdown === "globalSearch" && globalSearchQuery.trim().length >= 2 && (
                 <motion.div
-                  initial={{ opacity: 0, y: -4, scale: 0.99 }}
+                  initial={{ opacity: 0, y: -4, scale: 0.985 }}
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   exit={{ opacity: 0, y: -4, scale: 0.99 }}
                   transition={{ duration: 0.12 }}
-                  className="absolute top-11 left-0 right-0 bg-surface-solid border border-border-subtle rounded-xl shadow-lg overflow-hidden z-[70]"
+                  className="atlas-global-results absolute top-11 left-0 right-0 bg-surface-solid border border-border-subtle rounded-xl shadow-lg overflow-hidden z-[70]"
                 >
                   {globalSearchResultCount === 0 ? (
                     <div className="px-4 py-7 text-center text-[13px] text-text-muted">
@@ -5071,7 +5071,7 @@ function App() {
             onTokenUpdated={(newToken, updatedUser, cacheScope) => {
               responseEtagCache.clear();setCacheScope(cacheScope||crypto.randomUUID());setAuthToken(newToken);
               if (updatedUser) {
-                setCurrentUser(updatedUser);
+                setPreferenceOwner(updatedUser);setCurrentUser(updatedUser);
                 localStorage.setItem(AUTH_USER_KEY, JSON.stringify(updatedUser));
               }
             }}

@@ -4,6 +4,15 @@ const DB_VERSION = 2;
 const STORE_NAME = "catalogues";
 export const CACHE_SCHEMA_VERSION = 3;
 let activeScope = null;
+let preferenceOwner = null;
+const preferenceFields = new Set(["appTypeFilter","selectedListId","selectedPublisher","selectedPricing","selectedStatus","sortBy","dateBasisV2","dateBasis","durationPreset","customStartDate","customEndDate","includeUnknownDates","windowRange","appType","competitorId","activeSubTab","trendMode","showSingleCompetitor","genreMode","genreSignalFilter"]);
+export function setPreferenceOwner(user) {
+  // Only a server-verified account and its permission set may own defaults.
+  const ids = user?.permissions?.allowedCompetitorIds;
+  const tabs = user?.permissions?.allowedTabs;
+  preferenceOwner = user?.id ? `atlas_filters_v1:${user.id}:${user.role}:${(ids || []).map(Number).sort((a,b)=>a-b).join(",")}:${(tabs || []).slice().sort().join(",")}` : null;
+}
+const preferenceKey = key => preferenceOwner && ["play_view","amazon_view","summary_view_v2","summary_view"].includes(key) ? preferenceOwner + ":" + key : null;
 export function setCacheScope(scope) { if(scope !== activeScope){activeScope=scope||null;memoryCatalogueCache.clear();viewUiStateCache.clear();} }
 const scopedKey=key=>activeScope?activeScope+":"+key:null;
 
@@ -24,15 +33,21 @@ export function markCatalogueValidated(key) {
 }
 
 export function getViewUiState(key, defaults = {}) {
+  const diskKey = preferenceKey(key);
   key = scopedKey(key); if (!key) return {...defaults};
+  let disk = {};
+  if (diskKey) try { const value=JSON.parse(localStorage.getItem(diskKey)||"{}"); if(value && typeof value==="object" && !Array.isArray(value)) disk=Object.fromEntries(Object.entries(value).filter(([k,v])=>preferenceFields.has(k)&&["string","number","boolean"].includes(typeof v))); } catch {}
   const saved = viewUiStateCache.get(key);
-  return saved ? { ...defaults, ...saved } : { ...defaults };
+  return { ...defaults, ...disk, ...saved };
 }
 
 export function setViewUiState(key, partial) {
+  const diskKey=preferenceKey(key);
   key = scopedKey(key); if (!key) return;
   const prev = viewUiStateCache.get(key) || {};
-  viewUiStateCache.set(key, { ...prev, ...partial });
+  const next={ ...prev, ...partial };
+  viewUiStateCache.set(key,next);
+  if(diskKey) try { const sanitized=Object.fromEntries(Object.entries(next).filter(([k,v])=>preferenceFields.has(k)&&["string","number","boolean"].includes(typeof v)&&String(v).length<80));const serialized=JSON.stringify(sanitized);if(localStorage.getItem(diskKey)!==serialized)localStorage.setItem(diskKey,serialized); } catch {}
 }
 
 let dbPromise = null;
