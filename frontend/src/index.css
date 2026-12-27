@@ -3,142 +3,71 @@
 @tailwind utilities;
 
 @layer base {
-  /* ---------------------------------------------------------------------------
-     1. LIGHT THEME — WARM PAPER (default light)
-     Calm stone-tinted canvas paired with pure crisp white data surfaces.
-     --------------------------------------------------------------------------- */
+  /* Atlas Studio · Warm Paper / Midnight, one coral accent. Shared by portals. */
   :root,
   html[data-theme="light-warm"] {
-    --bg-base: 244 239 230;         /* #F4EFE6 */
-    --surface-solid: 253 251 247;   /* #FDFBF7 */
-    --surface-glass: 249 245 238;   /* #F9F5EE */
-    --input-bg: 236 229 218;        /* #ECE5DA */
-
-    --text-main: 32 28 23;          /* #201C17 */
-    --text-muted: 100 92 81;        /* #645C51 */
-    --border-subtle: 222 213 199;   /* #DED5C7 */
-    --border-strong: 199 188 171;   /* #C7BCAB */
-
-    --sem-success: 4 108 78;        /* #046C4E */
-    --sem-warning: 146 64 14;       /* #92400E */
-    --sem-danger: 185 28 28;        /* #B91C1C */
-
+    --bg-base: 250 244 235;
+    --surface-solid: 255 253 249;
+    --surface-glass: 249 245 238;
+    --input-bg: 239 232 221;
+    --text-main: 23 25 39;
+    --text-muted: 92 88 98;
+    --border-subtle: 227 219 210;
+    --border-strong: 199 188 171;
+    --btn-primary: 177 61 49;
+    --btn-primary-hover: 151 48 39;
+    --btn-primary-fg: 255 255 255;
+    --accent: 176 54 43;
+    --link: var(--accent);
+    --electric-blue: var(--accent);
+    --primary-container: 255 226 217;
+    --on-primary-container: 133 40 31;
+    --sem-success: 4 108 78;
+    --sem-warning: 146 64 14;
+    --sem-danger: 185 28 28;
     --border-main: 1px;
     --border-thin: 1px;
     --radius-main: 12px;
     --radius-sm: 8px;
-
-    --shadow-main: 0 1px 2px rgba(24, 24, 27, 0.05), 0 8px 20px rgba(24, 24, 27, 0.04);
-    --shadow-hover: 0 2px 4px rgba(24, 24, 27, 0.06), 0 12px 24px rgba(24, 24, 27, 0.06);
-    --shadow-sm: 0 1px 2px rgba(24, 24, 27, 0.04);
-    --shadow-sm-hover: 0 2px 6px rgba(24, 24, 27, 0.06);
+    --shadow-main: 0 1px 2px #18181b0d, 0 8px 20px #18181b0a;
+    --shadow-hover: 0 2px 4px #18181b0f, 0 12px 24px #18181b0f;
+    --shadow-sm: 0 1px 2px #18181b0a;
+    --shadow-sm-hover: 0 2px 6px #18181b0f;
     --translate-x: 0px;
     --translate-y: 0px;
-
+    --overlay-shadow: 0 6px 18px #181b2920, 0 24px 68px #181b2926;
+    --dialog-tint: 250 124 104;
+    --motion-ease: cubic-bezier(.2,.8,.2,1);
+    --motion-quick: 140ms;
+    --motion-standard: 200ms;
     color-scheme: light;
   }
 
-  /* ---------------------------------------------------------------------------
-     2. LIGHT THEME — CRISP NEUTRAL (Linear/Stripe neutral cool-gray/white)
-     --------------------------------------------------------------------------- */
-  html[data-theme="light-crisp"] {
-    --bg-base: 248 249 250;         /* #F8F9FA */
-    --surface-solid: 255 255 255;   /* #FFFFFF */
-    --surface-glass: 248 249 251;   /* #F8F9FB */
-    --input-bg: 241 243 245;        /* #F1F3F5 */
-
-    --text-main: 17 24 39;          /* #111827 */
-    --text-muted: 91 100 114;       /* #5B6472 */
-    --border-subtle: 226 230 235;   /* #E2E6EB */
-    --border-strong: 203 210 218;   /* #CBD2DA */
-
-    --sem-success: 4 120 87;
-    --sem-warning: 146 64 14;
-    --sem-danger: 185 28 28;
-
-    --shadow-main: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 20px rgba(15, 23, 42, 0.04);
-    --shadow-hover: 0 2px 4px rgba(15, 23, 42, 0.06), 0 12px 24px rgba(15, 23, 42, 0.06);
-    --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
-    --shadow-sm-hover: 0 2px 6px rgba(15, 23, 42, 0.06);
-
-    color-scheme: light;
-  }
-
-  /* ---------------------------------------------------------------------------
-     3. DARK THEME — GRAPHITE (Neutral dark charcoal, zero aurora/glow)
-     --------------------------------------------------------------------------- */
   .dark,
   html[data-theme="dark"] {
-    --bg-base: 17 18 20;            /* #111214 */
-    --surface-solid: 24 25 28;      /* #18191C */
-    --surface-glass: 29 31 35;      /* #1D1F23 */
-    --input-bg: 33 35 40;           /* #212328 */
-
-    --text-main: 241 243 245;       /* #F1F3F5 */
-    --text-muted: 152 158 168;      /* #989EA8 */
-    --border-subtle: 43 46 53;      /* #2B2E35 */
-    --border-strong: 58 62 71;      /* #3A3E47 */
-
-    --sem-success: 52 211 153;      /* #34D399 */
-    --sem-warning: 251 191 36;      /* #FBBF24 */
-    --sem-danger: 248 113 113;      /* #F87171 */
-
-    --shadow-main: 0 1px 2px rgba(0, 0, 0, 0.32), 0 10px 26px rgba(0, 0, 0, 0.28);
-    --shadow-hover: 0 2px 6px rgba(0, 0, 0, 0.42), 0 14px 30px rgba(0, 0, 0, 0.35);
-    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.24);
-    --shadow-sm-hover: 0 2px 6px rgba(0, 0, 0, 0.34);
-
+    --bg-base: 16 18 30;          /* Midnight #10121E */
+    --surface-solid: 24 27 41;    /* #181B29 */
+    --surface-glass: 29 32 48;
+    --input-bg: 34 38 53;         /* #222635 */
+    --text-main: 241 242 249;
+    --text-muted: 170 177 195;
+    --border-subtle: 52 57 75;      /* #34394B */
+    --border-strong: 75 81 104;
+    --btn-primary: 255 135 117;
+    --btn-primary-hover: 255 164 150;
+    --btn-primary-fg: 16 18 30;
+    --accent: 255 155 140;
+    --primary-container: 75 42 45;
+    --on-primary-container: 255 193 178;
+    --sem-success: 52 211 153;
+    --sem-warning: 251 191 36;
+    --sem-danger: 248 113 113;
+    --shadow-main: 0 1px 2px #0005, 0 10px 26px #0004;
+    --shadow-hover: 0 2px 6px #0006, 0 14px 30px #0005;
+    --shadow-sm: 0 1px 2px #0004;
+    --shadow-sm-hover: 0 2px 6px #0005;
+    --overlay-shadow: 0 9px 28px #06071180, 0 30px 80px #06071170;
     color-scheme: dark;
-  }
-
-  /* ---------------------------------------------------------------------------
-     4. ACCENT PALETTES: ATLAS COBALT (default) & EDITORIAL MONOCHROME
-     Strictly 1 accent per UI. Accessible contrast on all 3 themes.
-     --------------------------------------------------------------------------- */
-  :root,
-  html[data-accent="cobalt"] {
-    --btn-primary: 29 78 216;       /* #1D4ED8 */
-    --btn-primary-hover: 30 64 175; /* #1E40AF */
-    --btn-primary-fg: 255 255 255;  /* #FFFFFF */
-    --accent: 29 78 216;            /* #1D4ED8 */
-    --electric-blue: 29 78 216;
-    --link: 29 78 216;
-    --primary-container: 232 240 254;
-    --on-primary-container: 30 64 175;
-  }
-
-  .dark,
-  html.dark[data-accent="cobalt"] {
-    --btn-primary: 37 99 235;       /* #2563EB */
-    --btn-primary-hover: 59 130 246;/* #3B82F6 */
-    --btn-primary-fg: 255 255 255;
-    --accent: 96 165 250;           /* #60A5FA (7.4:1 on #18191C) */
-    --electric-blue: 96 165 250;
-    --link: 96 165 250;
-    --primary-container: 30 41 59;  /* Calm deep slate blue fill */
-    --on-primary-container: 147 197 253;
-  }
-
-  html[data-accent="mono"] {
-    --btn-primary: 24 24 27;        /* #18181B */
-    --btn-primary-hover: 39 39 42;  /* #27272A */
-    --btn-primary-fg: 255 255 255;
-    --accent: 24 24 27;
-    --electric-blue: 29 78 216;     /* Links & semantic telemetry accents */
-    --link: 29 78 216;
-    --primary-container: 229 229 232;
-    --on-primary-container: 24 24 27;
-  }
-
-  html.dark[data-accent="mono"] {
-    --btn-primary: 241 243 245;     /* #F1F3F5 */
-    --btn-primary-hover: 217 220 225;
-    --btn-primary-fg: 17 18 20;     /* #111214 */
-    --accent: 241 243 245;
-    --electric-blue: 147 197 253;
-    --link: 147 197 253;
-    --primary-container: 42 45 52;
-    --on-primary-container: 241 243 245;
   }
 
   html {
@@ -202,7 +131,7 @@
 }
 
 /* -----------------------------------------------------------------------------
-   SEMANTIC BADGES (Comfortable contrast across all 6 theme × accent pairs)
+   SEMANTIC BADGES (Warm Paper and Midnight)
    ----------------------------------------------------------------------------- */
 .atlas-badge-neutral {
   background-color: rgb(var(--input-bg));
@@ -214,10 +143,6 @@
   background-color: rgb(var(--primary-container));
   border-color: rgb(var(--accent) / 0.24);
   color: rgb(var(--on-primary-container));
-}
-
-html[data-accent="mono"]:not(.dark) .atlas-badge-accent {
-  border-color: rgb(var(--border-strong));
 }
 
 .atlas-badge-success {
@@ -383,19 +308,19 @@ html.atlas-vt-switching *::after {
 }
 
 .atlas-page-enter {
-  animation: atlasPageEnter 200ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation: atlasPageEnter var(--motion-standard) var(--motion-ease) both;
 }
 
 .atlas-tab-swap {
-  animation: atlasPageEnter 160ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation: atlasPageEnter var(--motion-standard) var(--motion-ease) both;
 }
 
 .atlas-modal-card {
-  animation: atlasModalIn 190ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation: atlasModalIn var(--motion-standard) var(--motion-ease) both;
 }
 
 .atlas-popover-in {
-  animation: atlasPopoverIn 130ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: atlasPopoverIn var(--motion-quick) var(--motion-ease) both;
   transform-origin: top center;
 }
 

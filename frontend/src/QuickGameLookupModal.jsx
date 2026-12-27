@@ -125,7 +125,7 @@ export default function QuickGameLookupModal({
         onClick={handleDiscardClose}
         className="fixed inset-0 bg-black/55 backdrop-blur-[2px]"
       />
-      <div className="relative z-10 w-full max-w-2xl max-h-[90vh] bg-surface-solid border border-border-subtle rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+      <div className="atlas-modal-card relative z-10 w-full max-w-2xl max-h-[90vh] bg-surface-solid border border-border-subtle rounded-2xl shadow-2xl flex flex-col overflow-hidden">
         {/* Header */}
         <div className="px-5 py-4 border-b border-border-subtle flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">

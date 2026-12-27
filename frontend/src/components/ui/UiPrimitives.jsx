@@ -179,7 +179,7 @@ export function TableSkeleton({ rows = 6, cols = 6 }) {
 
 export function EmptyState({ icon = "search_off", title, description, actions = null }) {
   return (
-    <div className="bg-surface-solid border border-border-subtle rounded-xl py-12 px-6 flex flex-col items-center justify-center text-center">
+    <div className="atlas-empty-state bg-surface-solid border border-border-subtle rounded-xl py-12 px-6 flex flex-col items-center justify-center text-center">
       <div className="w-10 h-10 rounded-lg bg-input-bg border border-border-subtle text-text-muted flex items-center justify-center mb-3">
         <AtlasIcon name={icon} size={18} />
       </div>
