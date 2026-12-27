@@ -1,4 +1,4 @@
-import SignalLogin from "./components/ui/SignalLogin.jsx";
+import SignalLogin, { SignalEntryVeil } from "./components/ui/SignalLogin.jsx";
 import { atlasFetch } from "./lib/atlasFetch.js";
 import { usePublisherSearch } from "./lib/usePublisherSearch.js";
 import { lazy, memo, startTransition, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -632,7 +632,8 @@ function App() {
   const [signalEntry, setSignalEntry] = useState(false);
   useEffect(() => {
     if (!signalEntry) return undefined;
-    const timer = setTimeout(() => setSignalEntry(false), 350);
+    // Fallback for reduced motion or an interrupted CSS animation.
+    const timer = setTimeout(() => setSignalEntry(false), 1100);
     return () => clearTimeout(timer);
   }, [signalEntry]);
 
@@ -2827,16 +2828,13 @@ function App() {
       onUsername={value => { setUsernameInput(value); setLoginError(""); }}
       onPassword={value => { setPasswordInput(value); setLoginError(""); }}
       onSubmit={handleLoginSubmit}
-      appearance={<AppearanceMenu studio theme={theme} accent={accent}
-        onChangeTheme={nextTheme => applyAppearance(nextTheme, accent)}
-        onChangeAccent={nextAccent => applyAppearance(theme, nextAccent)} />}
     />;
   }
   return (
     <RecentContext.Provider value={recent}>
     <StudioContext.Provider value={studio}>
     <div data-layout={layout} data-density="compact" data-motion={animateScenes} data-pinned={sidebarPinned} data-section={activeTab} className="bg-bg-base text-text-main min-h-screen relative overflow-x-hidden pb-24 md:pb-0">
-      {signalEntry && <div className="signal-entry-veil" aria-hidden="true" />}
+      {signalEntry && <SignalEntryVeil onComplete={() => setSignalEntry(false)} />}
       {palette && (
         <CommandPalette close={() => setPalette(false)} search={searchAtlas}
           canPlay={isTabAllowedForUser("playStore")} canAmazon={isTabAllowedForUser("amazon")} userScope={userScope}
