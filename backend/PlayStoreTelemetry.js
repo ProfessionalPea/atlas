@@ -5,6 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { createBoundedQueue } = require('./ScannerResilience');
+const { isVerifiedListing, restoreVerifiedPlayPackages } = require('./PlayAvailability');
 const { applyPriceClassification, offerFromDs5 } = require('./PriceClassification');
 
 const execFileAsync = promisify(execFile);
@@ -547,6 +548,7 @@ function computeVelocityMetrics({ todayInstalls, historyRows = [], releaseDate =
 
 async function runInstallVelocityPipeline(pool, packageName, prefetchedDs5 = null, options = {}) {
   const ds5 = prefetchedDs5 || await fetchPlayStoreDs5(packageName);
+  if (!isVerifiedListing(ds5, packageName)) throw new Error(`Unable to verify Play Store listing for ${packageName}`);
   const realInstalls = Number(ds5.realInstalls ?? 0);
 
   const { rows: existingHistory } = await pool.query(
@@ -659,6 +661,11 @@ async function runInstallVelocityPipeline(pool, packageName, prefetchedDs5 = nul
       ds5.updatedEpochMs || null
     ]
   );
+
+  if (isVerifiedListing(ds5, packageName)) {
+    const restored = await restoreVerifiedPlayPackages(pool, [packageName], { source: 'play_telemetry', preregister: Boolean(ds5.preregister) });
+    if (restored.restoredGames || restored.restoredPublishers) notifyTelemetryCacheInvalidators();
+  }
 
   // Price classification from the same ds:5 payload (kept separate from install telemetry;
   // a classification failure must never fail the velocity pipeline).
@@ -1811,6 +1818,7 @@ async function runFullTelemetryForPackage(pool, packageName, options = {}) {
     }
   }
 
+  if (!isVerifiedListing(ds5, pkg)) ds5 = null;
   await ensureGameRowForTelemetry(pool, pkg, ds5);
 
   let p1 = null;
@@ -2020,8 +2028,9 @@ function registerPlayTelemetryRoutes({ app, pool }) {
       const pkg = String(req.params.packageName || '').trim();
       if (!pkg) return res.status(400).json({ error: 'packageName is required' });
 
+      const { prefetchedDs5: _untrustedPayload, ...scanOptions } = req.body || {};
       const result = await runFullTelemetryForPackage(pool, pkg, {
-        ...(req.body || {}),
+        ...scanOptions,
         forceRefresh: true
       });
       notifyTelemetryCacheInvalidators();

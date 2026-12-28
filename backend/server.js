@@ -31,7 +31,8 @@ const express = require("express");
 const path = require("path");
 const fs = require("fs");
 const { invalidateDirectoryCache, initializeExtensions } = require("./AtlasExtensions");
-const { invalidatePlayOverviewCache } = require("./PlayStoreIntelligence");
+const { invalidatePlayOverviewCache, syncLegacyAccountsAndCompetitors } = require("./PlayStoreIntelligence");
+const { isVerifiedListing, restoreVerifiedPlayPackages, countryListingStatus } = require("./PlayAvailability");
 const { warmDefaultMarketSummary } = require("./MarketSummary");
 const { warmKeywordCorpusIndex } = require("./IntelligenceFeatures");
 const {
@@ -293,12 +294,19 @@ async function fetchPackageEnrichment(pkg, targetDisplayName) {
     } catch {}
   }
 
-  const hasPlayData = Boolean(appData);
-  if (!appData) appData = createFallbackPlayAppData(pkg, targetDisplayName);
+  const hasPlayData = isVerifiedListing(appData, pkg);
+  const verifiedDs5 = isVerifiedListing(ds5, pkg);
+  if (!hasPlayData) appData = createFallbackPlayAppData(pkg, targetDisplayName);
 
   // Merge Atlas's own ds:5 parser fields when google-play-scraper misses newer release-date/summary paths.
-  if (ds5) {
+  if (verifiedDs5) {
     appData = { ...appData };
+    if (!hasPlayData) {
+      appData.title = ds5.title;
+      appData.developer = ds5.developerName || appData.developer;
+      appData.preregister = Boolean(ds5.preregister);
+      if (ds5.icon) appData.icon = ds5.icon;
+    }
     if ((!appData.released || appData.released === "Unknown") && (ds5.rawReleaseDate || ds5.releaseDate)) {
       appData.released = ds5.rawReleaseDate || ds5.releaseDate;
     }
@@ -321,7 +329,7 @@ async function fetchPackageEnrichment(pkg, targetDisplayName) {
     } catch {}
   }
 
-  return { appData, similarApps, ds5 };
+  return { appData, similarApps, ds5, verifiedListing: hasPlayData || verifiedDs5, preregister: Boolean(appData.preregister || appData.preRegister || ds5?.preregister) };
 }
 
 function parseReleaseDateIso(value) {
@@ -1449,6 +1457,8 @@ app.post("/api/country-scans", async (req, res) => {
             ]
           );
 
+          const listingStatus = countryListingStatus(countryResult.counts);
+          if (game && listingStatus) await restoreVerifiedPlayPackages(client, [packageName], { source: 'country_scan', preregister: listingStatus === 'PRE_REGISTERED' });
           await client.query("COMMIT");
         } catch (error) {
           try { await client.query("ROLLBACK"); } catch {}
@@ -2409,6 +2419,12 @@ app.post("/api/scan", async (req, res) => {
                       short_description, release_date
                FROM games
                WHERE package_name = ANY($1::text[])
+                 AND COALESCE(is_suspended, false) = false
+                 AND COALESCE(release_status, 'LIVE') <> 'SUSPENDED'
+                 AND NOT EXISTS (
+                   SELECT 1 FROM account_games ag JOIN play_publishers p ON p.id = ag.account_id
+                   WHERE ag.game_id = games.id AND COALESCE(p.is_suspended_account, false) = true
+                 )
                  AND store_scanned_at >= now() - INTERVAL '12 hours'
                  AND title IS NOT NULL AND title <> ''`,
               [pkgNames]
@@ -2658,6 +2674,12 @@ app.post("/api/scan", async (req, res) => {
             [accountId, gameId]
           );
 
+          // Ads alone may point to delisted apps. Only fresh store evidence
+          // can clear suspension and reactivate a previously flagged account.
+          if (enrichment.verifiedListing) {
+            await restoreVerifiedPlayPackages(pool, [pkg], { source: 'transparency_center', preregister: enrichment.preregister });
+          }
+
           try {
             await pool.query(
               `INSERT INTO ad_creatives (creative_id, game_id, competitor_id, package_name, first_seen_at, last_seen_at)
@@ -2817,6 +2839,9 @@ app.post("/api/scan", async (req, res) => {
       } 
 
       if (activeScanCancelled) {
+        if (interceptedPackageSet.size > 0) await syncLegacyAccountsAndCompetitors(pool).catch(error => console.warn('[Ads scan catalogue sync]', error.message));
+        invalidateDirectoryCache();
+        invalidatePlayOverviewCache();
         isScanRunning = false;
         updateScanStatus({
           state: "cancelled",
@@ -2856,6 +2881,12 @@ app.post("/api/scan", async (req, res) => {
         }
       }
 
+      if (interceptedPackageSet.size > 0) {
+        updateScanStatus({ log: "Synchronizing recovered games and publisher accounts..." });
+        await syncLegacyAccountsAndCompetitors(pool).catch(error => console.warn('[Ads scan catalogue sync]', error.message));
+      }
+      invalidateDirectoryCache();
+      invalidatePlayOverviewCache();
       isScanRunning = false;
 
       const totalPackages = interceptedPackageSet.size;
@@ -2878,9 +2909,6 @@ app.post("/api/scan", async (req, res) => {
           ? `Ingest complete. Synchronized ${totalPackages} unique games (${allResults.length} total creative hits).`
           : `Scan finished. No mobile game ad campaigns found for this target.`
       });
-      await reconcileCompetitorsByAdsId(pool).catch(() => {});
-      invalidateDirectoryCache();
-      invalidatePlayOverviewCache();
 
     } catch (error) {
       console.error("Scan Execution Error:", error);

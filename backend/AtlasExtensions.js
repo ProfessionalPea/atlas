@@ -24,7 +24,6 @@ const {
 const {
   initializePlayStoreStorage,
   registerPlayStoreRoutes,
-  syncLegacyAccountsAndCompetitors,
   invalidatePlayOverviewCache,
   registerPlayCacheInvalidator
 } = require('./PlayStoreIntelligence');
@@ -302,16 +301,12 @@ if (!express.application[SCAN_STATUS_BRIDGE]) {
         return function atlasScanStatusBridge(req, res, next) {
           const originalJson = res.json.bind(res);
           res.json = body => {
-            // Only sync legacy accounts -> play_publishers ONCE per completed scan!
+            // The scan worker synchronizes the catalogue itself. Polling
+            // must not trigger a second heavyweight legacy-account rebuild.
             const scanKey = `${body?.scanId || 'scan'}:${body?.finishedAt || ''}`;
-            if (
-              body?.isComplete &&
-              scanKey !== lastSyncedTerminalScanKey &&
-              typeof syncLegacyAccountsAndCompetitors === 'function'
-            ) {
+            if (body?.isComplete && scanKey !== lastSyncedTerminalScanKey) {
               lastSyncedTerminalScanKey = scanKey;
               invalidateDirectoryCache();
-              void syncLegacyAccountsAndCompetitors(extensionPool).catch(() => {});
             }
             res.json = originalJson;
             return originalJson(mergeScanStatus(body));
