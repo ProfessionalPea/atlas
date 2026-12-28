@@ -1,3 +1,4 @@
+import { sortSuspendedAccounts } from "./lib/suspendedAccounts.js";
 import { CatalogueColGroup, CatalogueHeader } from "./components/ui/CatalogueColumns.jsx";
 import { catalogueQueryKey, useCatalogueRequests } from "./lib/useCatalogueRequests.js";
 import SlidingTabs from "./components/ui/SlidingTabs.jsx";
@@ -855,7 +856,7 @@ function PlayStoreIntelligenceView({
 
   // Publishers visible under the active Competitor List or Competitor Group filter
   const suspendedPublishers = useMemo(
-    () => (overview.publishers || []).filter((p) => Boolean(p.is_suspended_account)),
+    () => sortSuspendedAccounts(overview.publishers || []),
     [overview.publishers]
   );
 
@@ -1673,6 +1674,8 @@ function PlayStoreIntelligenceView({
             ? stalePublisherCount
             : payload.mode === "update_all"
             ? overview.publishers.length
+            : payload.mode === "recheck_suspended"
+            ? suspendedPublishers.length
             : Array.isArray(payload.links)
             ? payload.links.length
             : prev.totalPublishers || 1,
@@ -1692,6 +1695,7 @@ function PlayStoreIntelligenceView({
           return;
         }
         if (data?.scanStatus) {
+          wasScanRunningRef.current = Boolean(data.scanStatus.running);
           setScanStatus(data.scanStatus);
         }
         setValidationResult(null);
@@ -1730,9 +1734,8 @@ function PlayStoreIntelligenceView({
   const handleRescanPublisher = async (pub) => {
     if (!pub || scanStatus.running) return;
     await handleStartScan({
-      mode: "batch",
-      links: [pub.source_url || pub.publisher_name],
-      listIds: Array.isArray(pub.list_ids) ? pub.list_ids : []
+      mode: pub.is_suspended_account ? "recheck_suspended" : "batch",
+      publisherIds: [pub.id]
     });
   };
 
@@ -3440,10 +3443,16 @@ function PlayStoreIntelligenceView({
                 <span>Suspended Accounts ({filteredSuspendedPublishers.length} of {suspendedPublishers.length})</span>
               </h2>
               <p className="text-xs text-text-muted mt-0.5">
-                Accounts automatically moved here when all of their tracked games are unpublished/suspended on Google Play.
+                Newest detections first. Recheck tracked listings to restore accounts with confirmed available titles.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              {isAdmin && <button type="button"
+                disabled={scanStatus.running || !filteredSuspendedPublishers.length}
+                onClick={() => handleStartScan({ mode: "recheck_suspended", ...(suspendedCompetitorFilter !== "all" || suspendedSearch.trim() ? { publisherIds: filteredSuspendedPublishers.map(pub => pub.id) } : {}) })}
+                className="h-9 px-3 rounded-lg bg-btn-primary hover:bg-btn-primary-hover text-btn-primary-fg text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50">
+                <AtlasIcon name="sync" size={14} /> Recheck {filteredSuspendedPublishers.length} accounts
+              </button>}
               <AtlasSelect
                 value={suspendedCompetitorFilter}
                 onChange={(val) => setSuspendedCompetitorFilter(val)}
@@ -3497,7 +3506,7 @@ function PlayStoreIntelligenceView({
           ) : (
             <div className="divide-y divide-border-subtle border border-border-subtle rounded-xl overflow-hidden">
               {filteredSuspendedPublishers.map((pub) => {
-                const pubGameCount = gameCountByPublisher.get(pub.publisher_name) ?? Number(pub.total_games || 0);
+                const pubGameCount = pub.suspended_game_count ?? (gameCountByPublisher.get(pub.publisher_name) ?? Number(pub.total_games || 0));
                 const compNames = Array.isArray(pub.competitor_names) ? pub.competitor_names : [];
                 return (
                   <div
@@ -3531,7 +3540,7 @@ function PlayStoreIntelligenceView({
                           className="h-8 px-3 rounded-lg bg-input-bg border border-border-subtle text-text-main text-xs font-medium hover:border-border-strong transition disabled:opacity-40 inline-flex items-center gap-1.5"
                         >
                           <AtlasIcon name="refresh" size={13} />
-                          Rescan
+                          Recheck games
                         </button>
                         <button
                           type="button"
