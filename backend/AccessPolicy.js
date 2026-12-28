@@ -43,11 +43,28 @@ function canAccess(user, method, path) {
   if (method !== 'GET' && method !== 'HEAD') return false;
   return readerRoutes.some(([tab, re]) => re.test(p) && hasTab(user, tab));
 }
+// A database/network exception is not proof that a credential was revoked.
+async function requireValidatedSession(resolveUser, req, res) {
+  let user;
+  try { user = await resolveUser(req); }
+  catch (error) {
+    // Fail closed, without disclosing database details or forcing a new login.
+    res.set('Cache-Control', 'private, no-store');
+    res.set('Retry-After', '5');
+    res.status(503).json({ code: 'ATLAS_SESSION_UNAVAILABLE', error: 'Session verification is temporarily unavailable. Please retry.' });
+    return null;
+  }
+  if (!user) {
+    res.status(401).json({ code: 'ATLAS_SESSION_INVALID', error: 'Session invalid or expired. Please sign in.' });
+    return null;
+  }
+  return user;
+}
 function requireApiAccess(resolveUser) {
   return async (req, res, next) => {
     if (req.method === 'OPTIONS') return next();
-    const user = await resolveUser(req).catch(() => null);
-    if (!user) return res.status(401).json({error:'Unauthorized: Please log in.'});
+    const user = await requireValidatedSession(resolveUser, req, res);
+    if (!user) return;
     if (!canAccess(user, req.method, req.path)) return res.status(403).json({error:'Forbidden: You do not have permission to access this resource.'});
     req.user = user;
     res.set('Cache-Control','private, no-store');
@@ -90,4 +107,4 @@ async function canSaveLookup(pool,user,listId) {
   const {rows} = await pool.query('SELECT 1 FROM play_lists WHERE id=$1 AND ($2::int[] IS NULL OR competitor_id=ANY($2::int[]))',[listId,ids]);
   return rows.length > 0;
 }
-module.exports={TABS,canonicalPath,validIds,validStoredPermissions,allowedIds,hasTab,canAccess,requireApiAccess,scopeCatalogRows,scopeGroup,canReadGame,canSaveLookup};
+module.exports={TABS,canonicalPath,validIds,validStoredPermissions,allowedIds,hasTab,canAccess,requireApiAccess,requireValidatedSession,scopeCatalogRows,scopeGroup,canReadGame,canSaveLookup};

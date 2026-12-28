@@ -33,3 +33,32 @@ test('restricted lookup requires a permitted destination before any write',async
   assert.equal(await canSaveLookup(pool,reader,7),false);
   assert.equal(await canSaveLookup(pool,reader,15),true);
 });
+
+test('session store outage returns 503 without authorizing or claiming expiration; recovery and revocation are distinct',async()=>{
+  let state='outage', protectedReads=0;
+  const {requireValidatedSession}=require('./AccessPolicy');
+  const resolve=async()=>{if(state==='outage')throw Object.assign(new Error('database connection failed'),{code:'ETIMEDOUT'});return state==='active'?reader:null;};
+  const app=express();
+  app.get('/api/auth/me',async(req,res)=>{const user=await requireValidatedSession(resolve,req,res);if(user)res.json({user});});
+  app.use('/api',requireApiAccess(resolve));
+  app.get('/api/play/overview',(_req,res)=>{protectedReads++;res.json({catalog:true});});
+  const server=app.listen(0,'127.0.0.1');
+  await new Promise(resolve=>server.once('listening',resolve));
+  try {
+    const base='http://127.0.0.1:'+server.address().port;
+    for(const path of ['/api/auth/me','/api/play/overview']){
+      const response=await fetch(base+path);
+      assert.equal(response.status,503);assert.equal(response.headers.get('Retry-After'),'5');assert.equal((await response.json()).code,'ATLAS_SESSION_UNAVAILABLE');
+    }
+    assert.equal(protectedReads,0);
+    state='active';
+    for(const path of ['/api/auth/me','/api/play/overview'])assert.equal((await fetch(base+path)).status,200);
+    assert.equal(protectedReads,1);
+    state='revoked';
+    for(const path of ['/api/auth/me','/api/play/overview']){
+      const response=await fetch(base+path);
+      assert.equal(response.status,401);assert.equal((await response.json()).code,'ATLAS_SESSION_INVALID');
+    }
+    assert.equal(protectedReads,1);
+  } finally { server.closeAllConnections();server.close(); }
+});

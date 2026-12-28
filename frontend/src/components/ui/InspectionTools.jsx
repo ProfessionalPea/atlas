@@ -50,7 +50,7 @@ export function FilterChips({ filters }) {
   </button>);
 }
 
-export function ColumnMenu({ columns, hidden, change }) {
+export function ColumnMenu({ columns, hidden, change, resetWidths }) {
   const studio = useContext(StudioContext);
   if (!studio) return null;
   return <MenuGroup label="Columns">
@@ -61,6 +61,7 @@ export function ColumnMenu({ columns, hidden, change }) {
         {label}
       </label>)}
       <button type="button" className="text-xs text-link text-left" onClick={() => change([])}>Show all columns</button>
+      {resetWidths && <button type="button" className="text-xs font-medium text-text-main text-left pt-2 border-t border-border-subtle" onClick={resetWidths}>Reset column widths</button>}
     </div>
   </MenuGroup>;
 }
