@@ -1,3 +1,4 @@
+import { CatalogueColGroup, CatalogueHeader } from "./components/ui/CatalogueColumns.jsx";
 import { catalogueQueryKey, useCatalogueRequests } from "./lib/useCatalogueRequests.js";
 import SlidingTabs from "./components/ui/SlidingTabs.jsx";
 import { atlasFetch } from "./lib/atlasFetch.js";
@@ -2454,13 +2455,14 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
         ) : (
           <>
             <div className="catalog-scroll overflow-x-auto border border-border-subtle rounded-xl max-h-[540px] overflow-y-auto">
-              <table className="research-table research-amazon w-full text-left text-xs" data-hidden-columns={columns.attribute}>
+              <table className="research-table catalogue-resizable research-amazon w-full text-left text-xs" data-hidden-columns={columns.attribute} data-custom-widths={Object.keys(columns.sizing.widths).length? "true":undefined} style={columns.sizing.style}>
+                <CatalogueColGroup specs={columns.sizing.specs} />
                 <thead className="bg-input-bg text-text-muted uppercase tracking-wider text-[11px] sticky top-0 z-10 border-b border-border-subtle">
                   <tr>
-                    <th className="py-3 px-4 font-semibold">Game</th>
-                    <th className="py-3 px-3 font-semibold">Account</th>
-                    <th className="py-3 px-3 font-semibold">Pricing</th>
-                    <th className="py-3 px-3 text-right font-semibold">
+                    <CatalogueHeader sizing={columns.sizing} column="game" className="py-3 px-4 font-semibold">Game</CatalogueHeader>
+                    <CatalogueHeader sizing={columns.sizing} column="account" className="py-3 px-3 font-semibold">Account</CatalogueHeader>
+                    <CatalogueHeader sizing={columns.sizing} column="pricing" className="py-3 px-3 font-semibold">Pricing</CatalogueHeader>
+                    <CatalogueHeader sizing={columns.sizing} column="price" className="py-3 px-3 text-right font-semibold">
                       <button
                         type="button"
                         onClick={() => setSortBy(sortBy === "price_desc" ? "price_asc" : "price_desc")}
@@ -2473,8 +2475,8 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
                           <AtlasIcon name={sortBy === "price_asc" ? "arrow_upward" : "arrow_downward"} size={12} />
                         )}
                       </button>
-                    </th>
-                    <th className="py-3 px-3 text-right font-semibold">
+                    </CatalogueHeader>
+                    <CatalogueHeader sizing={columns.sizing} column="rating" className="py-3 px-3 text-right font-semibold">
                       <button
                         type="button"
                         onClick={() => setSortBy("rating")}
@@ -2485,8 +2487,8 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
                         <span>Rating</span>
                         {sortBy === "rating" && <AtlasIcon name="arrow_downward" size={12} />}
                       </button>
-                    </th>
-                    <th className="py-3 px-3 text-right font-semibold">
+                    </CatalogueHeader>
+                    <CatalogueHeader sizing={columns.sizing} column="reviews" className="py-3 px-3 text-right font-semibold">
                       <button
                         type="button"
                         onClick={() => setSortBy("reviews")}
@@ -2497,8 +2499,8 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
                         <span>Reviews</span>
                         {sortBy === "reviews" && <AtlasIcon name="arrow_downward" size={12} />}
                       </button>
-                    </th>
-                    <th className="py-3 px-4 text-right font-semibold">
+                    </CatalogueHeader>
+                    <CatalogueHeader sizing={columns.sizing} column="release" className="py-3 px-4 text-right font-semibold">
                       <button
                         type="button"
                         onClick={() => setSortBy("release")}
@@ -2509,7 +2511,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
                         <span>Launch Date</span>
                         {sortBy === "release" && <AtlasIcon name="arrow_downward" size={12} />}
                       </button>
-                    </th>
+                    </CatalogueHeader>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border-subtle">
@@ -2530,7 +2532,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
                             />
                           )}
                           <div className="min-w-0">
-                            <div className="text-[13px] font-semibold text-text-main truncate max-w-xs">{g.title}</div>
+                            <div className="text-[13px] font-semibold text-text-main truncate" title={g.title}>{g.title}</div>
                             <div className="flex items-center gap-1.5 text-[11px] font-mono text-text-muted mt-0.5">
                               <span>{g.asin}</span>
                               <button

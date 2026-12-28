@@ -1024,3 +1024,85 @@ body:has(.atlas-commands[open]) { overflow: hidden; }
 @media (prefers-reduced-motion: reduce) {
   .atlas-feedback-card, .atlas-toast-card, .atlas-modal-card { animation: none !important; }
 }
+
+/* Keep the scan menu inside the workspace rather than underneath the rail.
+   The split trigger is the first toolbar control, so anchor its leading edge. */
+[data-layout="studio"] .atlas-update-menu {
+  max-width: min(288px, calc(100vw - var(--rail, 0px) - 48px));
+  z-index: 55;
+}
+@media (max-width: 767px) {
+  [data-layout="studio"] .atlas-update-menu { max-width: min(288px, calc(100vw - 32px)); }
+}
+/* Column width changes stay within the table's own scroll viewport. The fixed
+   selection lane and sticky game column remain aligned when the rail changes. */
+[data-layout="studio"] .catalogue-resizable {
+  width: max(100%, var(--atlas-table-width));
+  table-layout: fixed;
+}
+[data-layout="studio"] .catalogue-resizable.research-play:not(.research-readonly),
+[data-layout="studio"] .catalogue-resizable:is([data-resizing],[data-custom-widths]) {
+  width: var(--atlas-table-width);
+}
+[data-layout="studio"] .catalogue-resizable th { position: relative; }
+[data-layout="studio"] .catalogue-resizable th:not(.selection-cell) { padding-inline-end: 15px; }
+[data-layout="studio"] .catalogue-resizable th button { white-space: normal; }
+@media (min-width: 1100px) {
+  [data-layout="studio"] .catalogue-resizable.research-play :is(td,th):first-child {
+    width: var(--atlas-col-selection, 36px); min-width: var(--atlas-col-selection, 36px);
+  }
+  [data-layout="studio"] .catalogue-resizable.research-play:not(.research-readonly) :is(td,th):nth-child(2) {
+    left: var(--atlas-col-selection, 36px);
+  }
+  [data-layout="studio"] .catalogue-resizable.research-play :is(td,th):nth-child(2),
+  [data-layout="studio"] .catalogue-resizable.research-amazon :is(td,th):first-child { min-width: 0; }
+  [data-layout="studio"] .catalogue-resizable.research-play th:is(:first-child,:nth-child(2)),
+  [data-layout="studio"] .catalogue-resizable.research-amazon th:first-child { position: sticky; }
+}
+.atlas-column-resize {
+  position: absolute; inset-block: 0; inset-inline-end: 0;
+  width: 10px; cursor: col-resize; touch-action: none; z-index: 3;
+  display: flex; align-items: center; justify-content: center;
+  user-select: none;
+}
+.atlas-column-resize::after {
+  content: ""; width: 1px; height: 19px; border-radius: 2px;
+  background: rgb(var(--border-strong));
+}
+.atlas-column-resize:is(:hover,:focus-visible)::after,
+.catalogue-resizable[data-resizing] .atlas-column-resize:hover::after {
+  width: 2px; height: 75%; background: rgb(var(--accent));
+}
+.catalogue-resizable[data-resizing] { cursor: col-resize; user-select: none; }
+.catalogue-resizable[data-resizing] tr { transition: none; }
+.catalogue-resizable td { overflow-wrap: anywhere; min-width: 0; }
+.catalogue-resizable td .atlas-badge-neutral,
+.catalogue-resizable td .atlas-badge-accent { max-width: 100%; white-space: normal; }
+.catalogue-resizable :is(td,th) > .inline-flex { max-width: 100%; }
+.catalogue-resizable.research-play td:nth-child(2) > div > div.min-w-0,
+.catalogue-resizable.research-amazon td:first-child > div > div.min-w-0 { flex: 1; }
+.catalogue-resizable.research-play td:nth-child(2) > div > div.min-w-0 > div:first-child { flex-wrap: wrap; }
+
+/* Selection is a compact action bar, not a second oversized toolbar. */
+[data-layout="studio"] .catalog-selection {
+  background: rgb(var(--surface-glass)); padding: 8px 11px; gap: 8px;
+  border-color: rgb(var(--border-subtle)); border-radius: 9px;
+}
+.catalog-selection-count {
+  display: inline-flex; align-items: center; min-height: 32px; padding-inline: 4px 10px;
+  font-size: 12px; font-weight: 650; color: rgb(var(--text-main));
+}
+.catalog-refresh-action, .catalog-clear-action {
+  min-height: 34px; padding: 0 12px; border-radius: 7px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  font-size: 12px; font-weight: 600; line-height: 1.2; white-space: nowrap;
+}
+.catalog-refresh-action svg { flex-shrink: 0; }
+.catalog-refresh-action:hover:not(:disabled) { background-color: rgb(var(--btn-primary-hover)); }
+.catalog-clear-action { color: rgb(var(--text-muted)); border: 1px solid rgb(var(--border-subtle)); background: rgb(var(--surface-solid)); }
+.catalog-clear-action:hover:not(:disabled) { color: rgb(var(--text-main)); background: rgb(var(--input-bg)); }
+.catalog-clear-action:disabled { opacity: .5; }
+[data-layout="studio"] .research-play tbody tr[data-selected="true"] > td,
+[data-layout="studio"] .research-play tbody tr[data-selected="true"]:is(:hover,:focus-within) > td {
+  background: color-mix(in srgb, rgb(var(--surface-solid)) 89%, rgb(var(--page-tone)));
+}

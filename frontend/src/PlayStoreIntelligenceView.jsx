@@ -1,3 +1,4 @@
+import { CatalogueColGroup, CatalogueHeader } from "./components/ui/CatalogueColumns.jsx";
 import { catalogueQueryKey, useCatalogueRequests } from "./lib/useCatalogueRequests.js";
 import SlidingTabs from "./components/ui/SlidingTabs.jsx";
 import { atlasFetch } from "./lib/atlasFetch.js";
@@ -147,7 +148,7 @@ function PlayStoreIntelligenceView({
   onActivityChange,
   isAdmin = false
 }) {
-  const columns = useColumnPreferences("play");
+  const columns = useColumnPreferences("play", isAdmin);
   const fetcher = useCallback((url, options = {}) => {
     const token = localStorage.getItem("atlas_auth_token");
     return atlasFetch(url, {
@@ -2590,7 +2591,7 @@ function PlayStoreIntelligenceView({
                   </button>
 
                   {showUpdateMenu && (
-                    <div className="absolute right-0 top-full mt-1.5 w-72 bg-surface-solid border border-border-subtle rounded-xl shadow-xl z-50 p-2 flex flex-col gap-1.5">
+                    <div className="atlas-update-menu absolute left-0 top-full mt-1.5 w-72 bg-surface-solid border border-border-subtle rounded-xl shadow-xl z-50 p-2 flex flex-col gap-1.5">
                       <input
                         type="text"
                         value={updateMenuSearch}
@@ -3866,8 +3867,8 @@ function PlayStoreIntelligenceView({
         </div>
 
         {isAdmin && selectedPkgSet.size > 0 && (
-          <div className="catalog-selection" role="status">
-            <strong>{selectedPkgSet.size} {selectedPkgSet.size === 1 ? "title" : "titles"} selected</strong>
+          <div className="catalog-selection">
+            <strong role="status" className="catalog-selection-count">{selectedPkgSet.size} {selectedPkgSet.size === 1 ? "title" : "titles"} selected</strong>
             {refreshingSelected && refreshingPkg && <span className="text-text-muted">Refreshing {refreshingPkg}</span>}
             <button type="button" disabled={Boolean(refreshingPkg) || refreshingSelected}
               onClick={async () => {
@@ -3886,12 +3887,12 @@ function PlayStoreIntelligenceView({
                   AtlasFeedback.toast(`Refreshed ${packages.length - failed.length} of ${packages.length} titles.${failed.length ? " Retry the remaining selection." : ""}`,
                     { tone: failed.length ? "warning" : "success" });
                 } finally { setRefreshingSelected(false); }
-              }} className="atlas-real-progress h-8 px-3 rounded-lg bg-btn-primary text-btn-primary-fg font-semibold disabled:opacity-70" aria-busy={refreshingSelected}>
+              }} className="atlas-real-progress catalog-refresh-action bg-btn-primary text-btn-primary-fg disabled:opacity-70" aria-busy={refreshingSelected}>
               {refreshingSelected && <span className="atlas-action-progress" aria-hidden="true" style={{ transform: `scaleX(${refreshProgress.done / Math.max(1, refreshProgress.total)})` }} />}
               <AtlasIcon name="refresh" size={14} className={refreshingSelected ? "motion-safe:animate-spin" : ""} /> {refreshingSelected ? `Refreshing ${refreshProgress.done}/${refreshProgress.total}` : "Refresh selected"}
             </button>
             <button type="button" disabled={refreshingSelected} onClick={() => setSelectedPkgSet(new Set())}
-              className="h-8 px-3 rounded-lg bg-surface-solid border border-border-subtle">Clear selection</button>
+              className="catalog-clear-action">Clear selection</button>
           </div>
         )}
         {cataloguePending && <span className="text-xs text-text-muted" role="status">{appending ? "Loading more titles…" : "Updating catalogue results…"}</span>}
@@ -3907,10 +3908,11 @@ function PlayStoreIntelligenceView({
         ) : (
           <>
             <div className="catalog-scroll overflow-x-auto border border-border-subtle rounded-xl max-h-[540px] overflow-y-auto">
-              <table className={`research-table research-play w-full text-left text-xs ${isAdmin ? "" : "research-readonly"}`} data-hidden-columns={columns.attribute}>
+              <table className={`research-table catalogue-resizable research-play w-full text-left text-xs ${isAdmin ? "" : "research-readonly"}`} data-hidden-columns={columns.attribute} data-custom-widths={Object.keys(columns.sizing.widths).length? "true":undefined} style={columns.sizing.style}>
+                <CatalogueColGroup specs={columns.sizing.specs} />
                 <thead className="bg-input-bg text-text-muted uppercase tracking-wider text-[11px] sticky top-0 z-10 border-b border-border-subtle">
                   <tr>
-                    <th className="py-3 pl-3 pr-1 w-8 selection-cell">
+                    <CatalogueHeader sizing={columns.sizing} column="selection" className="py-3 pl-3 pr-1 w-8 selection-cell">
                       {isAdmin && <input
                         type="checkbox"
                         aria-label="Select all visible games for refresh"
@@ -3930,12 +3932,12 @@ function PlayStoreIntelligenceView({
                           });
                         }}
                       />}
-                    </th>
-                    <th className="py-3 px-4 font-semibold">Game</th>
-                    <th className="py-3 px-3 font-semibold">Account</th>
-                    <th className="py-3 px-3 font-semibold">Competitor</th>
-                    <th className="py-3 px-3 text-center font-semibold">Status</th>
-                    <th className="py-3 px-3 text-right font-semibold">
+                    </CatalogueHeader>
+                    <CatalogueHeader sizing={columns.sizing} column="game" className="py-3 px-4 font-semibold">Game</CatalogueHeader>
+                    <CatalogueHeader sizing={columns.sizing} column="account" className="py-3 px-3 font-semibold">Account</CatalogueHeader>
+                    <CatalogueHeader sizing={columns.sizing} column="competitor" className="py-3 px-3 font-semibold">Competitor</CatalogueHeader>
+                    <CatalogueHeader sizing={columns.sizing} column="status" className="py-3 px-3 text-center font-semibold">Status</CatalogueHeader>
+                    <CatalogueHeader sizing={columns.sizing} column="installs" className="py-3 px-3 text-right font-semibold">
                       <button
                         type="button"
                         onClick={() => setSortBy("installs")}
@@ -3946,8 +3948,8 @@ function PlayStoreIntelligenceView({
                         <span>Real Installs</span>
                         {sortBy === "installs" && <AtlasIcon name="arrow_downward" size={12} />}
                       </button>
-                    </th>
-                    <th className="py-3 px-3 text-right font-semibold">
+                    </CatalogueHeader>
+                    <CatalogueHeader sizing={columns.sizing} column="rating" className="py-3 px-3 text-right font-semibold">
                       <button
                         type="button"
                         onClick={() => setSortBy(sortBy === "reviews" ? "rating" : "reviews")}
@@ -3958,9 +3960,9 @@ function PlayStoreIntelligenceView({
                         <span>{sortBy === "rating" ? "Rating (Sorted)" : "Rating & Reviews"}</span>
                         {(sortBy === "reviews" || sortBy === "rating") && <AtlasIcon name="arrow_downward" size={12} />}
                       </button>
-                    </th>
-                    <th className="py-3 px-3 text-center font-semibold">Countries</th>
-                    <th className="py-3 px-3 text-right font-semibold">
+                    </CatalogueHeader>
+                    <CatalogueHeader sizing={columns.sizing} column="countries" className="py-3 px-3 text-center font-semibold">Countries</CatalogueHeader>
+                    <CatalogueHeader sizing={columns.sizing} column="release" className="py-3 px-3 text-right font-semibold">
                       <button
                         type="button"
                         onClick={() => setSortBy(sortBy === "original_release" ? "original_release_asc" : "original_release")}
@@ -3973,8 +3975,8 @@ function PlayStoreIntelligenceView({
                         {sortBy === "original_release" && <AtlasIcon name="arrow_downward" size={12} />}
                         {sortBy === "original_release_asc" && <AtlasIcon name="arrow_upward" size={12} />}
                       </button>
-                    </th>
-                    <th className="py-3 px-3 text-right font-semibold">
+                    </CatalogueHeader>
+                    <CatalogueHeader sizing={columns.sizing} column="updated" className="py-3 px-3 text-right font-semibold">
                       <button
                         type="button"
                         onClick={() => setSortBy("last_updated")}
@@ -3986,8 +3988,8 @@ function PlayStoreIntelligenceView({
                         <span>Last Updated</span>
                         {sortBy === "last_updated" && <AtlasIcon name="arrow_downward" size={12} />}
                       </button>
-                    </th>
-                    {isAdmin && <th className="py-3 px-3 text-right font-semibold">Actions</th>}
+                    </CatalogueHeader>
+                    {isAdmin && <CatalogueHeader sizing={columns.sizing} column="actions" className="py-3 px-3 text-right font-semibold">Actions</CatalogueHeader>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border-subtle">
@@ -3996,6 +3998,7 @@ function PlayStoreIntelligenceView({
                     const releaseStatus = getAppReleaseStatus(g);
                     return (
                       <CatalogRow game={g}
+                        data-selected={selectedPkgSet.has(g.package_name) ? "true" : undefined}
                         key={`${g.package_name}-${g.publisher_id || g.publisher_name}`}
                         onClick={() => setActiveGameDrawer(g)}
                         className="hover:bg-input-bg/50 cursor-pointer transition-colors"
@@ -4021,7 +4024,7 @@ function PlayStoreIntelligenceView({
                               />
                             )}
                             <div className="min-w-0">
-                              <div className="text-[13px] font-semibold text-text-main truncate max-w-xs flex items-center gap-1.5">
+                              <div className="text-[13px] font-semibold text-text-main truncate flex items-center gap-1.5">
                                 <span className="truncate">{g.title}</span>
                                 {releaseStatus === "PRE_REGISTERED" && (
                                   <Badge tone="accent" title="Google Play Pre-Registration title">
@@ -4095,7 +4098,7 @@ function PlayStoreIntelligenceView({
                                 )}
                               </div>
                               <div className="flex items-center gap-1 text-[11px] font-mono text-text-muted mt-0.5">
-                                <span className="truncate max-w-[200px]" title={g.package_name}>{g.package_name}</span>
+                                <span className="truncate min-w-0" title={g.package_name}>{g.package_name}</span>
                                 <button
                                   type="button"
                                   onClick={(e) => handleCopyPackageId(g.package_name, e)}

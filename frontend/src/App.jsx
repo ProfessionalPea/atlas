@@ -627,6 +627,8 @@ function App() {
   const [authToken, setAuthToken] = useState(null);
   const [currentUser, setCurrentUser] = useState(null);
   const [checkingSession,setCheckingSession]=useState(()=>Boolean(localStorage.getItem(AUTH_TOKEN_KEY)));
+  const [sessionCheckError,setSessionCheckError]=useState(false);
+  const [sessionCheckAttempt,setSessionCheckAttempt]=useState(0);
   const [usernameInput, setUsernameInput] = useState("");
   const [passwordInput, setPasswordInput] = useState("");
   const [loginError, setLoginError] = useState("");
@@ -979,23 +981,29 @@ function App() {
     const token=localStorage.getItem(AUTH_TOKEN_KEY);
     if(!token){setCheckingSession(false);return;}
     let cancelled=false;
-    atlasFetch(`${API_BASE}/api/auth/me`,{headers:{"x-atlas-token":token,"ngrok-skip-browser-warning":"true"},signal:AbortSignal.timeout(10000)})
-      .then(async res=>{if(!res.ok)throw new Error("Session invalid");return res.json();})
+    const controller=new AbortController();
+    const active=()=>!cancelled&&!logoutPending.current&&token===localStorage.getItem(AUTH_TOKEN_KEY);
+    setCheckingSession(true);
+    setSessionCheckError(false);
+    const timeout=setTimeout(()=>controller.abort(),10000);
+    atlasFetch(`${API_BASE}/api/auth/me`,{headers:{"x-atlas-token":token,"ngrok-skip-browser-warning":"true"},signal:controller.signal})
+      .then(async res=>{if(!res.ok)throw new Error("Session verification unavailable");return res.json();})
       .then(data=>{
-        if(cancelled||logoutPending.current||!data.user)return;
+        if(!active())return;
+        if(!data.user)throw new Error("Invalid session response");
         setCacheScope(data.cacheScope||crypto.randomUUID());setPreferenceOwner(data.user);
         localStorage.setItem(AUTH_USER_KEY,JSON.stringify(data.user));
         setCurrentUser(data.user);setAuthToken(token);
-      }).catch(()=>{if(!cancelled&&!logoutPending.current){localStorage.removeItem(AUTH_TOKEN_KEY);localStorage.removeItem(AUTH_USER_KEY);setLoginError("Please sign in to continue.");}})
-      .finally(()=>{if(!cancelled&&!logoutPending.current)setCheckingSession(false);});
-    return()=>{cancelled=true;};
-  },[]);
+      }).catch(()=>{if(active())setSessionCheckError(true);})
+      .finally(()=>{clearTimeout(timeout);if(active())setCheckingSession(false);});
+    return()=>{cancelled=true;clearTimeout(timeout);controller.abort();};
+  },[sessionCheckAttempt]);
 
   // Low-cost verification on return to a tab; permission changes revoke the
   // session and wipe the validated data cache before another user signs in.
   useEffect(()=>{
     if(!authToken)return;
-    const verify=()=>{if(document.hidden)return;void atlasFetch(`${API_BASE}/api/auth/me`,{headers:{"x-atlas-token":authToken,"ngrok-skip-browser-warning":"true"}}).catch(()=>{});};
+    const verify=()=>{if(document.hidden)return;void atlasFetch(`${API_BASE}/api/auth/me`,{headers:{"x-atlas-token":authToken,"ngrok-skip-browser-warning":"true"},signal:AbortSignal.timeout(10000)}).catch(()=>{});};
     const id=setInterval(verify,60000);
     document.addEventListener("visibilitychange",verify);
     return()=>{clearInterval(id);document.removeEventListener("visibilitychange",verify);};
@@ -2788,6 +2796,19 @@ function App() {
 
   // FULL-SCREEN SECURITY GATE FOR UNAUTHENTICATED USERS
   if (checkingSession) return <div className="min-h-screen bg-bg-base text-text-main flex items-center justify-center" role="status"><img src="/favicon.svg" alt="Atlas" className="w-10 h-10"/><span className="sr-only">Checking your session</span></div>;
+  if (sessionCheckError && !authToken) return (
+    <div className="min-h-screen bg-bg-base text-text-main flex items-center justify-center p-6">
+      <section className="w-full max-w-md rounded-2xl border border-border-subtle bg-surface-solid p-6 shadow-xl space-y-4">
+        <img src="/favicon.svg" alt="Atlas" className="w-11 h-11"/>
+        <h1 className="text-xl font-semibold tracking-tight">Connection interrupted</h1>
+        <p className="text-sm leading-relaxed text-text-muted" role="status">Atlas couldn't verify your session right now. Your saved login has not been cleared. Try again when the server is available.</p>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" onClick={()=>setSessionCheckAttempt(n=>n+1)} className="h-10 px-4 inline-flex items-center gap-2 rounded-lg bg-btn-primary text-btn-primary-fg font-semibold text-sm"><AtlasIcon name="refresh" size={16}/> Retry connection</button>
+          <button type="button" onClick={()=>void handleLogout(true)} className="h-10 px-4 rounded-lg border border-border-subtle text-sm">Sign in instead</button>
+        </div>
+      </section>
+    </div>
+  );
   if (!authToken || !currentUser) {
     return <SignalLogin
       username={usernameInput} password={passwordInput} busy={isLoggingIn} error={loginError}

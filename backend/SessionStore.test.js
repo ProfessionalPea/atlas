@@ -32,3 +32,15 @@ test('session startup creates only session and audit security storage',async()=>
   assert.match(ddl,/CREATE TABLE IF NOT EXISTS atlas_security_events/);
   assert.doesNotMatch(ddl,/atlas_mfa_counters|DROP TABLE/i);
 });
+
+test('an expired auth cache does not silently grant access on database failure',async()=>{
+  let time=0, unavailable=false;
+  const pool={query:async(sql)=>{if(sql.startsWith('INSERT'))return {};if(unavailable)throw new Error('database down');return {rows:[{id:7,expires_at:new Date(100000)}]};}};
+  const store=createSessionStore(pool,{now:()=>time,cacheMs:5000});
+  const {token}=await store.create({id:7,role:'admin'});
+  assert.equal((await store.resolve(token)).id,7);
+  time+=5001;unavailable=true;
+  await assert.rejects(store.resolve(token),/database down/);
+  unavailable=false;
+  assert.equal((await store.resolve(token)).id,7);
+});

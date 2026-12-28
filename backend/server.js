@@ -11,7 +11,7 @@ const {
 // Keep the existing production configuration guard; sessions are now opaque,
  // revocable random credentials rather than self-contained signed tokens.
 getSessionSecret();
-const { requireApiAccess, validStoredPermissions, allowedIds, validIds, TABS, canonicalPath } = require('./AccessPolicy');
+const { requireApiAccess, requireValidatedSession, validStoredPermissions, allowedIds, validIds, TABS, canonicalPath } = require('./AccessPolicy');
 const { initializeSessions, createSessionStore, readToken, usingCookie, issueResponse, clearCookie, audit } = require('./SessionStore');
 const { createLimiter, rejectLimit, createConcurrency } = require('./RequestLimits');
 const loginIpLimit = createLimiter({windowMs:900000,max:100});
@@ -533,10 +533,8 @@ app.post("/api/auth/login", async (req, res) => {
 
 // Session check route
 app.get("/api/auth/me", async (req, res) => {
-  const activeUser = await resolveActiveUser(req).catch(() => null);
-  if (!activeUser) {
-    return res.status(401).json({ error: "Session invalid or expired." });
-  }
+  const activeUser = await requireValidatedSession(resolveActiveUser, req, res);
+  if (!activeUser) return;
   res.json({ user: activeUser, cacheScope:sessions.cacheScope(readToken(req)) });
 });
 
@@ -552,10 +550,8 @@ app.post('/api/auth/logout', async (req,res) => {
 
 // Self-service password change (for all authenticated users)
 app.post("/api/auth/change-password", async (req, res) => {
-  const activeUser = await resolveActiveUser(req).catch(() => null);
-  if (!activeUser) {
-    return res.status(401).json({ error: "Unauthorized: Please log in." });
-  }
+  const activeUser = await requireValidatedSession(resolveActiveUser, req, res);
+  if (!activeUser) return;
   const currentPassword = typeof req.body?.currentPassword === "string" ? req.body.currentPassword : "";
   const newPassword = typeof req.body?.newPassword === "string" ? req.body.newPassword : "";
   if (!currentPassword || newPassword.length < 8 || Buffer.byteLength(currentPassword)>1024 || Buffer.byteLength(newPassword)>1024) {
