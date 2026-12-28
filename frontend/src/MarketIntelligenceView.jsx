@@ -1,9 +1,10 @@
 import { atlasFetch } from "./lib/atlasFetch.js";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { API_BASE } from "./apiConfig.js";
 import AtlasFeedback from "./AtlasFeedback.jsx";
 import { getCachedCatalogue, getMemoryCatalogue, markCatalogueValidated, setCachedCatalogue } from "./lib/atlasCache.js";
-import UniversalGameDetailDrawer from "./UniversalGameDetailDrawer.jsx";
+import InlineGameInspector, { InlineInspectionRow } from "./InlineGameInspector.jsx";
+import { isInspected, toggleInspection, inspectionRowProps } from "./lib/inlineInspection.js";
 
 const AUTH_TOKEN_KEY = "atlas_auth_token";
 
@@ -352,7 +353,7 @@ export default memo(function MarketIntelligenceView({ isAdmin = false, onOpenCou
         ) : filteredGames.length === 0 ? (
           <div className="py-16 text-center text-xs text-text-muted">No games match current filter criteria.</div>
         ) : (
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto inline-inspection-scroll">
             <table className="w-full text-left text-xs border-collapse">
               <thead>
                 <tr className="border-b border-border-subtle text-[11px] font-semibold text-text-muted">
@@ -366,9 +367,9 @@ export default memo(function MarketIntelligenceView({ isAdmin = false, onOpenCou
               </thead>
               <tbody>
                 {filteredGames.slice(0, visibleCount).map((g) => (
+                  <Fragment key={g.id || g.package_name}>
                   <tr
-                    key={g.id || g.package_name}
-                    onClick={() => setActiveGameDrawer(g)}
+                    {...inspectionRowProps(isInspected(activeGameDrawer, g), () => setActiveGameDrawer(prev => toggleInspection(prev, g)))}
                     className="border-b border-border-subtle/50 hover:bg-input-bg/60 cursor-pointer transition group"
                   >
                     <td className="py-2.5 px-3 max-w-[280px]">
@@ -404,6 +405,12 @@ export default memo(function MarketIntelligenceView({ isAdmin = false, onOpenCou
                       {g.rating ? `★ ${Number(g.rating).toFixed(1)}` : "—"}
                     </td>
                   </tr>
+                  {isInspected(activeGameDrawer, g) && <InlineInspectionRow columns={6}>
+                    <InlineGameInspector game={g} onClose={() => setActiveGameDrawer(null)} isAdmin={isAdmin}
+                      onRefreshTelemetry={handleRefreshTelemetry} isRefreshing={refreshingPkg === g.package_name}
+                      onOpenCountryScan={onOpenCountryScan} showHistoryControl />
+                  </InlineInspectionRow>}
+                  </Fragment>
                 ))}
               </tbody>
             </table>
@@ -434,17 +441,6 @@ export default memo(function MarketIntelligenceView({ isAdmin = false, onOpenCou
         )}
       </div>
 
-      {/* UNIVERSAL GAME DRAWER */}
-      {activeGameDrawer && (
-        <UniversalGameDetailDrawer
-          game={activeGameDrawer}
-          onClose={() => setActiveGameDrawer(null)}
-          onRefreshTelemetry={handleRefreshTelemetry}
-          isRefreshing={refreshingPkg === activeGameDrawer.package_name}
-          isAdmin={isAdmin}
-          onOpenCountryScan={onOpenCountryScan}
-        />
-      )}
     </div>
   );
 });

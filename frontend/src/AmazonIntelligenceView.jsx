@@ -8,8 +8,9 @@ import { SyncLine } from "./components/ui/InspectionTools.jsx";
 import { SecondaryFilters, ExportAction, FilterChips, ColumnMenu } from "./components/ui/InspectionTools.jsx";
 import { CatalogRow } from "./components/ui/StudioFlow.jsx";
 import { StudioContext } from "./components/ui/StudioContext";
-import { DossierStat, DossierFact, DossierIdentifier } from "./components/ui/GameDossier";
-import { GameIcon, DetailHeader } from "./components/ui/GameArtwork.jsx";
+import { GameIcon } from "./components/ui/GameArtwork.jsx";
+import InlineGameInspector, { InlineInspectionRow } from "./InlineGameInspector.jsx";
+import { isInspected, toggleInspection, inspectionRowProps } from "./lib/inlineInspection.js";
 import React, { useState, useEffect, useMemo, useCallback, useRef, memo } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "framer-motion";
@@ -142,7 +143,6 @@ function getPublisherSyncState(pub) {
 
 function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivityChange }) {
   const studio = React.useContext(StudioContext);
-  const dossierScrollRef = useRef(null);
   const columns = useColumnPreferences("amazon");
   const fetcher = useCallback((url, options = {}) => {
     const token = localStorage.getItem("atlas_auth_token");
@@ -228,9 +228,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
 
   // Drawers & Modals (Layered z-index: Drawer z-[90], Modals z-[100], Confirmations z-[110])
   const [activeGameDrawer, setActiveGameDrawer] = useState(null);
-  useEffect(() => {
-    if (studio) dossierScrollRef.current?.scrollTo({ top: 0, behavior: "instant" });
-  }, [studio, activeGameDrawer?.asin]);
+  const [jumpInspection, setJumpInspection] = useState(false);
   useEffect(() => {
     if (!jump) return;
     if (jump.kind === "publisher") {
@@ -240,7 +238,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
       setSelectedPricing("all");
       setDurationPreset("all");
       setAppTypeFilter("all");
-    } else setActiveGameDrawer(jump);
+    } else { setActiveGameDrawer(jump); setJumpInspection(true); }
     consumeJump();
   }, [jump, consumeJump]);
   const [showScannerModal, setShowScannerModal] = useState(false);
@@ -513,8 +511,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
   // Keyboard Escape dismissal & body scroll lock when modals/drawer are open
   useEffect(() => {
     const anyOpen = Boolean(
-      activeGameDrawer ||
-        showScannerModal ||
+      showScannerModal ||
         listModal ||
         groupModal ||
         editingPublisher ||
@@ -532,7 +529,6 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
         else if (groupModal) setGroupModal(null);
         else if (listModal) setListModal(null);
         else if (showScannerModal) setShowScannerModal(false);
-        else if (activeGameDrawer) setActiveGameDrawer(null);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -541,7 +537,6 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
       window.removeEventListener("keydown", onKeyDown);
     };
   }, [
-    activeGameDrawer,
     showScannerModal,
     listModal,
     groupModal,
@@ -1460,6 +1455,10 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
   return (
     <div className="atlas-page-enter flex flex-col w-full gap-5">
       <SyncLine active={isRefreshingOverview && !loading} />
+      {jumpInspection && activeGameDrawer && !displayedGames.some(game => isInspected(activeGameDrawer, game)) && (
+        <InlineGameInspector game={activeGameDrawer} publisherName={getDisplayName(activeGameDrawer.publisher_name)}
+          onClose={() => { setActiveGameDrawer(null); setJumpInspection(false); }} showStats reveal />
+      )}
       {catalogueError && <div role="alert" className="text-xs text-sem-warning flex items-center gap-2">{catalogueError} <button className="underline" onClick={() => loadOverview()}>Retry</button></div>}
       {/* ALL / GAMES / APPS SEGMENT SWITCHER */}
       <SlidingTabs active={appTypeFilter} role="navigation" aria-label="Catalog sections" className="flex items-center gap-1 border-b border-border-subtle pb-1 -mt-1">
@@ -2516,9 +2515,9 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
                 </thead>
                 <tbody className="divide-y divide-border-subtle">
                   {displayedGames.map((g) => (
+                    <React.Fragment key={`${g.asin}-${g.publisher_id || g.publisher_name}`}>
                     <CatalogRow game={g}
-                      key={`${g.asin}-${g.publisher_id || g.publisher_name}`}
-                      onClick={() => setActiveGameDrawer(g)}
+                      {...inspectionRowProps(isInspected(activeGameDrawer, g), () => { setJumpInspection(false); setActiveGameDrawer(prev => toggleInspection(prev, g)); })}
                       className="hover:bg-input-bg/50 cursor-pointer transition-colors"
                     >
                       <td className="py-2.5 px-4">
@@ -2532,7 +2531,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
                             />
                           )}
                           <div className="min-w-0">
-                            <div className="text-[13px] font-semibold text-text-main truncate" title={g.title}>{g.title}</div>
+                            <div className="text-[13px] font-semibold text-text-main flex items-center gap-1" title={g.title}><span className="truncate">{g.title}</span><AtlasIcon name={isInspected(activeGameDrawer, g) ? "expand_less" : "expand_more"} size={13} className="inline-game-disclosure" /></div>
                             <div className="flex items-center gap-1.5 text-[11px] font-mono text-text-muted mt-0.5">
                               <span>{g.asin}</span>
                               <button
@@ -2587,6 +2586,11 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
                         {g.release_date ? String(g.release_date).slice(0, 10) : "Unknown"}
                       </td>
                     </CatalogRow>
+                    {isInspected(activeGameDrawer, g) && <InlineInspectionRow columns={columns.sizing.specs.length}>
+                      <InlineGameInspector game={g} publisherName={getDisplayName(g.publisher_name)}
+                        onClose={() => { setActiveGameDrawer(null); setJumpInspection(false); }} showStats={columns.hidden.includes("Rating") || columns.hidden.includes("Reviews")} reveal={jumpInspection} />
+                    </InlineInspectionRow>}
+                    </React.Fragment>
                   ))}
                 </tbody>
               </table>
@@ -3482,135 +3486,6 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
                   </button>
                 </div>
               </motion.div>
-            </motion.div>
-          )}
-        </AnimatePresence>,
-        document.body
-      )}
-
-      {/* ===================================================================== */}
-      {/* GAME & PUBLISHER FUNNEL DETAIL DRAWER (z-[90] — above z-50 header)    */}
-      {/* ===================================================================== */}
-      {createPortal(
-        <AnimatePresence>
-          {activeGameDrawer && (
-            <motion.div
-              key="amazon-game-drawer"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.16, ease: "easeOut" }}
-              onClick={() => setActiveGameDrawer(null)}
-              className={`fixed inset-0 z-[90] bg-black/60 flex justify-end ${studio ? "" : "backdrop-blur-sm"}`}
-            >
-              <motion.aside
-                initial={{ x: "100%" }}
-                animate={{ x: 0 }}
-                exit={{ x: "100%" }}
-                transition={{ type: "tween", duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-                onClick={(e) => e.stopPropagation()}
-                ref={dossierScrollRef}
-                className={`amazon-inspection w-full bg-surface-solid border-l border-border-subtle h-full overflow-y-auto shadow-2xl ${studio ? "dossier-drawer max-w-[600px]" : "max-w-lg p-6"}`}
-              >
-                <div key={activeGameDrawer.asin} className={studio ? "dossier-shell" : "atlas-tab-swap flex flex-col gap-5"}>
-                  <DetailHeader game={activeGameDrawer} className="flex items-start justify-between gap-3">
-                    <div className="dossier-identity flex items-center gap-3.5">
-                      {activeGameDrawer.icon ? (
-                        <img
-                          src={activeGameDrawer.icon}
-                          alt=""
-                          className="w-16 h-16 rounded-xl object-cover border border-border-subtle shrink-0"
-                        />
-                      ) : studio ? <div className="dossier-no-icon"><AtlasIcon name="sports_esports" size={26} /></div> : null}
-                      <div className="dossier-identity-copy">
-                        <div className="dossier-badges"><Badge tone={activeGameDrawer.pricing === "free" ? "success" : "warning"} className="uppercase">
-                          {activeGameDrawer.pricing === "free"
-                            ? "Free User-Acquisition Title"
-                            : `Paid Title · $${Number(activeGameDrawer.price || 0).toFixed(2)}`}
-                        </Badge></div>
-                        <h3 className="text-[15px] font-semibold text-text-main mt-1.5">{activeGameDrawer.title}</h3>
-                        <div className="dossier-publisher text-xs text-text-muted">{getDisplayName(activeGameDrawer.publisher_name)}</div>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setActiveGameDrawer(null)}
-                      aria-label="Close Amazon game drawer"
-                      className="p-1.5 rounded-lg hover:bg-input-bg text-text-muted hover:text-text-main shrink-0"
-                    >
-                      <AtlasIcon name="close" size={18} />
-                    </button>
-                  </DetailHeader>
-
-                  {studio && <div className="dossier-toolbar amazon-dossier-toolbar">
-                    <a href={activeGameDrawer.url || `https://www.amazon.com/dp/${encodeURIComponent(activeGameDrawer.asin)}`} target="_blank" rel="noreferrer" className="inspection-store-link amazon-store-link">
-                      <AtlasIcon name="storefront" size={20} />
-                      <span>Open Listing on Amazon Appstore</span>
-                      <AtlasIcon name="open_in_new" size={17} className="store-link-arrow" />
-                    </a>
-                  </div>}
-                  <div className={studio ? "dossier-content" : "contents"}>
-                  {studio ? <section className="dossier-metrics" aria-label="Game intelligence">
-                    <DossierStat label="Store rating" value={activeGameDrawer.rating ?? "—"} detail={`${Number(activeGameDrawer.review_count || 0).toLocaleString()} reviews`} />
-                    <dl className="dossier-facts dossier-performance-facts">
-                      <DossierFact label="Pricing">{activeGameDrawer.pricing === "free" ? "Free" : `$${Number(activeGameDrawer.price || 0).toFixed(2)}`}</DossierFact>
-                      <DossierFact label="Launch date">{activeGameDrawer.release_date ? String(activeGameDrawer.release_date).slice(0, 10) : "Unknown"}</DossierFact>
-                    </dl>
-                    <DossierIdentifier label="ASIN" value={activeGameDrawer.asin} onCopy={e => handleCopyAsin(activeGameDrawer.asin, e)} copied={copiedAsin === activeGameDrawer.asin} />
-                  </section> : <>
-                  <div className="grid grid-cols-3 gap-2.5">
-                    <div className="bg-input-bg border border-border-subtle rounded-lg p-3">
-                      <div className="text-[11px] text-text-muted">ASIN</div>
-                      <div className="flex items-center justify-between gap-1.5 mt-0.5">
-                        <div className="text-xs font-mono font-semibold text-text-main truncate">{activeGameDrawer.asin}</div>
-                        <button
-                          type="button"
-                          onClick={(e) => handleCopyAsin(activeGameDrawer.asin, e)}
-                          title="Copy ASIN"
-                          aria-label={`Copy ${activeGameDrawer.asin}`}
-                          className="p-0.5 rounded hover:bg-surface-solid text-text-muted hover:text-link transition shrink-0"
-                        >
-                          <AtlasIcon
-                            name={copiedAsin === activeGameDrawer.asin ? "check" : "content_copy"}
-                            size={13}
-                            className={copiedAsin === activeGameDrawer.asin ? "text-sem-success" : ""}
-                          />
-                        </button>
-                      </div>
-                    </div>
-                    <div className="bg-input-bg border border-border-subtle rounded-lg p-3">
-                      <div className="text-[11px] text-text-muted">Rating &amp; Reviews</div>
-                      <div className="text-xs font-semibold text-text-main mt-0.5 tabular-nums flex items-center gap-1">
-                        <AtlasIcon name="star" size={12} className="text-sem-warning" />
-                        <span>{activeGameDrawer.rating ?? "—"}</span>
-                        <span className="text-text-muted font-normal">({Number(activeGameDrawer.review_count || 0).toLocaleString()})</span>
-                      </div>
-                    </div>
-                    <div className="bg-input-bg border border-border-subtle rounded-lg p-3">
-                      <div className="text-[11px] text-text-muted">Launch Date</div>
-                      <div className="text-xs font-mono font-semibold text-text-main mt-0.5 tabular-nums">
-                        {activeGameDrawer.release_date ? String(activeGameDrawer.release_date).slice(0, 10) : "Unknown"}
-                      </div>
-                    </div>
-                  </div>
-
-                  <a
-                    href={
-                      activeGameDrawer.url ||
-                      `https://www.amazon.com/dp/${encodeURIComponent(activeGameDrawer.asin)}`
-                    }
-                    target="_blank"
-                    rel="noreferrer"
-                    className="h-10 w-full rounded-lg bg-btn-primary hover:bg-btn-primary-hover text-btn-primary-fg text-xs font-semibold transition flex items-center justify-center gap-2"
-                  >
-                    Open Listing on Amazon Appstore
-                    <AtlasIcon name="open_in_new" size={15} />
-                  </a>
-                  </>}
-
-                  </div>
-                </div>
-              </motion.aside>
             </motion.div>
           )}
         </AnimatePresence>,

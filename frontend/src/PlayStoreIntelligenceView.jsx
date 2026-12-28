@@ -14,7 +14,8 @@ import { AnimatePresence, motion } from "framer-motion";
 import { API_BASE } from "./apiConfig";
 import AtlasSelect from "./AtlasSelect";
 import { KeywordPanel } from "./KeywordPanel.jsx";
-import UniversalGameDetailDrawer from "./UniversalGameDetailDrawer.jsx";
+import InlineGameInspector, { InlineInspectionRow } from "./InlineGameInspector.jsx";
+import { inspectionKey, isInspected, toggleInspection, inspectionRowProps } from "./lib/inlineInspection.js";
 import QuickGameLookupModal from "./QuickGameLookupModal.jsx";
 import Sparkline from "./components/play/Sparkline.jsx";
 import { getMemoryCatalogue, getViewUiState, setViewUiState } from "./lib/atlasCache.js";
@@ -142,6 +143,8 @@ function getPublisherSyncState(pub) {
 function PlayStoreIntelligenceView({
   studio,
   onOpenCountryScan,
+  onScanCountry,
+  countryScanning = false,
   initialSearchQuery = "",
   publisherJump, consumePublisherJump,
   onConsumeInitialSearch,
@@ -274,6 +277,8 @@ function PlayStoreIntelligenceView({
 
   // Drawers & Modals (Layered z-index: Drawer z-[90], Modals z-[100], Confirmations z-[110])
   const [activeGameDrawer, setActiveGameDrawer] = useState(null);
+  const [historyKey, setHistoryKey] = useState(null);
+  const toggleGameInspection = (game) => { setHistoryKey(null); setActiveGameDrawer(prev => toggleInspection(prev, game)); };
   const [showScannerModal, setShowScannerModal] = useState(false);
   const [showSheetModal, setShowSheetModal] = useState(false);
   const [showCountryBatchModal, setShowCountryBatchModal] = useState(false);
@@ -726,8 +731,7 @@ function PlayStoreIntelligenceView({
   // Keyboard Escape dismissal & body scroll lock ONLY for full-screen modals/drawer (floating Sheet panel stays non-blocking)
   useEffect(() => {
     const anyBlockingOpen = Boolean(
-      activeGameDrawer ||
-        keywordTarget ||
+      keywordTarget ||
         showScannerModal ||
         showCountryBatchModal ||
         listModal ||
@@ -753,7 +757,6 @@ function PlayStoreIntelligenceView({
         else if (showCountryBatchModal) setShowCountryBatchModal(false);
         else if (showSheetModal) setShowSheetModal(false);
         else if (showScannerModal) setShowScannerModal(false);
-        else if (activeGameDrawer) setActiveGameDrawer(null);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -764,7 +767,6 @@ function PlayStoreIntelligenceView({
       window.removeEventListener("keydown", onKeyDown);
     };
   }, [
-    activeGameDrawer,
     keywordTarget,
     showScannerModal,
     showSheetModal,
@@ -2393,6 +2395,17 @@ function PlayStoreIntelligenceView({
     return Math.min(99, Math.round(((completed + subFraction) / total) * 100));
   }, [countryQueueStatus]);
 
+  const renderInspection = (game, count, fullStats = false) => isInspected(activeGameDrawer, game) && (
+    <InlineInspectionRow columns={count}>
+      <InlineGameInspector game={game} publisherName={getDisplayName(game.publisher_name)}
+        onClose={() => { setActiveGameDrawer(null); setHistoryKey(null); }}
+        onRefreshTelemetry={handleRefreshSingleGame} isRefreshing={refreshingPkg === game.package_name || refreshingSelected}
+        onOpenCountryScan={onOpenCountryScan} onScanCountry={onScanCountry}
+        isAdmin={isAdmin} countryScanning={countryQueueStatus.running || countryScanning}
+        showStats={fullStats || columns.hidden.includes("Installs") || columns.hidden.includes("Rating & reviews") || columns.hidden.includes("Original release")}
+        showHistory={historyKey === inspectionKey(game)} showHistoryControl={fullStats || columns.hidden.includes("Installs")} />
+    </InlineInspectionRow>
+  );
   return (
     <div className="flex flex-col w-full gap-5 atlas-page-enter">
       <SyncLine active={isRefreshingOverview && !loading} />
@@ -3618,9 +3631,9 @@ function PlayStoreIntelligenceView({
                 </thead>
                 <tbody className="divide-y divide-border-subtle">
                   {(overview.pagination ? filteredSuspendedGames : filteredSuspendedGames.slice(0, 200)).map((g) => (
+                    <React.Fragment key={`susp-${g.package_name}-${g.publisher_id || g.publisher_name}`}>
                     <tr
-                      key={`susp-${g.package_name}-${g.publisher_id || g.publisher_name}`}
-                      onClick={() => setActiveGameDrawer(g)}
+                      {...inspectionRowProps(isInspected(activeGameDrawer, g), () => toggleGameInspection(g))}
                       className="hover:bg-input-bg/50 cursor-pointer transition-colors"
                     >
                       <td className="py-2.5 px-4">
@@ -3644,6 +3657,8 @@ function PlayStoreIntelligenceView({
                         {g.suspended_at ? String(g.suspended_at).slice(0, 10) : "—"}
                       </td>
                     </tr>
+                    {renderInspection(g, 6, true)}
+                    </React.Fragment>
                   ))}
                 </tbody>
               </table>
@@ -3726,9 +3741,9 @@ function PlayStoreIntelligenceView({
                 </thead>
                 <tbody className="divide-y divide-border-subtle">
                   {(overview.pagination ? filteredRepublishedGames : filteredRepublishedGames.slice(0, 200)).map((g) => (
+                    <React.Fragment key={`repub-${g.package_name}-${g.publisher_id || g.publisher_name}`}>
                     <tr
-                      key={`repub-${g.package_name}-${g.publisher_id || g.publisher_name}`}
-                      onClick={() => setActiveGameDrawer(g)}
+                      {...inspectionRowProps(isInspected(activeGameDrawer, g), () => toggleGameInspection(g))}
                       className="hover:bg-input-bg/50 cursor-pointer transition-colors"
                     >
                       <td className="py-2.5 px-4">
@@ -3736,7 +3751,7 @@ function PlayStoreIntelligenceView({
                           {g.icon && <GameIcon game={g} src={g.icon} alt="" className="w-8 h-8 rounded-lg object-cover border border-border-subtle shrink-0" loading="lazy" />}
                           <div className="min-w-0">
                             <div className="font-semibold text-text-main truncate flex items-center gap-1.5">
-                              <span className="truncate">{g.title}</span>
+                              <span className="truncate">{g.title}</span><AtlasIcon name={isInspected(activeGameDrawer, g) ? "expand_less" : "expand_more"} size={13} className="inline-game-disclosure" />
                               <Badge tone="success">Republished</Badge>
                             </div>
                             <div className="text-[11px] font-mono text-text-muted truncate">{g.package_name}</div>
@@ -3755,6 +3770,8 @@ function PlayStoreIntelligenceView({
                         {g.republished_at ? String(g.republished_at).slice(0, 10) : "—"}
                       </td>
                     </tr>
+                    {renderInspection(g, 6, true)}
+                    </React.Fragment>
                   ))}
                 </tbody>
               </table>
@@ -3997,10 +4014,10 @@ function PlayStoreIntelligenceView({
                     const isRefreshing = refreshingPkg === g.package_name;
                     const releaseStatus = getAppReleaseStatus(g);
                     return (
+                      <React.Fragment key={`${g.package_name}-${g.publisher_id || g.publisher_name}`}>
                       <CatalogRow game={g}
                         data-selected={selectedPkgSet.has(g.package_name) ? "true" : undefined}
-                        key={`${g.package_name}-${g.publisher_id || g.publisher_name}`}
-                        onClick={() => setActiveGameDrawer(g)}
+                        {...inspectionRowProps(isInspected(activeGameDrawer, g), () => toggleGameInspection(g))}
                         className="hover:bg-input-bg/50 cursor-pointer transition-colors"
                       >
                         <td className="py-2.5 pl-3 pr-1 w-8 selection-cell" onClick={(e) => e.stopPropagation()}>
@@ -4025,7 +4042,7 @@ function PlayStoreIntelligenceView({
                             )}
                             <div className="min-w-0">
                               <div className="text-[13px] font-semibold text-text-main truncate flex items-center gap-1.5">
-                                <span className="truncate">{g.title}</span>
+                                <span className="truncate">{g.title}</span><AtlasIcon name={isInspected(activeGameDrawer, g) ? "expand_less" : "expand_more"} size={13} className="inline-game-disclosure" />
                                 {releaseStatus === "PRE_REGISTERED" && (
                                   <Badge tone="accent" title="Google Play Pre-Registration title">
                                     Pre-Reg
@@ -4174,7 +4191,11 @@ function PlayStoreIntelligenceView({
                         <td className="py-2.5 px-3 text-right font-mono font-semibold text-text-main tabular-nums">
                           <div className="inline-flex items-center justify-end gap-1.5">
                             {Array.isArray(g.sparkline) && g.sparkline.length >= 2 && (
-                              <Sparkline points={g.sparkline} />
+                              <button type="button" title="View install history" aria-label={`View install history for ${g.title}`} onClick={e => {
+                                e.stopPropagation();
+                                if (isInspected(activeGameDrawer, g) && historyKey === inspectionKey(g)) setHistoryKey(null);
+                                else { setActiveGameDrawer(g); setHistoryKey(inspectionKey(g)); }
+                              }}><Sparkline points={g.sparkline} /></button>
                             )}
                             <span>
                               {releaseStatus === "PRE_REGISTERED" && !g.real_installs ? (
@@ -4272,6 +4293,8 @@ function PlayStoreIntelligenceView({
                           </td>
                         )}
                       </CatalogRow>
+                      {renderInspection(g, columns.sizing.specs.length)}
+                      </React.Fragment>
                     );
                   })}
                 </tbody>
@@ -6118,20 +6141,6 @@ function PlayStoreIntelligenceView({
         </AnimatePresence>,
         document.body
       )}
-
-      {/* UNIVERSAL GAME DETAIL DRAWER (z-[90] via Portal — sits cleanly in front of z-50 top header) */}
-      <AnimatePresence>
-        {activeGameDrawer && (
-          <UniversalGameDetailDrawer
-            game={activeGameDrawer}
-            onClose={() => setActiveGameDrawer(null)}
-            onRefreshTelemetry={handleRefreshSingleGame}
-            isRefreshing={refreshingPkg === activeGameDrawer.package_name}
-            onOpenCountryScan={onOpenCountryScan}
-            isAdmin={isAdmin}
-          />
-        )}
-      </AnimatePresence>
 
       <QuickGameLookupModal
         isOpen={showQuickLookupModal}

@@ -7,7 +7,8 @@ import { GameIcon } from "./components/ui/GameArtwork.jsx";
 import React, { useState, useEffect, useMemo, useCallback, useRef, useContext } from "react";
 import { API_BASE } from "./apiConfig";
 import AtlasSelect from "./AtlasSelect";
-import UniversalGameDetailDrawer from "./UniversalGameDetailDrawer.jsx";
+import InlineGameInspector, { InlineInspectionRow } from "./InlineGameInspector.jsx";
+import { inspectionRowProps } from "./lib/inlineInspection.js";
 import { AtlasFeedback } from "./AtlasFeedback.jsx";
 import {
   clearCachedCataloguesByPrefix,
@@ -204,14 +205,20 @@ function SegmentedPills({ options, value, onChange, ariaLabel }) {
   );
 }
 
+const TrendInspectionContext = React.createContext(null);
+
 function GameChipButton({ game, onSelect, extraLabel = null }) {
+  const anchor = React.useId();
+  const inspection = useContext(TrendInspectionContext);
+  const expanded = inspection?.anchor === anchor;
   const { publisher, context, tooltip } = trendGameMetadata(game);
-  return (
+  return (<>
     <button
+      aria-expanded={expanded}
       type="button"
       onClick={(e) => {
         e.stopPropagation();
-        onSelect(game);
+        onSelect(game, anchor);
       }}
       className="inline-flex items-center gap-1.5 px-2 py-1.5 rounded-lg bg-input-bg/70 hover:bg-input-bg border border-border-subtle text-xs text-text-main text-left transition-colors max-w-[260px] cursor-pointer"
       title={tooltip}
@@ -235,17 +242,22 @@ function GameChipButton({ game, onSelect, extraLabel = null }) {
         <span className="text-[11px] text-text-muted tabular-nums shrink-0">{extraLabel}</span>
       )}
     </button>
-  );
+    {expanded && <div className="col-span-full basis-full w-full min-w-0">{inspection.render(game, true)}</div>}
+  </>);
 }
 
 function EvidenceGameCard({ game, onSelect, metricNote = null }) {
+  const anchor = React.useId();
+  const inspection = useContext(TrendInspectionContext);
+  const expanded = inspection?.anchor === anchor;
   const { publisher, context, tooltip } = trendGameMetadata(game);
   const installs = Number(game.real_installs || 0);
   const daily = Number(game.installs_delta_1d || 0);
-  return (
+  return (<>
     <button
+      aria-expanded={expanded}
       type="button"
-      onClick={() => onSelect(game)}
+      onClick={() => onSelect(game, anchor)}
       title={tooltip}
       className="w-full p-2.5 rounded-lg bg-input-bg/45 hover:bg-input-bg border border-border-subtle text-left flex items-center justify-between gap-3 transition-colors cursor-pointer group"
     >
@@ -282,11 +294,16 @@ function EvidenceGameCard({ game, onSelect, metricNote = null }) {
         </div>
       </div>
     </button>
-  );
+    {expanded && <div className="col-span-full basis-full w-full min-w-0">{inspection.render(game, false)}</div>}
+  </>);
 }
 
 export default function MarketSummaryView({
   onOpenCountryScan,
+  onScanCountry,
+  countryScanning = false,
+  onRefreshTelemetry,
+  telemetryRefreshingPkg,
   onSearchInPlayStore,
   isAdmin = false
 }) {
@@ -388,6 +405,13 @@ export default function MarketSummaryView({
   const [highlightedNewcomerPkg, setHighlightedNewcomerPkg] = useState(null);
 
   const [selectedGame, setSelectedGame] = useState(null);
+  const selectGame = (game, anchor) => setSelectedGame(prev => prev?.anchor === anchor ? null : { game, anchor });
+  const renderInspection = (game, showStats = false) => (
+    <InlineGameInspector game={game} onClose={() => setSelectedGame(null)}
+      onOpenCountryScan={onOpenCountryScan} onScanCountry={onScanCountry} countryScanning={countryScanning}
+      onRefreshTelemetry={onRefreshTelemetry} isRefreshing={telemetryRefreshingPkg === game.package_name}
+      isAdmin={isAdmin} showStats={showStats} showHistoryControl />
+  );
 
   const freshNextRef = useRef(false);
   const hasDataRef = useRef(false);
@@ -965,7 +989,7 @@ export default function MarketSummaryView({
                     <EvidenceGameCard
                       key={g.package_name}
                       game={g}
-                      onSelect={setSelectedGame}
+                      onSelect={selectGame}
                     />
                   ))}
                 </div>
@@ -978,6 +1002,7 @@ export default function MarketSummaryView({
   </section>);
 
   return (
+    <TrendInspectionContext.Provider value={{ anchor: selectedGame?.anchor, render: renderInspection }}>
     <div className="market-summary atlas-tab-swap flex flex-col gap-5 pb-12">
       <SyncLine active={refreshing || (loading && !!data)} />
       {/* CALM HEADER & PROGRESSIVE FILTERS */}
@@ -1377,7 +1402,7 @@ export default function MarketSummaryView({
                 />
               ) : (
                 <div className="bg-surface-solid border border-border-subtle rounded-xl overflow-hidden">
-                  <div className="overflow-x-auto custom-scrollbar">
+                  <div className="overflow-x-auto custom-scrollbar inline-inspection-scroll">
                     <table className="trend-table w-full text-left border-collapse min-w-[760px]">
                       <thead>
                         <tr className="border-b border-border-subtle bg-input-bg/35 text-xs font-medium text-text-muted">
@@ -1532,7 +1557,7 @@ export default function MarketSummaryView({
                                           <EvidenceGameCard
                                             key={g.package_name}
                                             game={g}
-                                            onSelect={setSelectedGame}
+                                            onSelect={selectGame}
                                           />
                                         ))}
                                       </div>
@@ -1547,7 +1572,7 @@ export default function MarketSummaryView({
                                               <GameChipButton
                                                 key={g.package_name}
                                                 game={g}
-                                                onSelect={setSelectedGame}
+                                                onSelect={selectGame}
                                                 extraLabel={g.release_date?.slice(0, 10)}
                                               />
                                             ))}
@@ -1603,7 +1628,7 @@ export default function MarketSummaryView({
                             <GameChipButton
                               key={g.package_name}
                               game={g}
-                              onSelect={setSelectedGame}
+                              onSelect={selectGame}
                             />
                           ))}
                         </div>
@@ -1633,7 +1658,7 @@ export default function MarketSummaryView({
                         <EvidenceGameCard
                           key={g.package_name}
                           game={g}
-                          onSelect={setSelectedGame}
+                          onSelect={selectGame}
                         />
                       ))}
                     </div>
@@ -1694,7 +1719,7 @@ export default function MarketSummaryView({
                 />
               ) : (
                 <div className="bg-surface-solid border border-border-subtle rounded-xl overflow-hidden">
-                  <div className="overflow-x-auto custom-scrollbar">
+                  <div className="overflow-x-auto custom-scrollbar inline-inspection-scroll">
                     <table className="w-full text-left border-collapse min-w-[860px]">
                       <thead>
                         <tr className="border-b border-border-subtle bg-input-bg/35 text-xs font-medium text-text-muted">
@@ -1800,7 +1825,7 @@ export default function MarketSummaryView({
                                               <EvidenceGameCard
                                                 key={title.package_name}
                                                 game={title}
-                                                onSelect={setSelectedGame}
+                                                onSelect={selectGame}
                                                 metricNote={
                                                   title.genreDailyRate > 0
                                                     ? `+${formatCompact(title.genreDailyRate)}/d`
@@ -1826,7 +1851,7 @@ export default function MarketSummaryView({
                                               <EvidenceGameCard
                                                 key={title.package_name}
                                                 game={title}
-                                                onSelect={setSelectedGame}
+                                                onSelect={selectGame}
                                               />
                                             ))}
                                           </div>
@@ -1917,7 +1942,7 @@ export default function MarketSummaryView({
                                 <GameChipButton
                                   key={g.package_name}
                                   game={g}
-                                  onSelect={setSelectedGame}
+                                  onSelect={selectGame}
                                 />
                               ))}
                             </div>
@@ -1937,7 +1962,7 @@ export default function MarketSummaryView({
                 />
               ) : (
                 <div className="bg-surface-solid border border-border-subtle rounded-xl overflow-hidden">
-                  <div className="overflow-x-auto custom-scrollbar">
+                  <div className="overflow-x-auto custom-scrollbar inline-inspection-scroll">
                     <table className="w-full text-left border-collapse min-w-[820px]">
                       <thead>
                         <tr className="border-b border-border-subtle bg-input-bg/35 text-xs font-medium text-text-muted">
@@ -2029,7 +2054,7 @@ export default function MarketSummaryView({
                                         <EvidenceGameCard
                                           key={g.package_name}
                                           game={g}
-                                          onSelect={setSelectedGame}
+                                          onSelect={selectGame}
                                         />
                                       ))}
                                     </div>
@@ -2058,7 +2083,7 @@ export default function MarketSummaryView({
                 />
               ) : (
                 <div className="bg-surface-solid border border-border-subtle rounded-xl overflow-hidden">
-                  <div className="overflow-x-auto custom-scrollbar">
+                  <div className="overflow-x-auto custom-scrollbar inline-inspection-scroll">
                     <table className="w-full text-left border-collapse min-w-[780px]">
                       <thead>
                         <tr className="border-b border-border-subtle bg-input-bg/35 text-xs font-medium text-text-muted">
@@ -2088,9 +2113,9 @@ export default function MarketSummaryView({
                               ? "success"
                               : "neutral";
                           return (
+                            <React.Fragment key={item.package_name}>
                             <tr
-                              key={item.package_name}
-                              onClick={() => setSelectedGame(item)}
+                              {...inspectionRowProps(selectedGame?.anchor === `newcomer:${item.package_name}`, () => selectGame(item, `newcomer:${item.package_name}`))}
                               className={`cursor-pointer transition-colors ${
                                 isHighlighted
                                   ? "bg-primary-container/25 hover:bg-primary-container/35"
@@ -2147,6 +2172,8 @@ export default function MarketSummaryView({
                                 <Badge tone={multTone}>{item.tractionMultiple}x median</Badge>
                               </td>
                             </tr>
+                            {selectedGame?.anchor === `newcomer:${item.package_name}` && <InlineInspectionRow columns={6}>{renderInspection(item, true)}</InlineInspectionRow>}
+                            </React.Fragment>
                           );
                         })}
                       </tbody>
@@ -2180,7 +2207,7 @@ export default function MarketSummaryView({
                 />
               ) : (
                 <div className="bg-surface-solid border border-border-subtle rounded-xl overflow-hidden">
-                  <div className="overflow-x-auto custom-scrollbar">
+                  <div className="overflow-x-auto custom-scrollbar inline-inspection-scroll">
                     <table className="w-full text-left border-collapse text-xs">
                       <thead className="border-b border-border-subtle bg-input-bg/35 text-text-muted uppercase tracking-wider text-[11px]">
                         <tr>
@@ -2193,9 +2220,9 @@ export default function MarketSummaryView({
                       </thead>
                       <tbody className="divide-y divide-border-subtle">
                         {(data.reskins || []).map((item) => (
+                          <React.Fragment key={item.package_name}>
                           <tr
-                            key={item.package_name}
-                            onClick={() => setSelectedGame(item)}
+                            {...inspectionRowProps(selectedGame?.anchor === `reskin:${item.package_name}`, () => selectGame(item, `reskin:${item.package_name}`))}
                             className="hover:bg-input-bg/45 cursor-pointer transition-colors"
                           >
                             <td className="py-3 px-4">
@@ -2232,6 +2259,8 @@ export default function MarketSummaryView({
                               {item.last_updated_date || item.effectiveDate || "—"}
                             </td>
                           </tr>
+                          {selectedGame?.anchor === `reskin:${item.package_name}` && <InlineInspectionRow columns={5}>{renderInspection(item, true)}</InlineInspectionRow>}
+                          </React.Fragment>
                         ))}
                       </tbody>
                     </table>
@@ -2243,14 +2272,7 @@ export default function MarketSummaryView({
         </>
       ) : null}
 
-      {selectedGame && (
-        <UniversalGameDetailDrawer
-          game={selectedGame}
-          onClose={() => setSelectedGame(null)}
-          onOpenCountryScan={onOpenCountryScan}
-          isAdmin={isAdmin}
-        />
-      )}
     </div>
+    </TrendInspectionContext.Provider>
   );
 }

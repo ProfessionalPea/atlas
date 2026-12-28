@@ -14,7 +14,8 @@ import {
   PageHeader,
   TableSkeleton
 } from "./components/ui/UiPrimitives.jsx";
-import UniversalGameDetailDrawer from "./UniversalGameDetailDrawer.jsx";
+import InlineGameInspector, { InlineInspectionRow } from "./InlineGameInspector.jsx";
+import { isInspected, toggleInspection, inspectionRowProps } from "./lib/inlineInspection.js";
 import {
   getCachedCatalogue,
   getMemoryCatalogue,
@@ -78,7 +79,7 @@ function getKindBadge(col) {
   return { tone: "warning", label: "Smart" };
 }
 
-export default function CollectionsView({ isAdmin = false, onOpenCountryScan = null }) {
+export default function CollectionsView({ isAdmin = false, onOpenCountryScan = null, onScanCountry, countryScanning = false, onRefreshTelemetry, telemetryRefreshingPkg }) {
   const memSnap = getMemoryCatalogue(COLLECTIONS_CACHE_KEY);
   const [collections, setCollections] = useState(() => memSnap?.data?.collections || []);
   const [filterOptions, setFilterOptions] = useState(
@@ -1169,7 +1170,7 @@ export default function CollectionsView({ isAdmin = false, onOpenCountryScan = n
           />
         ) : (
           <div className="bg-surface-solid border border-border-subtle rounded-xl overflow-hidden">
-            <div className="overflow-x-auto custom-scrollbar">
+            <div className="overflow-x-auto custom-scrollbar inline-inspection-scroll">
               <table className="w-full text-left border-collapse">
                 <thead className="border-b border-border-subtle bg-input-bg/35">
                   <tr>
@@ -1204,15 +1205,9 @@ export default function CollectionsView({ isAdmin = false, onOpenCountryScan = n
                 </thead>
                 <tbody className="divide-y divide-border-subtle text-xs">
                   {detailItemsFiltered.slice(0, 250).map((item) => (
+                    <React.Fragment key={`${item.store}:${item.itemKey}`}>
                     <tr
-                      key={`${item.store}:${item.itemKey}`}
-                      onClick={() => {
-                        if (item.store === "play") {
-                          setActiveGameDrawer(item);
-                        } else if (item.url) {
-                          window.open(item.url, "_blank", "noopener,noreferrer");
-                        }
-                      }}
+                      {...inspectionRowProps(isInspected(activeGameDrawer, item), () => setActiveGameDrawer(prev => toggleInspection(prev, item)))}
                       className="hover:bg-input-bg/45 cursor-pointer transition-colors"
                     >
                       <td className="px-4 py-3">
@@ -1288,6 +1283,14 @@ export default function CollectionsView({ isAdmin = false, onOpenCountryScan = n
                         </td>
                       )}
                     </tr>
+                    {isInspected(activeGameDrawer, item) && <InlineInspectionRow columns={isAdmin && activeCol?.isCustom && activeCol.kind === "manual" ? 9 : 8}>
+                      <InlineGameInspector game={item} onClose={() => setActiveGameDrawer(null)} isAdmin={isAdmin}
+                        onOpenCountryScan={onOpenCountryScan} onScanCountry={onScanCountry} countryScanning={countryScanning}
+                        onRefreshTelemetry={onRefreshTelemetry} isRefreshing={telemetryRefreshingPkg === item.package_name}
+                        onCollectionChanged={() => { void loadCollections({ fresh: true }); void loadCollectionDetail(selectedCollectionId, { fresh: true }); }}
+                        showHistoryControl />
+                    </InlineInspectionRow>}
+                    </React.Fragment>
                   ))}
                 </tbody>
               </table>
@@ -1299,13 +1302,6 @@ export default function CollectionsView({ isAdmin = false, onOpenCountryScan = n
             )}
           </div>
         )}
-
-        <UniversalGameDetailDrawer
-          game={activeGameDrawer}
-          onClose={() => setActiveGameDrawer(null)}
-          onOpenCountryScan={onOpenCountryScan}
-          isAdmin={isAdmin}
-        />
 
         {addItemsModal &&
           createPortal(
