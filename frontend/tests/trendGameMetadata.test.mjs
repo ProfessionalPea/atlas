@@ -8,7 +8,8 @@ test("Market Trends shows publisher account independently of competitor and cate
     publisher_name: " Wath.Tech ",
     competitor_name: "Playmax FZCO",
     primaryGenre: "Simulation",
-    release_date: "2026-12-23T00:00:00.000Z"
+    release_date: "2020-01-01",
+    last_updated_date: "2026-12-23T00:00:00.000Z"
   });
   assert.equal(metadata.publisher, "Wath.Tech");
   assert.equal(metadata.context, "Playmax FZCO · Simulation · 2026-12-23");

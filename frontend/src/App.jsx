@@ -332,7 +332,7 @@ const TrendingTargets = memo(function TrendingTargets({
         </div>
 
         <div className="flex bg-input-bg border border-border-subtle rounded-lg p-1 gap-0.5">
-          {[{ id: "ads", label: "Ad push" }, { id: "installs", label: "Installs" }, { id: "newest", label: "Newest" }].map((btn) => (
+          {[{ id: "ads", label: "Ad push" }, { id: "installs", label: "Installs" }, { id: "newest", label: "Recently updated" }].map((btn) => (
             <button
               key={btn.id}
               onClick={() => onSort(btn.id)}
@@ -402,8 +402,8 @@ const TrendingTargets = memo(function TrendingTargets({
                         {game.installs && game.installs !== "0+" && (
                           <span className="font-medium">{game.installs}</span>
                         )}
-                        {getAgeText(getGameReleaseValue(game)) && (
-                          <span>{getAgeText(getGameReleaseValue(game))}</span>
+                        {getAgeText(trendingSort === "newest" ? game.last_updated_date : getGameReleaseValue(game)) && (
+                          <span>{trendingSort === "newest" ? "Updated " : ""}{getAgeText(trendingSort === "newest" ? game.last_updated_date : getGameReleaseValue(game))}</span>
                         )}
                       </div>
                     </div>
@@ -1870,7 +1870,7 @@ function App() {
       if (trendingSort === "ads") {
         metric = Number(game.ad_count) || 0;
       } else if (trendingSort === "newest") {
-        metric = getGameReleaseTime(game);
+        metric = Date.parse(game.last_updated_date || "") || 0;
       } else {
         metric = getInstallCount(game);
       }

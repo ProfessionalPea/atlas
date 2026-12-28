@@ -1,3 +1,4 @@
+const { storeUpdateDate, storeUpdateDateFromEpoch, updateWindow, matchesUpdateWindow } = require('./GameUpdateDate');
 const { isConfirmedNotFound, isVerifiedListing, probePlayAvailability, restoreVerifiedPlayPackages, countryListingStatus } = require('./PlayAvailability');
 const { sendCataloguePage } = require('./CataloguePage');
 const { createVersionedReadCache, catalogueScopeKey } = require('./VersionedReadCache');
@@ -136,7 +137,7 @@ let countryBatchQueue = {
   state: 'idle', // 'idle' | 'running' | 'paused' | 'complete' | 'cancelled' | 'error'
   scopeLabel: '',
   skipDays: 7,
-  releasedWithinDays: 0,
+  updatedWithinDays: 0,
   totalPackages: 0,
   completedPackages: 0,
   skippedPackages: 0,
@@ -330,33 +331,21 @@ function parseReleaseDateIso(value) {
 }
 
 /**
- * Filter and deduplicate candidate packages by release date within the last `releasedWithinDays` UTC days.
- * Passing 0 / falsy returns deduplicated rows without release-date filtering.
+ * Filter and deduplicate candidate packages by latest store update within the last N UTC days.
+ * Passing 0 / falsy returns all deduplicated rows, including unknown update dates.
  */
-function filterCandidatesByReleaseWindow(rows = [], releasedWithinDays = 0, now = new Date()) {
+function filterCandidatesByUpdateWindow(rows = [], updatedWithinDays = 0, now = new Date()) {
+  const window = updateWindow(updatedWithinDays, now);
   const deduped = [];
   const seen = new Set();
   for (const row of rows || []) {
     const pkg = String(row?.package_name || '').trim();
-    if (!pkg || seen.has(pkg)) continue;
+    if (!pkg || seen.has(pkg) || !matchesUpdateWindow(row, window)) continue;
     seen.add(pkg);
     deduped.push(row);
   }
 
-  const days = Number(releasedWithinDays);
-  if (!Number.isFinite(days) || days <= 0) {
-    return deduped;
-  }
-
-  const todayUtc = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
-  const cutoffIso = new Date(todayUtc.getTime() - (Math.floor(days) - 1) * 86400000)
-    .toISOString()
-    .slice(0, 10);
-
-  return deduped.filter((row) => {
-    const iso = parseReleaseDateIso(row.release_date) || parseReleaseDateIso(row.released);
-    return Boolean(iso && iso >= cutoffIso);
-  });
+  return deduped;
 }
 
 /**
@@ -1001,7 +990,7 @@ async function scanAndSavePlayPublisher(pool, targetInput, options = {}) {
          price_status = CASE WHEN games.manual_price_status IS NOT NULL THEN games.price_status ELSE EXCLUDED.price_status END,
          price_source = CASE WHEN games.manual_price_status IS NOT NULL THEN games.price_source ELSE EXCLUDED.price_source END,
          last_seen_at = now()
-       RETURNING id, release_date, real_installs, store_scanned_at, card_status`,
+       RETURNING id, release_date, last_updated_date, real_installs, store_scanned_at, card_status`,
       [
         pkg,
         appItem.title || pkg,
@@ -1014,7 +1003,7 @@ async function scanAndSavePlayPublisher(pool, targetInput, options = {}) {
         existing?.installs || '0+',
         existing?.min_installs || 0,
         existing?.released || 'Unknown',
-        existing?.updated || Date.now(),
+        existing?.updated || 0,
         devId,
         developerUrl,
         pubName,
@@ -1068,6 +1057,7 @@ async function scanAndSavePlayPublisher(pool, targetInput, options = {}) {
     const needsDs5 =
       options.forceTelemetry === true ||
       !gameRow.release_date ||
+      !gameRow.last_updated_date ||
       gameRow.real_installs == null ||
       !gameRow.store_scanned_at;
 
@@ -1106,9 +1096,7 @@ async function scanAndSavePlayPublisher(pool, targetInput, options = {}) {
             if (appData) {
               const relIso = parseReleaseDateIso(appData.released);
               const updMs = Number(appData.updated);
-              const updIso = Number.isFinite(updMs) && updMs > 1000000000000
-                ? new Date(updMs).toISOString().slice(0, 10)
-                : null;
+              const updIso = storeUpdateDateFromEpoch(updMs);
               await pool.query(
                 `UPDATE games
                  SET category = COALESCE($2, category),
@@ -1133,7 +1121,7 @@ async function scanAndSavePlayPublisher(pool, targetInput, options = {}) {
                   Number(appData.minInstalls) || 0,
                   appData.released || 'Unknown',
                   relIso,
-                  appData.updated || Date.now(),
+                  appData.updated || null,
                   fixUrl(appData.headerImage),
                   updIso
                 ]
@@ -1331,6 +1319,8 @@ async function scanAndSavePlayGame(pool, targetInput, options = {}) {
           installs: ds5.installsTier,
           minInstalls: ds5.realInstalls,
           released: ds5.releaseDate,
+          updated: ds5.updatedEpochMs || null,
+          lastUpdatedDate: ds5.lastUpdatedDate || null,
           genre: ds5.category || 'Game',
           free: true,
           price: 0
@@ -1420,9 +1410,7 @@ async function scanAndSavePlayGame(pool, targetInput, options = {}) {
   // 2. UPSERT into games table (preserving campaign evidence!)
   const isPaidStatus = isPreRegister ? 'PRICE_TBA' : (isPaid ? 'PAID' : 'FREE');
   const updMs = Number(appData.updated);
-  const updIso = Number.isFinite(updMs) && updMs > 1000000000000
-    ? new Date(updMs).toISOString().slice(0, 10)
-    : null;
+  const updIso = storeUpdateDate({ last_updated_date: appData.lastUpdatedDate }) || storeUpdateDateFromEpoch(updMs);
   const upsertGame = await pool.query(
     `INSERT INTO games (
        package_name, title, category, rating, ratings_count, icon, header_image,
@@ -1453,7 +1441,7 @@ async function scanAndSavePlayGame(pool, targetInput, options = {}) {
        release_date = COALESCE(EXCLUDED.release_date, games.release_date),
        original_release_date = COALESCE(EXCLUDED.original_release_date, games.original_release_date),
        last_updated_date = COALESCE(EXCLUDED.last_updated_date, games.last_updated_date),
-       updated = COALESCE(EXCLUDED.updated, games.updated),
+       updated = COALESCE(NULLIF(EXCLUDED.updated, 0), games.updated),
        is_paid = EXCLUDED.is_paid,
        price = COALESCE(EXCLUDED.price, games.price),
        currency = COALESCE(EXCLUDED.currency, games.currency),
@@ -1480,7 +1468,7 @@ async function scanAndSavePlayGame(pool, targetInput, options = {}) {
       Number(appData.minInstalls) || 0,
       appData.released || 'Unknown',
       relIso,
-      appData.updated || Date.now(),
+      appData.updated || 0,
       isPaid,
       priceNum,
       currency,
@@ -3283,10 +3271,7 @@ function registerPlayStoreRoutes({ app, pool }) {
           ? 'SUSPENDED'
           : (g.release_status || (countrySummary?.preRegisterCount > 0 && countrySummary?.liveCount === 0 ? 'PRE_REGISTERED' : 'LIVE'));
         const originalRelDate = g.original_release_date || (relStatus !== 'PRE_REGISTERED' ? parsedRel : null);
-        const updMs = Number(g.updated);
-        const lastUpdDate =
-          g.last_updated_date ||
-          (Number.isFinite(updMs) && updMs > 1000000000000 ? new Date(updMs).toISOString().slice(0, 10) : null);
+        const lastUpdDate = storeUpdateDate(g);
         const titleChange = titleChangeByPkg.get(g.package_name) || null;
         const reskinCheck = detectPackageTitleMismatch(g.package_name, g.title);
         const pubEntry = pubById.get(g.publisher_id);
@@ -4520,6 +4505,7 @@ function registerPlayStoreRoutes({ app, pool }) {
                  min_installs = COALESCE($9, min_installs),
                  released = CASE WHEN $10::text IS NOT NULL AND $10::text <> 'Unknown' THEN $10::text ELSE released END,
                  release_date = COALESCE($11::date, release_date),
+                 last_updated_date = COALESCE($17::date, last_updated_date),
                  updated = COALESCE($12, updated),
                  is_paid = $13,
                  price = $14,
@@ -4540,11 +4526,12 @@ function registerPlayStoreRoutes({ app, pool }) {
               Number(appData.minInstalls) || 0,
               appData.released || null,
               relIso,
-              appData.updated || Date.now(),
+              appData.updated || null,
               isPaid,
               priceNum,
               appCurrency,
-              priceText
+              priceText,
+              storeUpdateDateFromEpoch(appData.updated)
             ]
           );
         }
@@ -4573,7 +4560,8 @@ function registerPlayStoreRoutes({ app, pool }) {
       state: countryBatchQueue.state,
       scopeLabel: countryBatchQueue.scopeLabel,
       skipDays: countryBatchQueue.skipDays,
-      releasedWithinDays: countryBatchQueue.releasedWithinDays || 0,
+      updatedWithinDays: countryBatchQueue.updatedWithinDays || 0,
+      releasedWithinDays: countryBatchQueue.updatedWithinDays || 0,
       totalPackages: countryBatchQueue.totalPackages,
       completedPackages: countryBatchQueue.completedPackages,
       skippedPackages: countryBatchQueue.skippedPackages,
@@ -4603,14 +4591,14 @@ function registerPlayStoreRoutes({ app, pool }) {
       const scope = req.body?.scope || 'all'; // 'single' | 'publisher' | 'list' | 'all' | 'retry_failed'
       const skipDays = req.body?.skipDays !== undefined ? Math.max(0, Number(req.body.skipDays) || 0) : 7;
 
-      const rawReleased = req.body?.releasedWithinDays;
-      let releasedWithinDays = 0;
-      if (rawReleased !== undefined && rawReleased !== null && rawReleased !== '' && rawReleased !== 'all') {
-        const parsedDays = Number(rawReleased);
+      const rawUpdated = req.body?.updatedWithinDays ?? req.body?.releasedWithinDays;
+      let updatedWithinDays = 0;
+      if (rawUpdated !== undefined && rawUpdated !== null && rawUpdated !== '' && rawUpdated !== 'all') {
+        const parsedDays = Number(rawUpdated);
         if (!Number.isInteger(parsedDays) || parsedDays < 0 || parsedDays > 3650) {
-          return res.status(400).json({ error: 'Invalid releasedWithinDays value.' });
+          return res.status(400).json({ error: 'Invalid updatedWithinDays value.' });
         }
-        releasedWithinDays = parsedDays;
+        updatedWithinDays = parsedDays;
       }
 
       let candidateRows = [];
@@ -4632,11 +4620,12 @@ function registerPlayStoreRoutes({ app, pool }) {
         const pubRes = await pool.query(`SELECT publisher_name FROM play_publishers WHERE id = $1`, [pubId]);
         baseScopeLabel = `Publisher: ${pubRes.rows[0]?.publisher_name || pubId}`;
         const gRes = await pool.query(
-          `SELECT DISTINCT g.package_name, g.title, g.release_date::text AS release_date, g.released,
+          `SELECT DISTINCT g.package_name, g.title, g.last_updated_date::text AS last_updated_date,
                   COALESCE(g.real_installs, g.min_installs, 0) AS sort_installs
            FROM account_games ag
            JOIN games g ON g.id = ag.game_id
            WHERE ag.account_id = $1 AND COALESCE(g.is_suspended, false) = false
+             AND COALESCE(g.release_status, 'LIVE') <> 'SUSPENDED'
            ORDER BY sort_installs DESC`,
           [pubId]
         );
@@ -4646,12 +4635,13 @@ function registerPlayStoreRoutes({ app, pool }) {
         const lRes = await pool.query(`SELECT name FROM play_lists WHERE id = $1`, [listId]);
         baseScopeLabel = `List: ${lRes.rows[0]?.name || listId}`;
         const gRes = await pool.query(
-          `SELECT DISTINCT g.package_name, g.title, g.release_date::text AS release_date, g.released,
+          `SELECT DISTINCT g.package_name, g.title, g.last_updated_date::text AS last_updated_date,
                   COALESCE(g.real_installs, g.min_installs, 0) AS sort_installs
            FROM play_list_publishers plp
            JOIN account_games ag ON ag.account_id = plp.publisher_id
            JOIN games g ON g.id = ag.game_id
            WHERE plp.list_id = $1 AND COALESCE(g.is_suspended, false) = false
+             AND COALESCE(g.release_status, 'LIVE') <> 'SUSPENDED'
            ORDER BY sort_installs DESC`,
           [listId]
         );
@@ -4659,30 +4649,27 @@ function registerPlayStoreRoutes({ app, pool }) {
       } else {
         baseScopeLabel = 'All Games in Atlas';
         const gRes = await pool.query(
-          `SELECT DISTINCT package_name, title, release_date::text AS release_date, released,
+          `SELECT DISTINCT package_name, title, last_updated_date::text AS last_updated_date,
                   COALESCE(real_installs, min_installs, 0) AS sort_installs
            FROM games
            WHERE COALESCE(is_suspended, false) = false
+             AND COALESCE(release_status, 'LIVE') <> 'SUSPENDED'
              AND package_name LIKE 'com.%'
            ORDER BY sort_installs DESC`
         );
         candidateRows = gRes.rows;
       }
 
-      const effectiveReleaseFilter =
-        releasedWithinDays > 0 && scope !== 'single' && scope !== 'retry_failed'
-          ? releasedWithinDays
+      const effectiveUpdateFilter =
+        updatedWithinDays > 0 && scope !== 'single' && scope !== 'retry_failed'
+          ? updatedWithinDays
           : 0;
 
-      if (effectiveReleaseFilter > 0) {
-        candidateRows = filterCandidatesByReleaseWindow(candidateRows, effectiveReleaseFilter);
-      } else {
-        candidateRows = filterCandidatesByReleaseWindow(candidateRows, 0);
-      }
+      candidateRows = filterCandidatesByUpdateWindow(candidateRows, effectiveUpdateFilter);
 
       const scopeLabel =
-        effectiveReleaseFilter > 0
-          ? `${baseScopeLabel} · Released last ${effectiveReleaseFilter}d`
+        effectiveUpdateFilter > 0
+          ? `${baseScopeLabel} · Updated last ${effectiveUpdateFilter}d`
           : baseScopeLabel;
 
       // Filter out games already scanned within `skipDays` (unless scope === 'single' or skipDays === 0)
@@ -4716,12 +4703,13 @@ function registerPlayStoreRoutes({ app, pool }) {
         return res.json({
           status: 'nothing_to_scan',
           skippedPackages: skippedCount,
-          releasedWithinDays: effectiveReleaseFilter,
+          updatedWithinDays: effectiveUpdateFilter,
+          releasedWithinDays: effectiveUpdateFilter,
           message:
             skippedCount > 0
               ? `All ${skippedCount} game(s) in "${scopeLabel}" were already scanned within the last ${skipDays} days.`
-              : effectiveReleaseFilter > 0
-              ? `No games released in the last ${effectiveReleaseFilter} days found for "${baseScopeLabel}".`
+              : effectiveUpdateFilter > 0
+              ? `No games updated in the last ${effectiveUpdateFilter} days found for "${baseScopeLabel}".`
               : `No games found for "${scopeLabel}".`
         });
       }
@@ -4733,7 +4721,7 @@ function registerPlayStoreRoutes({ app, pool }) {
         state: 'running',
         scopeLabel,
         skipDays,
-        releasedWithinDays: effectiveReleaseFilter,
+        updatedWithinDays: effectiveUpdateFilter,
         totalPackages: queueItems.length,
         completedPackages: 0,
         skippedPackages: skippedCount,
@@ -4754,7 +4742,8 @@ function registerPlayStoreRoutes({ app, pool }) {
       res.json({
         status: 'started',
         scopeLabel,
-        releasedWithinDays: effectiveReleaseFilter,
+        updatedWithinDays: effectiveUpdateFilter,
+        releasedWithinDays: effectiveUpdateFilter,
         totalPackages: queueItems.length,
         skippedPackages: skippedCount
       });
@@ -5285,6 +5274,7 @@ function registerPlayStoreRoutes({ app, pool }) {
            FROM account_games ag
            JOIN games g ON g.id = ag.game_id
            WHERE ag.account_id = $1 AND COALESCE(g.is_suspended, false) = false
+             AND COALESCE(g.release_status, 'LIVE') <> 'SUSPENDED'
            ORDER BY sort_installs DESC`,
           [resolvedPub.id]
         );
@@ -5299,6 +5289,7 @@ function registerPlayStoreRoutes({ app, pool }) {
            JOIN account_games ag ON ag.account_id = plp.publisher_id
            JOIN games g ON g.id = ag.game_id
            WHERE plp.list_id = $1 AND COALESCE(g.is_suspended, false) = false
+             AND COALESCE(g.release_status, 'LIVE') <> 'SUSPENDED'
            ORDER BY sort_installs DESC`,
           [listId]
         );
@@ -5441,7 +5432,7 @@ module.exports = {
   validatePlayStoreUrl,
   validatePlayBatch,
   doesAppMatchPublisher,
-  filterCandidatesByReleaseWindow,
+  filterCandidatesByUpdateWindow,
   linkGameToCanonicalPublisher,
   scanAndSavePlayPublisher,
   scanAndSavePlayGame,

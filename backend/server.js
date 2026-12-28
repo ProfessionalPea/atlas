@@ -1,3 +1,4 @@
+const { storeUpdateDate, storeUpdateDateFromEpoch } = require('./GameUpdateDate');
 require("dotenv").config();
 
 const {
@@ -252,7 +253,7 @@ function createFallbackPlayAppData(pkg, targetDisplayName) {
     installs: "0+",
     minInstalls: 0,
     released: "Unknown",
-    updated: Date.now()
+    updated: 0
   };
 }
 
@@ -311,6 +312,8 @@ async function fetchPackageEnrichment(pkg, targetDisplayName) {
       appData.released = ds5.rawReleaseDate || ds5.releaseDate;
     }
     if (ds5.releaseDate) appData.releaseDateIso = ds5.releaseDate;
+    if (ds5.updatedEpochMs) appData.updated = ds5.updatedEpochMs;
+    if (ds5.lastUpdatedDate) appData.lastUpdatedDate = ds5.lastUpdatedDate;
     if (!appData.summary && ds5.shortDescription) appData.summary = ds5.shortDescription;
     if ((!appData.description || appData.description === "Captured directly via ad stream") && ds5.longDescription) {
       appData.description = ds5.longDescription;
@@ -1743,6 +1746,7 @@ app.patch("/api/games/:id/suspended", async (req, res) => {
         installs: game.installs,
         min_installs: game.min_installs,
         released: game.released,
+        last_updated_date: game.last_updated_date || null,
         updated: game.updated,
         similar_apps: game.similar_apps,
         ad_count: game.ad_count,
@@ -2590,12 +2594,12 @@ app.post("/api/scan", async (req, res) => {
               screenshots, description, installs, min_installs, released,
               updated, similar_apps, ad_count, header_image, video, video_image,
               developer_id, developer_url, is_paid, price, currency, price_text,
-              short_description, release_date, campaign_active, first_campaign_seen_at, last_campaign_seen_at, campaign_source
+              short_description, release_date, last_updated_date, campaign_active, first_campaign_seen_at, last_campaign_seen_at, campaign_source
             )
             VALUES (
               $1, $2, $3, $4, $5, $6, $7, $8, $9,
               $10, $11, $12, $13, $14, $15, $16, $17,
-              $18, $19, $20, $21, $22, $23, $24, $25::date,
+              $18, $19, $20, $21, $22, $23, $24, $25::date, $26::date,
               true, now(), now(), 'transparency_center'
             )
             ON CONFLICT (package_name) DO UPDATE SET
@@ -2624,7 +2628,8 @@ app.post("/api/scan", async (req, res) => {
               END,
               short_description = COALESCE(NULLIF(EXCLUDED.short_description, ''), games.short_description),
               release_date = COALESCE(EXCLUDED.release_date, games.release_date),
-              updated = EXCLUDED.updated,
+              last_updated_date = COALESCE(EXCLUDED.last_updated_date, games.last_updated_date),
+              updated = COALESCE(NULLIF(EXCLUDED.updated, 0), games.updated),
               similar_apps = EXCLUDED.similar_apps,
               ad_count = games.ad_count + EXCLUDED.ad_count,
               header_image = EXCLUDED.header_image,
@@ -2664,7 +2669,8 @@ app.post("/api/scan", async (req, res) => {
             ((appData.free === false || Number(appData.price) > 0 || Number(appData.originalPrice) > 0) ? (appData.currency || 'USD') : null),
             ((appData.free === false || Number(appData.price) > 0 || Number(appData.originalPrice) > 0) ? (appData.priceText || '$0.00 (On Offer)') : 'Free'),
             appData.summary || null,
-            appData.releaseDateIso || parseReleaseDateIso(appData.released)
+            appData.releaseDateIso || parseReleaseDateIso(appData.released),
+            enrichment.verifiedListing ? (storeUpdateDate({ last_updated_date: appData.lastUpdatedDate }) || storeUpdateDateFromEpoch(appData.updated)) : null
           ]);
 
           const gameId = gameRes.rows[0].id;

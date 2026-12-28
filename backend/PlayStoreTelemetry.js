@@ -463,12 +463,8 @@ async function initializePlayTelemetryStorage(pool) {
     SET original_release_date = COALESCE(
           original_release_date,
           CASE WHEN COALESCE(release_status, 'LIVE') <> 'PRE_REGISTERED' THEN release_date ELSE NULL END
-        ),
-        last_updated_date = COALESCE(
-          last_updated_date,
-          CASE WHEN updated > 1000000000000 THEN to_timestamp(updated / 1000.0)::date ELSE NULL END
         )
-    WHERE original_release_date IS NULL OR last_updated_date IS NULL;
+    WHERE original_release_date IS NULL;
   `);
 }
 

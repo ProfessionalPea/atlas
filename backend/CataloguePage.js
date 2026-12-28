@@ -1,3 +1,4 @@
+const { storeUpdateDate, updateWindow, matchesUpdateWindow } = require('./GameUpdateDate');
 // Paginate the already permission-scoped canonical catalogue. Search and all
 // filters/sorts run BEFORE slicing. The scoped snapshot stays server-side;
 // legacy overview consumers keep their existing response contract.
@@ -85,9 +86,9 @@ function compareRows(platform, sort, a, b) {
   return num(y.real_installs??y.min_installs)-num(x.real_installs??x.min_installs);
 }
 function evaluateDate(row, platform, query) {
-  const raw = query.dateBasis==='first_seen_at' ? row.first_seen_at : platform==='amazon' ? row.release_date :
+  const raw = query.dateBasis==='first_seen_at' ? row.first_seen_at :
     query.dateBasis==='release_date' ? row.original_release_date||row.release_date :
-    row.last_updated_date||row.release_date||row.original_release_date;
+    platform==='amazon' && !query.dateBasis ? row.first_seen_at : storeUpdateDate(row);
   const ms=dateMs(raw), known=Number.isFinite(ms);
   const start=query.startMs!==undefined&&query.startMs!==''?Number(query.startMs):null;
   const end=query.endMs!==undefined&&query.endMs!==''?Number(query.endMs):null;
@@ -160,16 +161,13 @@ function makeQuery(payload, platform, query = {}) {
   } else matched.sort((a,b)=>compareRows(platform,query.sort,a,b));
   return {index,matched,stats,publisherStats:[...publisherStats],visible,view};
 }
-function batchCounts(payload, result, query) {
+function batchCounts(payload, result, query, now = new Date()) {
   const list=asString(query.list,'all'), publisher=asString(query.publisher,'all'), days=Math.min(3650,Math.max(0,Math.trunc(Number(query.batchDays)||0)));
-  const today=new Date(); today.setUTCHours(0,0,0,0);
-  const cutoff=days?today.getTime()-(days-1)*86400000:null;
+  const window=updateWindow(days,now);
   const all=new Set(), listSet=new Set(), pub=new Set();
   for(const {row,id} of result.index.items) {
     if(!id||suspended(row))continue;
-    const release=dateMs(row.release_date);
-    const when=Number.isFinite(release)?release:dateMs(row.released);
-    if(cutoff!==null&&(!Number.isFinite(when)||when<cutoff))continue;
+    if(!matchesUpdateWindow(row,window))continue;
     if(String(id).startsWith('com.'))all.add(id);
     if(list!=='all'&&list!=='ungrouped'&&!list.startsWith('group_')&&result.visible.has(row.publisher_name))listSet.add(id);
     if(publisher!=='all'&&row.publisher_name===publisher)pub.add(id);
@@ -224,4 +222,4 @@ function sendCataloguePage(req,res,payload,platform) {
   }
   return res.json(pageCatalogue(payload,platform,req.query,req.user?.role==='admin'));
 }
-module.exports={pageCatalogue,catalogueCsv,sendCataloguePage,makeQuery,evaluateDate,releaseStatus};
+module.exports={pageCatalogue,catalogueCsv,sendCataloguePage,makeQuery,evaluateDate,releaseStatus,batchCounts};

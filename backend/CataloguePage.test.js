@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { pageCatalogue, catalogueCsv } = require('./CataloguePage');
+const { pageCatalogue, catalogueCsv, batchCounts, makeQuery } = require('./CataloguePage');
 function fixture(platform='play') {
   const publishers=[{id:1,publisher_name:'Studio One',display_name:'Alias One',list_ids:[10],total_games:6201},{id:2,publisher_name:'Studio Two',list_ids:[20],total_games:1},{id:3,publisher_name:'Suspended Studio',list_ids:[],is_suspended_account:true,total_games:1}];
   const games=Array.from({length:6201},(_,i)=>({id:i+1,publisher_id:1,publisher_name:'Studio One',package_name:'com.game.'+i,asin:'ASIN'+i,title:i===6200?'Rare Hidden Gem':'Game '+i,category:i===1?'Tools':'Game Puzzle',competitor_name:'Competitor One',pricing:i===2?'paid':'free',price:i===2?2:0,real_installs:10000-i,review_count:10000-i,release_date:'2026-12-20',last_updated_date:'2026-12-22',release_status:'LIVE'}));
@@ -62,4 +62,24 @@ test('admin-only country batch count uses full permitted data rather than loaded
   assert.equal(admin.pagination.batchCounts.list,6201);
   assert.equal(admin.pagination.batchCounts.publisher,6201);
   assert.equal(pageCatalogue(payload,'play',query,false).pagination.batchCounts,undefined);
+});
+
+test('country queue previews and catalogue date filters use store updates, not releases',()=>{
+  const payload=fixture();
+  const template=payload.games[0];
+  payload.games=[
+    {...template, package_name:'com.old.updated',release_date:'2020-01-01',last_updated_date:'2026-12-22'},
+    {...template, package_name:'com.recent.old',release_date:'2026-12-22',last_updated_date:'2026-12-01'},
+    {...template, package_name:'com.unknown',release_date:'2026-12-22',last_updated_date:null,updated:Date.parse('2026-12-22')},
+    {...template, package_name:'com.future',release_date:'2026-12-22',last_updated_date:'2026-12-28'},
+    {...template, package_name:'com.suspended',release_date:'2020-01-01',last_updated_date:'2026-12-22',is_suspended:true},
+  ];
+  const query={batch:'1',batchDays:'7',list:'10',publisher:'Studio One'};
+  const counts=batchCounts(payload,makeQuery(payload,'play',query),query,new Date('2026-12-27T12:00Z'));
+  assert.deepEqual(counts,{all:1,list:1,publisher:1});
+  const window={dateActive:'1',startMs:String(Date.parse('2026-12-21')),endMs:String(Date.parse('2026-12-27T23:59:59.999Z'))};
+  const defaultDate=pageCatalogue(payload,'play',window);
+  assert.deepEqual(defaultDate.games.map(row=>row.package_name),['com.old.updated','com.suspended']);
+  assert.equal(pageCatalogue(payload,'play',{...window,unknown:'1'}).pagination.total,3);
+  assert.equal(pageCatalogue(payload,'play',{...window,dateBasis:'release_date'}).pagination.total,3);
 });

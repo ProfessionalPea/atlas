@@ -166,7 +166,7 @@ function PlayStoreIntelligenceView({
     });
   }, []);
 
-  const initialMem = getMemoryCatalogue("play_paged_v1");
+  const initialMem = getMemoryCatalogue("play_paged_v2");
   const initialUi = getViewUiState("play_view", {});
 
   const [overview, setOverview] = useState(
@@ -268,7 +268,7 @@ function PlayStoreIntelligenceView({
   }, [publisherJump, consumePublisherJump]);
 
   // Launch Duration / Date Filter state (defaulting to Last Updated Date so updated/reskinned games appear)
-  const [dateBasis, setDateBasis] = useState(() => initialUi.dateBasisV2 || "last_updated_date"); // "last_updated_date" | "release_date" | "first_seen_at"
+  const [dateBasis, setDateBasis] = useState(() => initialUi.dateBasisV3 || "last_updated_date"); // "last_updated_date" | "release_date" | "first_seen_at"
   const [durationPreset, setDurationPreset] = useState(() => initialUi.durationPreset || "all"); // "all" | "today" | "7d" | "14d" | "30d" | "90d" | "6m" | "1y" | "custom"
   const [customStartDate, setCustomStartDate] = useState("");
   const [customEndDate, setCustomEndDate] = useState("");
@@ -379,7 +379,7 @@ function PlayStoreIntelligenceView({
   }, [isAdmin, onActivityChange, sheetImportStatus.running, sheetImportStatus.state]);
   const [countryBatchScope, setCountryBatchScope] = useState("all"); // 'all' | 'list' | 'publisher'
   const [countryBatchSkipDays, setCountryBatchSkipDays] = useState(7);
-  const [countryBatchReleaseDays, setCountryBatchReleaseDays] = useState(0); // 0 = All | 7 | 14 | 30
+  const [countryBatchUpdateDays, setCountryBatchUpdateDays] = useState(0); // 0 = All | 7 | 14 | 30
 
   // Progressive table & publisher rendering state for instant UI responsiveness
   const [visibleRowCount, setVisibleRowCount] = useState(100);
@@ -392,7 +392,7 @@ function PlayStoreIntelligenceView({
       selectedStatus,
       searchQuery,
       sortBy,
-      dateBasisV2: dateBasis,
+      dateBasisV3: dateBasis,
       durationPreset
     });
   }, [
@@ -444,11 +444,11 @@ function PlayStoreIntelligenceView({
   const dateWindow = useMemo(() => {
     if (durationPreset === "all") return { active: false, startMs: null, endMs: null, label: "All Time" };
     const now = new Date();
-    const endOfTodayMs = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999).getTime();
+    const endOfTodayMs = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 23, 59, 59, 999);
 
     if (durationPreset === "today") {
-      const startOfTodayMs = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).getTime();
-      return { active: true, startMs: startOfTodayMs, endMs: endOfTodayMs, label: "Today (Last 24h)" };
+      const startOfTodayMs = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+      return { active: true, startMs: startOfTodayMs, endMs: endOfTodayMs, label: "Today" };
     }
 
     if (durationPreset === "custom") {
@@ -473,7 +473,7 @@ function PlayStoreIntelligenceView({
       "1y": "Last 1 Year"
     };
     const days = daysMap[durationPreset] || 30;
-    const startMs = endOfTodayMs - days * 86400 * 1000;
+    const startMs = endOfTodayMs - days * 86400 * 1000 + 1;
     return { active: true, startMs, endMs: endOfTodayMs, label: labelsMap[durationPreset] || "Selected Period" };
   }, [durationPreset, customStartDate, customEndDate]);
 
@@ -488,7 +488,7 @@ function PlayStoreIntelligenceView({
     selectedStatus,
     ...(appTypeFilter === "suspended_games" ? { statusSearch: suspendedGamesSearch, statusComp: suspendedGamesCompFilter, statusTime: suspendedGamesTimeFilter, statusSince } :
       appTypeFilter === "republished_games" ? { statusSearch: republishedSearch, statusComp: republishedCompFilter, statusTime: republishedTimeFilter, statusSince } : {}),
-    batch: isAdmin && showCountryBatchModal, batchDays: countryBatchReleaseDays
+    batch: isAdmin && showCountryBatchModal, batchDays: countryBatchUpdateDays
   });
   const { loadOverview, loadMore, downloadCsv, matchesQuery, pending: cataloguePending, error: catalogueError, appending } = useCatalogueRequests({
     platform: "play", queryKey, initialLimit: 100, fetcher, overview, setOverview, setLoading, setRefreshing: setIsRefreshingOverview,
@@ -1086,7 +1086,7 @@ function PlayStoreIntelligenceView({
           ? g.first_seen_at
           : dateBasis === "release_date"
           ? (g.original_release_date || g.release_date)
-          : (g.last_updated_date || g.release_date || g.original_release_date);
+          : g.last_updated_date;
       if (!rawDate) {
         return { known: false, inRange: !dateWindow.active || includeUnknownDates };
       }
@@ -1932,14 +1932,14 @@ function PlayStoreIntelligenceView({
         preferredScope ||
         (selectedPublisherObj ? "publisher" : activeListObj ? "list" : "all");
       setCountryBatchScope(nextScope);
-      if (dateBasis === "release_date" && durationPreset === "7d") {
-        setCountryBatchReleaseDays(7);
-      } else if (dateBasis === "release_date" && durationPreset === "14d") {
-        setCountryBatchReleaseDays(14);
-      } else if (dateBasis === "release_date" && durationPreset === "30d") {
-        setCountryBatchReleaseDays(30);
+      if (dateBasis === "last_updated_date" && durationPreset === "7d") {
+        setCountryBatchUpdateDays(7);
+      } else if (dateBasis === "last_updated_date" && durationPreset === "14d") {
+        setCountryBatchUpdateDays(14);
+      } else if (dateBasis === "last_updated_date" && durationPreset === "30d") {
+        setCountryBatchUpdateDays(30);
       } else {
-        setCountryBatchReleaseDays(0);
+        setCountryBatchUpdateDays(0);
       }
       setShowCountryBatchModal(true);
     },
@@ -1953,11 +1953,13 @@ function PlayStoreIntelligenceView({
       if (!counts) return null;
       return { ...counts, selected: counts[countryBatchScope] ?? counts.all };
     }
-    const days = Number(countryBatchReleaseDays) || 0;
+    const days = Number(countryBatchUpdateDays) || 0;
     let cutoffIso = null;
+    let todayIso = null;
     if (days > 0) {
       const now = new Date();
       const todayUtc = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+      todayIso = todayUtc.toISOString().slice(0, 10);
       cutoffIso = new Date(todayUtc.getTime() - (days - 1) * 86400000).toISOString().slice(0, 10);
     }
 
@@ -1978,8 +1980,8 @@ function PlayStoreIntelligenceView({
       if (!pkg) continue;
       if (g.is_suspended || g.release_status === "SUSPENDED") continue;
       if (cutoffIso) {
-        const relIso = toIso(g.release_date) || toIso(g.released);
-        if (!relIso || relIso < cutoffIso) continue;
+        const updatedIso = toIso(g.last_updated_date);
+        if (!updatedIso || updatedIso < cutoffIso || updatedIso > todayIso) continue;
       }
       if (pkg.startsWith("com.")) allSet.add(pkg);
       if (activeListObj && visiblePublisherNames.has(g.publisher_name)) listSet.add(pkg);
@@ -2003,7 +2005,7 @@ function PlayStoreIntelligenceView({
     };
   }, [
     showCountryBatchModal,
-    countryBatchReleaseDays,
+    countryBatchUpdateDays,
     countryBatchScope,
     overview.games, overview.pagination, matchesQuery,
     activeListObj,
@@ -2023,7 +2025,8 @@ function PlayStoreIntelligenceView({
         listId: countryBatchScope === "list" && activeListObj ? activeListObj.id : undefined,
         publisherId: countryBatchScope === "publisher" && selectedPublisherObj ? selectedPublisherObj.id : undefined,
         skipDays: countryBatchSkipDays,
-        releasedWithinDays: countryBatchReleaseDays > 0 ? countryBatchReleaseDays : undefined
+        updatedWithinDays: countryBatchUpdateDays > 0 ? countryBatchUpdateDays : undefined,
+        releasedWithinDays: countryBatchUpdateDays > 0 ? countryBatchUpdateDays : undefined
       };
       setCountryQueueStatus((prev) => ({
         ...prev,
@@ -3062,7 +3065,7 @@ function PlayStoreIntelligenceView({
                 title="Filter games by launch date or discovery date"
               >
                 <AtlasIcon name="calendar_today" size={14} className={durationPreset !== "all" ? "text-link" : "text-text-muted"} />
-                <span>{durationPreset === "all" ? "Date: All Time" : `Date: ${dateWindow.label}`}</span>
+                <span>{durationPreset === "all" ? "Date: All Time" : `${dateBasis === "first_seen_at" ? "Discovered" : dateBasis === "release_date" ? "Launched" : "Updated"}: ${dateWindow.label}`}</span>
                 <AtlasIcon name={showDateFilterPopover ? "expand_less" : "expand_more"} size={14} className="text-text-muted" />
               </button>
 
@@ -3335,7 +3338,7 @@ function PlayStoreIntelligenceView({
           {
             key: "period-games",
             label: dateWindow.active
-              ? `${dateBasis === "first_seen_at" ? "Discovered" : "Launched"} (${dateWindow.label})`
+              ? `${dateBasis === "first_seen_at" ? "Discovered" : dateBasis === "release_date" ? "Launched" : "Updated"} (${dateWindow.label})`
               : "Games in Selected Period",
             value: scopedStats.matchingUnique.toLocaleString(),
             note: `${scopedStats.freeMatching.toLocaleString()} Free · ${scopedStats.paidMatching.toLocaleString()} Paid${
@@ -5171,11 +5174,11 @@ function PlayStoreIntelligenceView({
                         All Play Store Games in Atlas (
                         {countryBatchPreviewCounts
                           ? `${countryBatchPreviewCounts.all.toLocaleString()}${
-                              countryBatchReleaseDays > 0
-                                ? ` released in last ${countryBatchReleaseDays}d`
+                              countryBatchUpdateDays > 0
+                                ? ` updated in last ${countryBatchUpdateDays}d`
                                 : ""
                             }`
-                          : overview.summary.uniqueGames}
+                          : countryBatchUpdateDays > 0 ? "Counting…" : overview.summary.uniqueGames}
                         )
                       </div>
                       <div className="text-[11px] text-text-muted">
@@ -5196,11 +5199,11 @@ function PlayStoreIntelligenceView({
                         Active Competitor List: &ldquo;{activeListObj.name}&rdquo; (
                         {countryBatchPreviewCounts
                           ? `${countryBatchPreviewCounts.list.toLocaleString()}${
-                              countryBatchReleaseDays > 0
-                                ? ` in last ${countryBatchReleaseDays}d`
+                              countryBatchUpdateDays > 0
+                                ? ` updated in last ${countryBatchUpdateDays}d`
                                 : " games"
                             }`
-                          : `${activeListObj.unique_games} games`}
+                          : countryBatchUpdateDays > 0 ? "Counting…" : `${activeListObj.unique_games} games`}
                         )
                       </div>
                     </label>
@@ -5218,11 +5221,11 @@ function PlayStoreIntelligenceView({
                         Active Publisher: &ldquo;{getDisplayName(selectedPublisherObj.publisher_name)}&rdquo; (
                         {countryBatchPreviewCounts
                           ? `${countryBatchPreviewCounts.publisher.toLocaleString()}${
-                              countryBatchReleaseDays > 0
-                                ? ` in last ${countryBatchReleaseDays}d`
+                              countryBatchUpdateDays > 0
+                                ? ` updated in last ${countryBatchUpdateDays}d`
                                 : " games"
                             }`
-                          : `${selectedPublisherObj.total_games} games`}
+                          : countryBatchUpdateDays > 0 ? "Counting…" : `${selectedPublisherObj.total_games} games`}
                         )
                       </div>
                     </label>
@@ -5231,11 +5234,12 @@ function PlayStoreIntelligenceView({
 
                 <div className="flex flex-col gap-1.5">
                   <label className="text-xs font-medium text-text-muted">
-                    Release Date Filter
+                    Last Updated Date Filter
                   </label>
+                  <p className="text-[11px] text-text-muted">Based on the latest known Play Store update, including older games. Unknown dates are included only with All games.</p>
                   <div
                     role="group"
-                    aria-label="Filter games by Play Store release date"
+                    aria-label="Filter games by latest Play Store update date"
                     className="grid grid-cols-4 gap-1 p-0.5 rounded-lg bg-input-bg border border-border-subtle"
                   >
                     {[
@@ -5244,13 +5248,13 @@ function PlayStoreIntelligenceView({
                       { value: 14, label: "Last 14 days" },
                       { value: 30, label: "Last 30 days" }
                     ].map((opt) => {
-                      const active = countryBatchReleaseDays === opt.value;
+                      const active = countryBatchUpdateDays === opt.value;
                       return (
                         <button
                           key={opt.value}
                           type="button"
                           aria-pressed={active}
-                          onClick={() => setCountryBatchReleaseDays(opt.value)}
+                          onClick={() => setCountryBatchUpdateDays(opt.value)}
                           className={`h-8 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap px-2 ${
                             active
                               ? "bg-surface-solid text-text-main shadow-sm border border-border-subtle"
@@ -5282,9 +5286,9 @@ function PlayStoreIntelligenceView({
 
                 {countryBatchPreviewCounts &&
                   countryBatchPreviewCounts.selected === 0 &&
-                  countryBatchReleaseDays > 0 && (
+                  countryBatchUpdateDays > 0 && (
                     <p className="text-xs text-text-muted">
-                      No games in this scope were released in the last {countryBatchReleaseDays} days.
+                      No games in this scope were updated in the last {countryBatchUpdateDays} days.
                     </p>
                   )}
 

@@ -52,7 +52,7 @@ const EMPTY_RULES = {
   competitorId: "all",
   minInstalls: "",
   minDailyVelocity: "",
-  releasedWithinDays: "",
+  updatedWithinDays: "",
   pricing: "all",
   status: "all",
   activeAdsOnly: false,
@@ -320,6 +320,9 @@ export default function CollectionsView({ isAdmin = false, onOpenCountryScan = n
       if (detailSort === "rating") {
         return Number(b.rating || 0) - Number(a.rating || 0);
       }
+      if (detailSort === "updated") {
+        return String(b.last_updated_date || "").localeCompare(String(a.last_updated_date || ""));
+      }
       if (detailSort === "release") {
         const ar = String(a.release_date || a.released || "");
         const br = String(b.release_date || b.released || "");
@@ -362,7 +365,7 @@ export default function CollectionsView({ isAdmin = false, onOpenCountryScan = n
         description: col.description || "",
         kind: col.kind || "manual",
         icon: col.icon || "layers",
-        rules: { ...EMPTY_RULES, ...(col.rules || {}) },
+        rules: { ...EMPTY_RULES, ...(col.rules || {}), updatedWithinDays: col.rules?.updatedWithinDays ?? col.rules?.releasedWithinDays ?? "" },
         manualItemsText: "",
         error: null
       });
@@ -393,8 +396,8 @@ export default function CollectionsView({ isAdmin = false, onOpenCountryScan = n
         if (r.minDailyVelocity !== "" && r.minDailyVelocity != null) {
           cleanedRules.minDailyVelocity = Number(r.minDailyVelocity);
         }
-        if (r.releasedWithinDays !== "" && r.releasedWithinDays != null) {
-          cleanedRules.releasedWithinDays = Number(r.releasedWithinDays);
+        if (r.updatedWithinDays !== "" && r.updatedWithinDays != null) {
+          cleanedRules.updatedWithinDays = Number(r.updatedWithinDays);
         }
         if (r.pricing && r.pricing !== "all") cleanedRules.pricing = r.pricing;
         if (r.status && r.status !== "all") cleanedRules.status = r.status;
@@ -553,6 +556,7 @@ export default function CollectionsView({ isAdmin = false, onOpenCountryScan = n
       "Daily Velocity",
       "Rating",
       "Release Date",
+      "Last Updated Date",
       "Status"
     ];
     const escapeCsv = (val) => `"${String(val ?? "").replace(/"/g, '""')}"`;
@@ -568,6 +572,7 @@ export default function CollectionsView({ isAdmin = false, onOpenCountryScan = n
       g.installs_delta_1d || 0,
       g.rating ?? "",
       g.release_date || g.released || "",
+      g.last_updated_date || "",
       g.is_suspended ? "Removed/Suspended" : "Published"
     ]);
     const csv = [headers, ...rows].map((r) => r.map(escapeCsv).join(",")).join("\n");
@@ -874,15 +879,15 @@ export default function CollectionsView({ isAdmin = false, onOpenCountryScan = n
                     />
                   </div>
                   <div>
-                    <label className="text-[11px] text-text-muted block mb-1">Released Within (days)</label>
+                    <label className="text-[11px] text-text-muted block mb-1">Updated Within (days, Play Store)</label>
                     <input
                       type="number"
                       min="1"
-                      value={collectionModal.rules.releasedWithinDays}
+                      value={collectionModal.rules.updatedWithinDays}
                       onChange={(e) =>
                         setCollectionModal((prev) => ({
                           ...prev,
-                          rules: { ...prev.rules, releasedWithinDays: e.target.value }
+                          rules: { ...prev.rules, updatedWithinDays: e.target.value }
                         }))
                       }
                       placeholder="e.g. 30"
@@ -1154,7 +1159,7 @@ export default function CollectionsView({ isAdmin = false, onOpenCountryScan = n
               <option value="daily">Daily Installs</option>
               <option value="installs">Total Installs</option>
               <option value="rating">Rating</option>
-              <option value="release">Launch Date</option>
+              <option value="updated">Last Updated</option>
               <option value="title">Title (A–Z)</option>
             </select>
           </div>
@@ -1196,7 +1201,7 @@ export default function CollectionsView({ isAdmin = false, onOpenCountryScan = n
                       Rating
                     </th>
                     <th className="px-3 py-2.5 text-[11px] font-medium uppercase tracking-wider text-text-muted text-right">
-                      Released
+                      Last Updated
                     </th>
                     {isAdmin && activeCol?.isCustom && activeCol.kind === "manual" && (
                       <th className="px-3 py-2.5 w-10" />
@@ -1263,7 +1268,7 @@ export default function CollectionsView({ isAdmin = false, onOpenCountryScan = n
                         {item.rating ? Number(item.rating).toFixed(1) : "—"}
                       </td>
                       <td className="px-3 py-3 text-right font-mono tabular-nums text-text-muted whitespace-nowrap">
-                        {item.release_date ? String(item.release_date).slice(0, 10) : "—"}
+                        {item.last_updated_date ? String(item.last_updated_date).slice(0, 10) : "—"}
                       </td>
                       {isAdmin && activeCol?.isCustom && activeCol.kind === "manual" && (
                         <td className="px-3 py-3 text-right">

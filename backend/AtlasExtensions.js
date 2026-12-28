@@ -130,6 +130,7 @@ if (!express.application[SCAN_STATUS_BRIDGE]) {
               g.installs_delta_1d,
               g.released,
               g.release_date::text AS release_date,
+              g.last_updated_date::text AS last_updated_date,
               g.updated,
               g.ad_count,
               g.is_paid,
