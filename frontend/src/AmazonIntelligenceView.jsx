@@ -158,7 +158,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
   }, []);
 
   const [initialCacheSnap] = useState(() => ({
-    mem: getMemoryCatalogue("amazon_paged_v1"),
+    mem: getMemoryCatalogue("amazon_paged_v2"),
     ui: getViewUiState("amazon_view", {})
   }));
 
@@ -218,7 +218,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
   const [sortBy, setSortBy] = useState(() => initialCacheSnap.ui.sortBy ?? "reviews"); // reviews | price_desc | price_asc | rating | release
 
   // Launch Duration / Date Filter state
-  const [dateBasis, setDateBasis] = useState(() => initialCacheSnap.ui.dateBasis ?? "release_date"); // "release_date" | "first_seen_at"
+  const [dateBasis, setDateBasis] = useState(() => initialCacheSnap.ui.dateBasisV3 ?? "first_seen_at"); // "release_date" | "first_seen_at"
   const [durationPreset, setDurationPreset] = useState(() => initialCacheSnap.ui.durationPreset ?? "all"); // "all" | "30d" | "90d" | "6m" | "1y" | "custom"
   const [customStartDate, setCustomStartDate] = useState(() => initialCacheSnap.ui.customStartDate ?? "");
   const [customEndDate, setCustomEndDate] = useState(() => initialCacheSnap.ui.customEndDate ?? "");
@@ -311,7 +311,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
       selectedPricing,
       searchQuery,
       sortBy,
-      dateBasis,
+      dateBasisV3: dateBasis,
       durationPreset,
       customStartDate,
       customEndDate,
@@ -1721,7 +1721,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
                         className="h-9 rounded-lg bg-input-bg border border-border-subtle px-3 text-xs font-medium text-text-main focus:outline-none focus:border-accent cursor-pointer"
                       >
                         <option value="release_date">Amazon Launch Date</option>
-                        <option value="first_seen_at">First Discovered in Atlas</option>
+                        <option value="first_seen_at">First Discovered in Atlas (Default)</option>
                       </select>
                     </div>
 
@@ -1951,7 +1951,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
           },
           {
             key: "period-games",
-            label: dateWindow.active ? `Launched (${dateWindow.label})` : "Games in Selected Period",
+            label: dateWindow.active ? `${dateBasis === "first_seen_at" ? "Discovered" : "Launched"} (${dateWindow.label})` : "Games in Selected Period",
             value: scopedStats.matchingUnique.toLocaleString(),
             note: dateWindow.active
               ? `${scopedStats.freeMatching} Free · ${scopedStats.paidMatching} Paid`

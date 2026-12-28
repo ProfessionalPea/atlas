@@ -1,3 +1,4 @@
+const { storeUpdateDate } = require('./GameUpdateDate');
 const { allowedIds: allowedCompetitors } = require('./AccessPolicy');
 const { catalogueScopeKey } = require('./VersionedReadCache');
 const { resolveEffectivePricing } = require('./PriceClassification');
@@ -243,12 +244,7 @@ function deduplicateGames(rows = []) {
       const originalReleaseDate =
         parseDateKey(row.original_release_date) ||
         (relStatus !== 'PRE_REGISTERED' ? releaseDate : null);
-      const updMs = Number(row.updated);
-      const lastUpdatedDate =
-        parseDateKey(row.last_updated_date) ||
-        (Number.isFinite(updMs) && updMs > 1000000000000
-          ? new Date(updMs).toISOString().slice(0, 10)
-          : null);
+      const lastUpdatedDate = storeUpdateDate(row);
       const firstSeenDate = parseDateKey(row.first_seen_at);
 
       entry = {
@@ -354,7 +350,7 @@ function deduplicateGames(rows = []) {
 function getEffectiveDate(game, dateBasis = 'last_updated_date') {
   if (dateBasis === 'first_seen_at') return game.first_seen_date || null;
   if (dateBasis === 'release_date') return game.original_release_date || game.release_date || null;
-  return game.last_updated_date || game.release_date || null;
+  return storeUpdateDate(game);
 }
 
 function median(values) {
@@ -523,7 +519,7 @@ function formatTrendLabel(term) {
 function detectTitleTrends({
   games = [],
   windowDays = 30,
-  dateBasis = 'release_date',
+  dateBasis = 'last_updated_date',
   now = new Date(),
   historyByPkg = new Map()
 }) {
@@ -877,7 +873,7 @@ function aggregateGenreBuckets({
   historyByPkg = new Map(),
   coverage,
   windowDays = 30,
-  dateBasis = 'release_date',
+  dateBasis = 'last_updated_date',
   todayKey,
   mode = 'primary' // 'primary' | 'subgenre'
 }) {
@@ -1076,7 +1072,7 @@ function analyzeGenreGrowth({
   historyByPkg = new Map(),
   coverage,
   windowDays = 30,
-  dateBasis = 'release_date',
+  dateBasis = 'last_updated_date',
   now = new Date()
 }) {
   const todayKey = parseDateKey(now);
@@ -1105,7 +1101,7 @@ function analyzeCompetitorActivity({
   games = [],
   historyByPkg = new Map(),
   windowDays = 30,
-  dateBasis = 'release_date',
+  dateBasis = 'last_updated_date',
   now = new Date()
 }) {
   const todayKey = parseDateKey(now);
@@ -1341,7 +1337,7 @@ function detectBreakoutNewcomers({
   games = [],
   historyByPkg = new Map(),
   windowDays = 30,
-  dateBasis = 'release_date',
+  dateBasis = 'last_updated_date',
   now = new Date()
 }) {
   const todayKey = parseDateKey(now);
@@ -2011,7 +2007,7 @@ function registerMarketSummaryRoutes({ app, pool }) {
       const windowParam = String(req.query?.window || '30d');
       const appTypeParam = String(req.query?.appType || 'all');
       const competitorParam = String(req.query?.competitorId || 'all');
-      const dateBasisParam = String(req.query?.dateBasis || 'release_date');
+      const dateBasisParam = String(req.query?.dateBasis || 'last_updated_date');
       const forceFresh = req.query?.fresh === '1';
       const allowedCompetitorIds = allowedCompetitors(req.user);
       const scopeKey = catalogueScopeKey(allowedCompetitorIds === null ? null : new Set(allowedCompetitorIds));

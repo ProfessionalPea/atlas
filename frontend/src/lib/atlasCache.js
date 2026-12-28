@@ -5,7 +5,7 @@ const STORE_NAME = "catalogues";
 export const CACHE_SCHEMA_VERSION = 3;
 let activeScope = null;
 let preferenceOwner = null;
-const preferenceFields = new Set(["appTypeFilter","selectedListId","selectedPublisher","selectedPricing","selectedStatus","sortBy","dateBasisV2","dateBasis","durationPreset","customStartDate","customEndDate","includeUnknownDates","windowRange","appType","competitorId","activeSubTab","trendMode","showSingleCompetitor","genreMode","genreSignalFilter"]);
+const preferenceFields = new Set(["appTypeFilter","selectedListId","selectedPublisher","selectedPricing","selectedStatus","sortBy","dateBasisV3","dateBasisV2","dateBasis","durationPreset","customStartDate","customEndDate","includeUnknownDates","windowRange","appType","competitorId","activeSubTab","trendMode","showSingleCompetitor","genreMode","genreSignalFilter"]);
 export function setPreferenceOwner(user) {
   // Only a server-verified account and its permission set may own defaults.
   const ids = user?.permissions?.allowedCompetitorIds;

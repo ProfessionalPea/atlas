@@ -6,7 +6,7 @@ const {
   aggregateCollectionMetrics
 } = require('./Collections');
 
-test('matchesCollectionRules evaluates installs, velocity, release window, pricing, suspended, and country rules', () => {
+test('matchesCollectionRules evaluates installs, velocity, update window, pricing, suspended, and country rules', () => {
   const nowMs = Date.parse('2026-12-07T00:00:00Z');
   const game = {
     store: 'play',
@@ -15,7 +15,8 @@ test('matchesCollectionRules evaluates installs, velocity, release window, prici
     competitor_id: 22,
     real_installs: 25000,
     installs_delta_1d: 1800,
-    release_date: '2026-11-20',
+    release_date: '2020-01-01',
+    last_updated_date: '2026-11-20',
     first_seen_at: '2026-12-06T12:00:00Z',
     is_paid: false,
     is_suspended: false,
@@ -143,4 +144,13 @@ test('collections starts both optional reads together and tolerates a missing Am
   invalidateCollectionsCache();
   assert.equal(concurrent, true);
   assert.ok(Array.isArray(payload.collections));
+});
+
+test('legacy smart collection windows migrate to store update dates, including old games', () => {
+  const now = Date.parse('2026-12-07T12:00:00Z');
+  const game = { store:'play', release_date:'2020-01-01', last_updated_date:'2026-12-01' };
+  assert.equal(matchesCollectionRules(game,{updatedWithinDays:7},now),true);
+  assert.equal(matchesCollectionRules(game,{releasedWithinDays:7},now),true);
+  assert.equal(matchesCollectionRules({...game, last_updated_date:null,release_date:'2026-12-07'}, {updatedWithinDays:7},now),false);
+  assert.equal(matchesCollectionRules({...game,last_updated_date:'2026-12-08'}, {updatedWithinDays:7},now),false);
 });

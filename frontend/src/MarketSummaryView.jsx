@@ -32,7 +32,7 @@ import {
 } from "./components/ui/UiPrimitives.jsx";
 
 const EXCLUDED_PHRASES_STORAGE_KEY = "atlas_summary_excluded_phrases_v1";
-const SUMMARY_CACHE_PREFIX = "market_summary:v2:";
+const SUMMARY_CACHE_PREFIX = "market_summary:v3:";
 const SUMMARY_UI_STATE_KEY = "summary_view";
 function periodPreferenceKey() {
   try {
@@ -312,7 +312,7 @@ export default function MarketSummaryView({
     const ui = getViewUiState(SUMMARY_UI_STATE_KEY, {
       windowRange: savedPeriod(),
       appType: "all",
-      dateBasisV2: "last_updated_date",
+      dateBasisV3: "last_updated_date",
       competitorId: "all",
       activeSubTab: "trends",
       trendMode: "emerging",
@@ -323,7 +323,7 @@ export default function MarketSummaryView({
     const initialKey = makeSummaryCacheKey(
       ui.windowRange,
       ui.appType,
-      ui.dateBasisV2 || "last_updated_date",
+      ui.dateBasisV3 || "last_updated_date",
       ui.competitorId
     );
     const mem = getMemoryCatalogue(initialKey);
@@ -335,7 +335,7 @@ export default function MarketSummaryView({
     try { const key = periodPreferenceKey(); if (key) localStorage.setItem(key, windowRange); } catch { /* Storage can be unavailable. */ }
   }, [windowRange]);
   const [appType, setAppType] = useState(() => initialSnap.ui.appType);
-  const [dateBasis, setDateBasis] = useState(() => initialSnap.ui.dateBasisV2 || "last_updated_date");
+  const [dateBasis, setDateBasis] = useState(() => initialSnap.ui.dateBasisV3 || "last_updated_date");
   const [competitorId, setCompetitorId] = useState(() => initialSnap.ui.competitorId);
 
   const [data, setData] = useState(() => initialSnap.mem?.data || null);
@@ -430,7 +430,7 @@ export default function MarketSummaryView({
     setViewUiState(SUMMARY_UI_STATE_KEY, {
       windowRange,
       appType,
-      dateBasis,
+      dateBasisV3: dateBasis,
       competitorId,
       activeSubTab,
       trendMode,
@@ -598,13 +598,13 @@ export default function MarketSummaryView({
     const anyChanged =
       windowRange !== "30d" ||
       appType !== "all" ||
-      dateBasis !== "release_date" ||
+      dateBasis !== "last_updated_date" ||
       competitorId !== "all";
     if (!anyChanged) {
       setMoreFiltersOpen(false);
       return;
     }
-    const defaultKey = makeSummaryCacheKey("30d", "all", "release_date", "all");
+    const defaultKey = makeSummaryCacheKey("30d", "all", "last_updated_date", "all");
     const memHit = getMemoryCatalogue(defaultKey);
 
     setError(null);
@@ -621,7 +621,7 @@ export default function MarketSummaryView({
 
     setWindowRange("30d");
     setAppType("all");
-    setDateBasis("release_date");
+    setDateBasis("last_updated_date");
     setCompetitorId("all");
     setMoreFiltersOpen(false);
   }, [windowRange, appType, dateBasis, competitorId]);
@@ -1573,7 +1573,7 @@ export default function MarketSummaryView({
                                                 key={g.package_name}
                                                 game={g}
                                                 onSelect={selectGame}
-                                                extraLabel={g.release_date?.slice(0, 10)}
+                                                extraLabel={(dateBasis === "release_date" ? g.original_release_date || g.release_date : dateBasis === "first_seen_at" ? g.first_seen_at : g.last_updated_date)?.slice(0, 10)}
                                               />
                                             ))}
                                           </div>

@@ -1,3 +1,4 @@
+const { storeUpdateDate, updateWindow, matchesUpdateWindow } = require('./GameUpdateDate');
 const { allowedIds } = require('./AccessPolicy');
 const COLLECTIONS_CACHE_TTL_MS = 3 * 60 * 1000;
 let collectionsVersion = Date.now();
@@ -154,11 +155,9 @@ function matchesCollectionRules(item, rules = {}, nowMs = Date.now()) {
     if (velocity < Number(r.minDailyVelocity)) return false;
   }
 
-  if (r.releasedWithinDays != null && Number(r.releasedWithinDays) > 0) {
-    const relMs = parseTimestampMs(item.release_date || item.released);
-    if (!relMs) return false;
-    const cutoffMs = nowMs - Number(r.releasedWithinDays) * 86400000;
-    if (relMs < cutoffMs || relMs > nowMs + 86400000) return false;
+  const updatedWithinDays = r.updatedWithinDays ?? r.releasedWithinDays;
+  if (Number(updatedWithinDays) > 0) {
+    if (!matchesUpdateWindow(item, updateWindow(updatedWithinDays, new Date(nowMs)))) return false;
   }
 
   if (r.discoveredWithinHours != null && Number(r.discoveredWithinHours) > 0) {
@@ -266,11 +265,11 @@ function buildSmartDefinitions(playItems) {
     {
       id: 'smart:accelerated-success',
       name: 'Accelerated Success Apps',
-      description: 'Titles launched in the last 90 days with 10K+ installs and 1K+ daily install velocity.',
+      description: 'Titles updated in the last 90 days with 10K+ installs and 1K+ daily install velocity.',
       kind: 'smart_builtin',
       categoryGroup: 'smart',
       icon: 'trending_up',
-      rules: { store: 'play', releasedWithinDays: 90, minInstalls: 10000, minDailyVelocity: 1000, status: 'active' }
+      rules: { store: 'play', updatedWithinDays: 90, minInstalls: 10000, minDailyVelocity: 1000, status: 'active' }
     },
     {
       id: 'smart:found-24h',
@@ -284,11 +283,11 @@ function buildSmartDefinitions(playItems) {
     {
       id: 'smart:rapid-growth-30d',
       name: 'Rapidly Growing (30d)',
-      description: 'Recently released titles (30 days) already reaching 1K+ installs.',
+      description: 'Recently updated titles (30 days) already reaching 1K+ installs.',
       kind: 'smart_builtin',
       categoryGroup: 'smart',
       icon: 'trending_up',
-      rules: { store: 'play', releasedWithinDays: 30, minInstalls: 1000, status: 'active' }
+      rules: { store: 'play', updatedWithinDays: 30, minInstalls: 1000, status: 'active' }
     },
     {
       id: 'smart:top-daily-movers',
@@ -387,6 +386,7 @@ function serializeCollectionItem(item) {
     min_installs: Number(item.min_installs || 0),
     installs_delta_1d: Number(item.installs_delta_1d || 0),
     release_date: item.release_date || null,
+    last_updated_date: storeUpdateDate(item),
     released: item.released || null,
     first_seen_at: item.first_seen_at || null,
     is_paid: isItemPaid(item),
@@ -438,6 +438,7 @@ async function fetchCollectionsDataset(pool) {
         g.installs_delta_1d,
         g.released,
         g.release_date::text AS release_date,
+        g.last_updated_date::text AS last_updated_date,
         g.first_seen_at,
         g.is_paid,
         g.price,

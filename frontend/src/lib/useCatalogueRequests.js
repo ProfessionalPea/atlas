@@ -11,7 +11,7 @@ export function catalogueQueryKey({ appTypeFilter, selectedListId, selectedPubli
     appType: appTypeFilter || "all", list: String(selectedListId ?? "all"),
     publisher: selectedPublisher || "all", pricing: selectedPricing || "all",
     status: selectedStatus || "all", q: searchQuery?.trim() || "", sort: sortBy || "",
-    dateBasis: dateBasis || "release_date", dateActive: dateWindow?.active ? "1" : "0",
+    dateBasis: dateBasis || "last_updated_date", dateActive: dateWindow?.active ? "1" : "0",
     startMs: dateWindow?.startMs ?? "", endMs: dateWindow?.endMs ?? "", unknown: includeUnknownDates ? "1" : "0"
   });
   if (statusSearch !== undefined) {
@@ -27,7 +27,7 @@ export function catalogueQueryKey({ appTypeFilter, selectedListId, selectedPubli
 // versioned, cancellable and never allowed to overwrite a newer query.
 export function useCatalogueRequests({ platform, queryKey, initialLimit, fetcher, overview, setOverview,
   setLoading, setRefreshing, setError, lastSyncedAtRef, onRows }) {
-  const cacheKey = platform + "_paged_v1";
+  const cacheKey = platform + "_paged_v2";
   const current = useRef({});
   current.current = { queryKey, initialLimit, fetcher, setOverview, setLoading, setRefreshing, setError, lastSyncedAtRef, onRows };
   const dataRef = useRef(overview);

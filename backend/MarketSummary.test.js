@@ -27,6 +27,7 @@ function makeRow(overrides = {}) {
     installs_total_7d: 3500,
     released: overrides.released ?? '2026-11-10',
     release_date: overrides.release_date ?? '2026-11-10',
+    last_updated_date: 'last_updated_date' in overrides ? overrides.last_updated_date : (overrides.release_date ?? '2026-11-10'),
     first_seen_at: overrides.first_seen_at ?? '2026-11-12T10:00:00Z',
     first_campaign_seen_at: null,
     developer_id: 'dev-1',
@@ -472,4 +473,15 @@ test('One publisher assigned to several folders is not a multi-competitor trend'
   const trends = detectTitleTrends({ games: deduplicateGames(rows), windowDays: 7, dateBasis: 'release_date', now: FIXED_NOW });
   assert.ok(trends.singleCompetitor.some(t => t.phrase.includes('zorblax') && t.distinctCompetitors === 1));
   assert.ok(!trends.emerging.some(t => t.phrase.includes('zorblax')));
+});
+
+test('Market Trends defaults to latest store update, never a release-date fallback', () => {
+  const rows = [
+    makeRow({_idx:101, release_date:'2020-01-01', last_updated_date:'2026-11-19'}),
+    makeRow({_idx:102, release_date:'2026-11-19', last_updated_date:null}),
+    makeRow({_idx:103, release_date:'2026-11-19', last_updated_date:'2026-11-01'})
+  ];
+  const result = analyzeDataset({rows, historyRows:[], options:{window:'7d',now:FIXED_NOW}});
+  assert.equal(result.meta.dateBasis,'last_updated_date');
+  assert.equal(result.kpis.newReleasesCount,1);
 });
