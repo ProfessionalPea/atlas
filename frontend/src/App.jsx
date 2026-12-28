@@ -1,12 +1,13 @@
 import SignalLogin, { SignalEntryVeil } from "./components/ui/SignalLogin.jsx";
 import { atlasFetch } from "./lib/atlasFetch.js";
 import { usePublisherSearch } from "./lib/usePublisherSearch.js";
-import { lazy, memo, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, lazy, memo, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
 import { flushSync } from "react-dom";
 import { cn } from "./lib/utils";
 import PlayStoreIntelligenceView from "./PlayStoreIntelligenceView.jsx";
-import UniversalGameDetailDrawer from "./UniversalGameDetailDrawer.jsx";
+import InlineGameInspector from "./InlineGameInspector.jsx";
+import { inspectionRowProps } from "./lib/inlineInspection.js";
 import AtlasIcon from "./components/ui/AtlasIcon.jsx";
 import "./studio.css";
 import ThemeToggle from "./components/ui/ThemeToggle.jsx";
@@ -293,6 +294,8 @@ const TrendingTargets = memo(function TrendingTargets({
   trendingSort,
   onSort,
   onGameClick,
+  renderGameInspection,
+  activeInspectionAnchor,
   viewMode,
   latestScanTargetName,
 }) {
@@ -366,7 +369,8 @@ const TrendingTargets = memo(function TrendingTargets({
                 <div key={gameKey} className="atlas-cv-row">
                   <button
                     type="button"
-                    onClick={() => onGameClick(game)}
+                    aria-expanded={activeInspectionAnchor === `trending:${gameKey}`}
+                    onClick={() => onGameClick(game, `trending:${gameKey}`)}
                     className="w-full flex items-center gap-3 px-4 py-3 text-left hover:bg-input-bg/50 focus-visible:bg-input-bg/50 focus-visible:outline-none transition-colors group"
                   >
                     <div className="w-10 h-10 rounded-lg overflow-hidden bg-input-bg border border-border-subtle flex items-center justify-center flex-shrink-0 text-text-muted">
@@ -406,6 +410,7 @@ const TrendingTargets = memo(function TrendingTargets({
 
                     <AtlasIcon name="chevron_right" size={16} className="text-text-muted opacity-0 group-hover:opacity-100 transition-opacity hidden sm:block" />
                   </button>
+                  {renderGameInspection(game, `trending:${gameKey}`)}
                 </div>
               );
             })}
@@ -434,6 +439,8 @@ const LiveDirectory = memo(function LiveDirectory({
   isAdmin,
   onToggleNode,
   onGameClick,
+  renderGameInspection,
+  activeInspectionAnchor,
   onEditCompetitor,
   onNukeCompetitorData,
   onNukePublisherData,
@@ -571,9 +578,9 @@ const LiveDirectory = memo(function LiveDirectory({
                         {isPubExpanded && (
                           <div className="ml-5 pl-3 border-l border-border-subtle space-y-0.5 py-1">
                             {shownPubGames.map((game) => (
+                              <Fragment key={getGameIdentity(game)}>
                               <div
-                                key={getGameIdentity(game)}
-                                onClick={() => onGameClick(game)}
+                                {...inspectionRowProps(activeInspectionAnchor === `directory:${comp.id}:${acc.id}:${getGameIdentity(game)}`, () => onGameClick(game, `directory:${comp.id}:${acc.id}:${getGameIdentity(game)}`))}
                                 className="group/game flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-input-bg/60 cursor-pointer transition-colors"
                               >
                                 <AtlasIcon name="sports_esports" size={14} className="text-text-muted" />
@@ -597,6 +604,8 @@ const LiveDirectory = memo(function LiveDirectory({
                                   </button>
                                 )}
                               </div>
+                              {renderGameInspection(game, `directory:${comp.id}:${acc.id}:${getGameIdentity(game)}`)}
+                              </Fragment>
                             ))}
                             {pubGames.length > shownPubGames.length && (
                               <button
@@ -796,8 +805,14 @@ function App() {
   const [customReportEmail, setCustomReportEmail] = useState("");
 
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
+  const [inspectionAnchor, setInspectionAnchor] = useState(null);
   const [isGuideOpen, setIsGuideOpen] = useState(false);
   const [selectedGame, setSelectedGame] = useState(null);
+  useEffect(() => {
+    setIsDrawerOpen(false);
+    setSelectedGame(null);
+    setInspectionAnchor(null);
+  }, [activeTab, authToken]);
 
   const [countryPackage, setCountryPackage] = useState("");
   const [countryScanData, setCountryScanData] = useState(null);
@@ -812,7 +827,6 @@ function App() {
   const [countryScanViewTab, setCountryScanViewTab] = useState("availability");
   const [countryPerformanceSort, setCountryPerformanceSort] = useState("atlas_desc");
   const [selectedGameCountryScan, setSelectedGameCountryScan] = useState(null);
-  const [selectedGameCountryLoading, setSelectedGameCountryLoading] = useState(false);
   const [countryScanLibrary, setCountryScanLibrary] = useState(() => initialDashCache?.countryScanLibrary || []);
   const [countryLibrarySearch, setCountryLibrarySearch] = useState("");
   const deferredCountryLibrarySearch = useDeferredValue(countryLibrarySearch);
@@ -2435,41 +2449,6 @@ function App() {
     return () => { disposed = true; };
   }, [authToken, currentUser]);
 
-  useEffect(() => {
-    if (!isDrawerOpen || !selectedGame?.package_name) return undefined;
-
-    if (selectedGame?.is_suspended && selectedGame?.suspension_country_scan) {
-      setSelectedGameCountryLoading(false);
-      setSelectedGameCountryScan(selectedGame.suspension_country_scan);
-      return undefined;
-    }
-
-    const packageName = selectedGame.package_name;
-    const cached = countryScanDetailCacheRef.current.get(packageName);
-    if (cached) {
-      setSelectedGameCountryLoading(false);
-      setSelectedGameCountryScan(cached);
-      return undefined;
-    }
-
-    let cancelled = false;
-    setSelectedGameCountryLoading(true);
-    setSelectedGameCountryScan(null);
-
-    fetchLatestCountryScan(packageName)
-      .then(payload => {
-        if (!cancelled) setSelectedGameCountryScan(payload);
-      })
-      .catch(() => {
-        if (!cancelled) setSelectedGameCountryScan(null);
-      })
-      .finally(() => {
-        if (!cancelled) setSelectedGameCountryLoading(false);
-      });
-
-    return () => { cancelled = true; };
-  }, [isDrawerOpen, selectedGame?.package_name, selectedGame?.is_suspended, selectedGame?.suspension_country_scan, fetchLatestCountryScan]);
-
   const applyTelemetryToState = useCallback((updatedGame) => {
     if (!updatedGame?.package_name) return;
     const pkg = updatedGame.package_name;
@@ -2487,7 +2466,7 @@ function App() {
 
   const handleRefreshGameTelemetry = useCallback(async (game) => {
     const pkg = typeof game === "string" ? game : game?.package_name;
-    if (!pkg) return;
+    if (!isAdmin || !pkg) return;
     setTelemetryRefreshingPkg(pkg);
     try {
       const res = await fetchJson(`${API_BASE}/api/telemetry/${encodeURIComponent(pkg)}/scan`, {
@@ -2495,13 +2474,14 @@ function App() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({})
       });
-      if (res?.game) applyTelemetryToState(res.game);
+      if (res?.game) { applyTelemetryToState(res.game); return res.game; }
     } catch (error) {
       console.warn("Telemetry refresh failed:", error?.message || error);
+      AtlasFeedback.toast(error?.message || "Unable to refresh telemetry.", { tone: "danger" });
     } finally {
       setTelemetryRefreshingPkg(null);
     }
-  }, [applyTelemetryToState]);
+  }, [applyTelemetryToState, isAdmin]);
 
   useEffect(() => {
     if (!isDrawerOpen || !selectedGame?.package_name) return undefined;
@@ -2569,7 +2549,6 @@ function App() {
 
           if (selectedGamePackageRef.current === status.packageName) {
             setSelectedGameCountryScan(payload);
-            setSelectedGameCountryLoading(false);
           }
         } else if (status.state === "error") {
           shouldContinue = false;
@@ -2721,14 +2700,28 @@ function App() {
     return `Checked ${total} Google Play countries/regions: ${parts.join(", ")}.`;
   }, [countryScanData]);
 
-  const handleGameClick = useCallback((game) => {
+  const handleGameClick = useCallback((game, anchor = "search") => {
+    if (isDrawerOpen && inspectionAnchor === anchor && selectedGame?.package_name === game.package_name) {
+      setIsDrawerOpen(false);
+      return;
+    }
     setSelectedGameCountryScan(null);
     setSelectedGame(game);
+    setInspectionAnchor(anchor);
     setIsDrawerOpen(true);
-  }, []);
+  }, [isDrawerOpen, inspectionAnchor, selectedGame?.package_name]);
   const closeDrawer = useCallback(() => {
     setIsDrawerOpen(false);
   }, []);
+  const renderGameInspection = (game, anchor) => isDrawerOpen && inspectionAnchor === anchor && selectedGame && (
+    <InlineGameInspector game={{ ...game, ...selectedGame,
+      country_scan: selectedGameCountryScan || selectedGame.country_scan || game.country_scan }}
+      onClose={closeDrawer} onRefreshTelemetry={handleRefreshGameTelemetry}
+      isRefreshing={telemetryRefreshingPkg === selectedGame.package_name}
+      onOpenCountryScan={handleViewSavedCountryScan} onScanCountry={handleStartCountryScan}
+      countryScanning={["starting", "running"].includes(countryScanJob?.state)} isAdmin={isAdmin}
+      showStats showHistoryControl reveal={anchor === "search"} />
+  );
 
   const openPlayStoreFromSearch = useCallback((value) => {
     if (!isTabAllowedForUser("playStore")) return;
@@ -3315,6 +3308,10 @@ function App() {
             </motion.div>
           )}
 
+          {inspectionAnchor === "search" && isDrawerOpen && selectedGame && (
+            <div className="mb-4">{renderGameInspection(selectedGame, "search")}</div>
+          )}
+
           {activeTab === "dashboard" && (
             <div className="atlas-page-enter flex flex-col w-full gap-5">
               <PageHeader
@@ -3738,6 +3735,8 @@ function App() {
                   trendingSort={trendingSort}
                   onSort={setTrendingSort}
                   onGameClick={handleGameClick}
+                  renderGameInspection={renderGameInspection}
+                  activeInspectionAnchor={isDrawerOpen ? inspectionAnchor : null}
                   viewMode={viewMode}
                   latestScanTargetName={latestScanTargetName}
                 />
@@ -3748,6 +3747,8 @@ function App() {
                   isAdmin={isAdmin}
                   onToggleNode={toggleNode}
                   onGameClick={handleGameClick}
+                  renderGameInspection={renderGameInspection}
+                  activeInspectionAnchor={isDrawerOpen ? inspectionAnchor : null}
                   onEditCompetitor={openEditCompetitor}
                   onNukeCompetitorData={handleNukeCompetitorData}
                   onNukePublisherData={handleNukePublisherData}
@@ -4199,7 +4200,11 @@ function App() {
           {activeTab === "summary" && (
             <Suspense fallback={<WorkspaceSkeleton title="Market Trends" />}>
               <MarketSummaryView
-                onOpenCountryScan={(pkg) => handleViewSavedCountryScan(pkg)}
+                onOpenCountryScan={handleViewSavedCountryScan}
+                onScanCountry={handleStartCountryScan}
+                countryScanning={isCountryScanRunning}
+                onRefreshTelemetry={handleRefreshGameTelemetry}
+                telemetryRefreshingPkg={telemetryRefreshingPkg}
                 onSearchInPlayStore={(query) => {
                   setPlayStoreSearchQuery(query);
                   setActiveTab("playStore");
@@ -4214,7 +4219,11 @@ function App() {
             <Suspense fallback={<WorkspaceSkeleton title="Collections" />}>
               <CollectionsView
                 isAdmin={isAdmin}
-                onOpenCountryScan={(pkg) => handleViewSavedCountryScan(pkg)}
+                onOpenCountryScan={handleViewSavedCountryScan}
+                onScanCountry={handleStartCountryScan}
+                countryScanning={isCountryScanRunning}
+                onRefreshTelemetry={handleRefreshGameTelemetry}
+                telemetryRefreshingPkg={telemetryRefreshingPkg}
               />
             </Suspense>
           )}
@@ -4223,7 +4232,9 @@ function App() {
           {activeTab === "playStore" && (
             <PlayStoreIntelligenceView
               studio={studio}
-              onOpenCountryScan={(pkg) => handleViewSavedCountryScan(pkg)}
+              onOpenCountryScan={handleViewSavedCountryScan}
+              onScanCountry={handleStartCountryScan}
+              countryScanning={isCountryScanRunning}
               initialSearchQuery={playStoreSearchQuery}
               publisherJump={playPublisherJump} consumePublisherJump={consumePlayPublisherJump}
               onConsumeInitialSearch={() => setPlayStoreSearchQuery("")}
@@ -4277,19 +4288,6 @@ function App() {
           ))}
         </div>
       </nav>
-
-      <AnimatePresence>
-        {isDrawerOpen && selectedGame && (
-          <UniversalGameDetailDrawer
-            game={selectedGame}
-            onClose={closeDrawer}
-            onRefreshTelemetry={handleRefreshGameTelemetry}
-            isRefreshing={telemetryRefreshingPkg === selectedGame.package_name}
-            onOpenCountryScan={(pkg) => handleStartCountryScan(pkg)}
-            isAdmin={isAdmin}
-          />
-        )}
-      </AnimatePresence>
 
       <AnimatePresence>
         {countryScanModalOpen && (
