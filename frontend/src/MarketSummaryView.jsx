@@ -1,4 +1,5 @@
 import { atlasFetch } from "./lib/atlasFetch.js";
+import { trendGameMetadata } from "./lib/trendGameMetadata.js";
 import { StudioContext } from "./components/ui/StudioContext";
 import { SyncLine } from "./components/ui/InspectionTools.jsx";
 import { Scene } from "./components/ui/StudioFlow.jsx";
@@ -204,6 +205,7 @@ function SegmentedPills({ options, value, onChange, ariaLabel }) {
 }
 
 function GameChipButton({ game, onSelect, extraLabel = null }) {
+  const { publisher, context, tooltip } = trendGameMetadata(game);
   return (
     <button
       type="button"
@@ -211,8 +213,8 @@ function GameChipButton({ game, onSelect, extraLabel = null }) {
         e.stopPropagation();
         onSelect(game);
       }}
-      className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-input-bg/70 hover:bg-input-bg border border-border-subtle text-xs text-text-main transition-colors max-w-[230px] cursor-pointer"
-      title={`${game.title || game.package_name}${game.competitor_name ? ` · ${game.competitor_name}` : ""}`}
+      className="inline-flex items-center gap-1.5 px-2 py-1.5 rounded-lg bg-input-bg/70 hover:bg-input-bg border border-border-subtle text-xs text-text-main text-left transition-colors max-w-[260px] cursor-pointer"
+      title={tooltip}
     >
       {game.icon ? (
         <GameIcon game={game}
@@ -224,7 +226,11 @@ function GameChipButton({ game, onSelect, extraLabel = null }) {
       ) : (
         <AtlasIcon name="sports_esports" size={13} className="text-text-muted shrink-0" />
       )}
-      <span className="truncate font-medium">{game.title || game.package_name}</span>
+      <span className="min-w-0 flex flex-col">
+        <span className="truncate font-medium">{game.title || game.package_name}</span>
+        <span className="truncate text-[11px] text-text-muted">Publisher: {publisher}</span>
+        {context && <span className="sr-only">{context}</span>}
+      </span>
       {extraLabel && (
         <span className="text-[11px] text-text-muted tabular-nums shrink-0">{extraLabel}</span>
       )}
@@ -233,12 +239,14 @@ function GameChipButton({ game, onSelect, extraLabel = null }) {
 }
 
 function EvidenceGameCard({ game, onSelect, metricNote = null }) {
+  const { publisher, context, tooltip } = trendGameMetadata(game);
   const installs = Number(game.real_installs || 0);
   const daily = Number(game.installs_delta_1d || 0);
   return (
     <button
       type="button"
       onClick={() => onSelect(game)}
+      title={tooltip}
       className="w-full p-2.5 rounded-lg bg-input-bg/45 hover:bg-input-bg border border-border-subtle text-left flex items-center justify-between gap-3 transition-colors cursor-pointer group"
     >
       <div className="flex items-center gap-2.5 min-w-0">
@@ -258,11 +266,12 @@ function EvidenceGameCard({ game, onSelect, metricNote = null }) {
           <div className="text-xs font-medium text-text-main truncate group-hover:text-link transition-colors">
             {game.title || game.package_name}
           </div>
-          <div className="text-[11px] text-text-muted truncate">
-            {[game.competitor_name || game.publisher_name, game.primaryGenre, game.release_date?.slice(0, 10)]
-              .filter(Boolean)
-              .join(" · ")}
+          <div className="text-[11px] text-text-main break-words">
+            <span className="text-text-muted">Publisher:</span> {publisher}
           </div>
+          {context && (
+            <div className="text-[11px] text-text-muted truncate">{context}</div>
+          )}
         </div>
       </div>
 
@@ -2107,9 +2116,10 @@ export default function MarketSummaryView({
                                       {item.title || item.package_name}
                                     </div>
                                     <div className="text-[11px] text-text-muted truncate max-w-[260px]">
-                                      {[item.primaryGenre, item.competitor_name || item.publisher_name]
-                                        .filter(Boolean)
-                                        .join(" · ")}
+                                      Publisher: {trendGameMetadata(item).publisher}
+                                    </div>
+                                    <div className="text-[11px] text-text-muted truncate max-w-[260px]">
+                                      {[item.primaryGenre, item.competitor_name].filter(Boolean).join(" · ")}
                                     </div>
                                   </div>
                                 </div>
