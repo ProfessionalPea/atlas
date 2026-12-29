@@ -1,6 +1,6 @@
 import SignalLogin, { SignalEntryVeil } from "./components/ui/SignalLogin.jsx";
 import { atlasFetch } from "./lib/atlasFetch.js";
-import { usePublisherSearch } from "./lib/usePublisherSearch.js";
+import { useWorkspaceSearch } from "./lib/useWorkspaceSearch.js";
 import { Fragment, lazy, memo, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
 import { flushSync } from "react-dom";
@@ -1222,10 +1222,9 @@ function App() {
       initialLoadTokenRef.current = authToken;
       void loadAllData();
     };
-    const foreground = ["dashboard", "settings", "automated", "countryScans"].includes(activeTab) ||
-      globalSearchQuery.trim().length >= 2 || Boolean(palette);
+    const foreground = ["dashboard", "settings", "automated", "countryScans"].includes(activeTab);
     if (foreground) load();
-  }, [authToken, currentUser, activeTab, globalSearchQuery, palette, loadAllData]);
+  }, [authToken, currentUser, activeTab, loadAllData]);
 
   useEffect(() => {
     if (!authToken || !isAdmin) return;
@@ -1791,61 +1790,9 @@ function App() {
     };
   }, [stats, viewMode, visibleCompetitorTree, visibleTrending]);
 
-  const searchAtlas = useCallback(value => {
-    const query = value.trim().toLowerCase();
-    if (query.length < 2 || !isTabAllowedForUser("playStore")) return { games: [], publishers: [], competitors: [] };
-
-    const games = [];
-    for (const game of visibleTrending) {
-      if (
-        (game.title || "").toLowerCase().includes(query) ||
-        (game.publisher_name || "").toLowerCase().includes(query) ||
-        (game.package_name || "").toLowerCase().includes(query)
-      ) {
-        games.push(game);
-        if (games.length >= 5) break;
-      }
-    }
-
-    const publishers = [];
-    const competitors = [];
-    for (const comp of visibleCompetitorTree) {
-      if (
-        competitors.length < 4 &&
-        ((comp.name || "").toLowerCase().includes(query) ||
-          (comp.ads_id || "").toLowerCase().includes(query))
-      ) {
-        competitors.push(comp);
-      }
-      if (publishers.length < 4) {
-        for (const account of comp.accounts || []) {
-          if (
-            (account.publisher_name || "").toLowerCase().includes(query) ||
-            (comp.name || "").toLowerCase().includes(query)
-          ) {
-            publishers.push({
-              ...account,
-              competitorName: comp.name,
-              competitorId: comp.id,
-            });
-            if (publishers.length >= 4) break;
-          }
-        }
-      }
-      if (competitors.length >= 4 && publishers.length >= 4) break;
-    }
-
-    return { games, publishers, competitors };
-  }, [visibleTrending, visibleCompetitorTree, isTabAllowedForUser]);
-  const accountSearch = usePublisherSearch(deferredGlobalSearchQuery, activeDropdown === "globalSearch",
+  const accountSearch = useWorkspaceSearch(deferredGlobalSearchQuery, activeDropdown === "globalSearch",
     isTabAllowedForUser("playStore"), isTabAllowedForUser("amazon"), userScope);
-  const globalSearchResults = useMemo(() => {
-    const local = searchAtlas(deferredGlobalSearchQuery);
-    return { ...local, publishers: [
-      ...accountSearch.results,
-      ...local.publishers.filter(p => !accountSearch.results.some(r => r.store === "play" && r.publisher_name === p.publisher_name))
-    ] };
-  }, [searchAtlas, deferredGlobalSearchQuery, accountSearch.results]);
+  const globalSearchResults = accountSearch.results;
 
   const globalSearchResultCount =
     globalSearchResults.games.length +
@@ -2816,7 +2763,7 @@ function App() {
     <div data-layout={layout} data-density="compact" data-motion={animateScenes} data-pinned={sidebarPinned} data-section={activeTab} className="bg-bg-base text-text-main min-h-screen relative overflow-x-hidden pb-24 md:pb-0">
       {signalEntry && <SignalEntryVeil onComplete={() => setSignalEntry(false)} />}
       {palette && (
-        <CommandPalette close={() => setPalette(false)} search={searchAtlas}
+        <CommandPalette close={() => setPalette(false)}
           canPlay={isTabAllowedForUser("playStore")} canAmazon={isTabAllowedForUser("amazon")} userScope={userScope}
           openPublisher={openPublisherFromSearch} openSearch={openPlayStoreFromSearch}
           recent={palette.filter(g => isTabAllowedForUser(g.asin ? "amazon" : "playStore"))}
@@ -2883,7 +2830,7 @@ function App() {
                       e.preventDefault();
                       const hit = flatGlobalResults[globalSearchHighlightIdx];
                       setActiveDropdown(null);
-                      if (hit.kind === "game") handleGameClick(hit.item);
+                      if (hit.kind === "game") { if (hit.item.asin) { setAmazonJump(hit.item); navigateToTab("amazon"); } else handleGameClick(hit.item); }
                       else if (hit.kind === "publisher") openPublisherFromSearch(hit.item);
                       else if (hit.kind === "competitor") openPlayStoreFromSearch(hit.item.name);
                       return;
@@ -2921,7 +2868,7 @@ function App() {
                 >
                   {globalSearchResultCount === 0 ? (
                     <div className="px-4 py-7 text-center text-[13px] text-text-muted">
-                      {(accountSearch.loading || (isTabAllowedForUser("playStore") && !hasFreshDashLoadRef.current && (!initialLoadTokenRef.current || isSyncingDashboard))) ? "Searching Atlas…" : accountSearch.failed ? "Account search is temporarily unavailable." : `No Atlas results for “${globalSearchQuery.trim()}”.`}
+                      {accountSearch.loading ? "Searching Atlas…" : accountSearch.failed ? "Search is temporarily unavailable." : `No Atlas results for “${globalSearchQuery.trim()}”.`}
                     </div>
                   ) : (
                     <div className="max-h-[420px] overflow-y-auto custom-scrollbar py-1.5">
@@ -2931,9 +2878,9 @@ function App() {
                           {globalSearchResults.games.map((game, idx) => (
                             <button
                               type="button"
-                              key={`search-game-${getGameIdentity(game)}`}
+                              key={`search-game-${game.asin || getGameIdentity(game)}-${game.publisher_id || ""}`}
                               onMouseEnter={() => setGlobalSearchHighlightIdx(idx)}
-                              onClick={() => { setActiveDropdown(null); handleGameClick(game); }}
+                              onClick={() => { setActiveDropdown(null); if (game.asin) { setAmazonJump(game); navigateToTab("amazon"); } else handleGameClick(game); }}
                               className={cn(
                                 "w-full flex items-center gap-3 px-3.5 py-2 text-left hover:bg-input-bg transition-colors",
                                 globalSearchHighlightIdx === idx && "bg-input-bg"
@@ -2944,7 +2891,7 @@ function App() {
                               </div>
                               <div className="min-w-0 flex-1">
                                 <div className="text-[13px] font-medium text-text-main truncate">{game.title || game.package_name}</div>
-                                <div className="text-xs text-text-muted truncate">{game.publisher_name || game.package_name}</div>
+                                <div className="text-xs text-text-muted truncate">{game.asin ? `Amazon · ${game.publisher_name || game.asin}` : game.publisher_name || game.package_name}</div>
                               </div>
                               <AtlasIcon name="chevron_right" size={15} className="text-text-muted" />
                             </button>
@@ -3006,7 +2953,7 @@ function App() {
                         </div>
                       )}
 
-                      {accountSearch.loading && <div className="px-3.5 py-2 text-xs text-text-muted">Searching accounts…</div>}
+                      {accountSearch.loading && <div className="px-3.5 py-2 text-xs text-text-muted">Searching Atlas…</div>}
                       {isTabAllowedForUser("playStore") && <button
                         type="button"
                         onClick={() => openPlayStoreFromSearch(globalSearchQuery.trim())}

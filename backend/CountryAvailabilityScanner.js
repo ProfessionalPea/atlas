@@ -1,3 +1,4 @@
+const { isAndroidPackageName } = require('./AndroidPackage');
 const gplayRaw = require("google-play-scraper");
 const gplay = gplayRaw.default || gplayRaw;
 const { parsePlayStoreDs5Html } = require("./PlayStoreTelemetry");
@@ -62,7 +63,7 @@ function getCountryName(code) {
 
 function normalizePackageName(value) {
   const packageName = String(value || "").trim();
-  if (!/^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+$/.test(packageName)) {
+  if (!isAndroidPackageName(packageName)) {
     throw new Error("Enter a valid Android package name, e.g. com.example.game.");
   }
   return packageName;

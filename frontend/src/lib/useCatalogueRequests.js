@@ -60,12 +60,16 @@ export function useCatalogueRequests({ platform, queryKey, initialLimit, fetcher
     cfg.setRefreshing(Boolean(previous.requestKey));
     try {
       const res = await cfg.fetcher(`${API_BASE}/api/${platform}/overview?${params}`, { signal: controller.signal, cache: "no-store" });
-      if (!res.ok) throw new Error(`Live sync failed (HTTP ${res.status}).`);
+      if (!res.ok) {
+        if (res.status === 409) throw new Error("Catalogue updated. Loaded titles are preserved; refresh to continue.");
+        throw new Error(`Live sync failed (HTTP ${res.status}).`);
+      }
       const nextPage = await res.json();
       if (!stillCurrent()) return false;
       if (!Array.isArray(nextPage.games)) throw new Error("Atlas returned an invalid catalogue response.");
       const page = nextPage.pagination;
       const appendValid = append && page && page.offset === previous.games.length && page.revision === previous.pagination?.revision;
+      if (append && !appendValid) throw new Error("Catalogue updated. Loaded titles are preserved; refresh to continue.");
       // With an older backend, the legacy response still contains every game.
       // The original browser filters continue to work during rolling deployment.
       legacy.current = !page;
@@ -88,7 +92,7 @@ export function useCatalogueRequests({ platform, queryKey, initialLimit, fetcher
     } catch (err) {
       if (!stillCurrent()) return false;
       const message = err?.message || "Could not reach Atlas.";
-      cfg.setError?.(message);
+      if (!append) cfg.setError?.(message);
       setRequestState({ key, pending: false, error: message, append: false });
       return false;
     } finally {
@@ -122,10 +126,13 @@ export function useCatalogueRequests({ platform, queryKey, initialLimit, fetcher
       });
     }
     const unsubscribe = onCatalogueUpdate(msg => {
-      if (msg.platform === platform && (!msg.etag || msg.etag !== dataRef.current.pagination?.revision)) void request();
+      if (msg.platform !== platform || (msg.etag && msg.etag === dataRef.current.pagination?.revision)) return;
+      if ((dataRef.current.games?.length || 0) > current.current.initialLimit && dataRef.current.requestKey === current.current.queryKey) {
+        setRequestState(prev => prev.pending ? prev : { key: current.current.queryKey, pending: false, error: "Catalogue updated. Loaded titles are preserved; refresh to see the latest.", append: false });
+      } else if (!active.current) void request();
     });
     const onVisibility = () => {
-      if (document.visibilityState === "visible" && Date.now() - lastSync.current > 60000) void request();
+      if (document.visibilityState === "visible" && !active.current && (dataRef.current.games?.length || 0) <= current.current.initialLimit && Date.now() - lastSync.current > 60000) void request();
     };
     document.addEventListener("visibilitychange", onVisibility);
     return () => {

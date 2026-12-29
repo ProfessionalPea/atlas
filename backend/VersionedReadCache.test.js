@@ -33,3 +33,19 @@ test('scope isolation, bounded entries and failure retry', async () => {
   await assert.rejects(cache.read('error', () => { throw Error('failed'); }));
   assert.equal(await cache.read('error', () => 'retry'), 'retry');
 });
+test('warm request serves immediately during natural refresh; explicit refresh waits; invalidation never serves stale', async () => {
+  let time=0, release, calls=0;
+  const cache=createVersionedReadCache({ttlMs:90,staleMs:300,now:()=>time});
+  await cache.read('scope:1',()=> 'first');
+  time=91;
+  const loader=()=>{calls++;return new Promise(r=>{release=r;});};
+  assert.equal(await cache.read('scope:1',loader),'first');
+  assert.equal(await cache.read('scope:1',loader),'first');
+  const fresh=cache.read('scope:1',loader,{allowStale:false});
+  assert.equal(calls,1);
+  release('second');
+  assert.equal(await fresh,'second');
+  cache.invalidate();
+  assert.equal(await cache.read('scope:1',()=> 'third'),'third');
+  assert.equal(await cache.read('scope:2',()=> 'different scope'),'different scope');
+});

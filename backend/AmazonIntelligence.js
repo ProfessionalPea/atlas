@@ -1,3 +1,4 @@
+const { createCatalogueSnapshots, expiredCatalogue } = require('./CatalogueSnapshots');
 const { sendCataloguePage } = require('./CataloguePage');
 const { createVersionedReadCache, catalogueScopeKey } = require('./VersionedReadCache');
 const { allowedIds, scopeCatalogRows, scopeGroup, canReadGame, canSaveLookup } = require('./AccessPolicy');
@@ -497,10 +498,13 @@ function parseInputLinks(raw) {
 }
 
 // In-memory TTL cache for /api/amazon/overview so repeated tab switches and page reloads respond in <5ms
-const amazonOverviewCache = createVersionedReadCache();
+const amazonOverviewCache = createVersionedReadCache({ staleMs: 300_000 });
+const amazonSnapshots = createCatalogueSnapshots();
 const amazonOverviewRows = createVersionedReadCache({ maxEntries: 1 });
 let amazonCatalogueVersion = Date.now();
 function invalidateAmazonOverviewCache() {
+  amazonSnapshots.invalidate();
+  require('./WorkspaceSearch').invalidateWorkspaceSearch();
   amazonOverviewCache.invalidate();
   amazonOverviewRows.invalidate();
   scheduleAmazonWarmup();
@@ -606,6 +610,12 @@ function registerAmazonRoutes({ app, pool }) {
         return res.status(304).end();
       }
 
+      const snapshotEpoch = amazonSnapshots.epoch();
+      if (paged && Number(req.query.offset) > 0) {
+        const snapshot = amazonSnapshots.resolve(scopeKey, req.query.revision);
+        if (!snapshot) return expiredCatalogue(res);
+        return await sendCataloguePage(req, res, snapshot, 'amazon', amazonSnapshots, scopeKey, snapshotEpoch);
+      }
       const result = await amazonOverviewCache.read(scopeKey, async () => {
       const rawRows = await loadAmazonOverviewRows(pool, forceFresh);
       const [pubsRes, gamesRes, snapsRes, listsRes, membershipsRes, groupsRes] = rawRows.map(result => ({ ...result }));
@@ -751,8 +761,9 @@ function registerAmazonRoutes({ app, pool }) {
         basePayload.snapshots = basePayload.snapshots.filter(s=>permittedPubs.has(Number(s.publisher_id)));
       }
       return basePayload;
-      }, { fresh: forceFresh });
-      if (paged) return sendCataloguePage(req, res, result, 'amazon');
+      }, { fresh: forceFresh, allowStale: paged && req.query.format !== 'csv' });
+      if (paged && snapshotEpoch !== amazonSnapshots.epoch()) return expiredCatalogue(res);
+      if (paged) return await sendCataloguePage(req, res, result, 'amazon', amazonSnapshots, scopeKey, snapshotEpoch);
       res.json(result);
     } catch (err) {
       console.error('[Amazon Overview Error]:', err);
@@ -1197,6 +1208,7 @@ module.exports = {
   initializeAmazonStorage,
   registerAmazonRoutes,
   invalidateAmazonOverviewCache,
+  warmAmazonOverview: loadAmazonOverviewRows,
   savePublisherScanResult,
   validateAmazonUrl,
   buildAmazonPublisherSearchUrl,

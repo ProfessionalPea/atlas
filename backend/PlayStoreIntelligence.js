@@ -1,3 +1,6 @@
+const { countryBatchCandidates, cleanCountryCandidates } = require('./CountryBatchScope');
+const { isAndroidPackageName } = require('./AndroidPackage');
+const { createCatalogueSnapshots, expiredCatalogue } = require('./CatalogueSnapshots');
 const { storeUpdateDate, storeUpdateDateFromEpoch, updateWindow, matchesUpdateWindow } = require('./GameUpdateDate');
 const { isConfirmedNotFound, isVerifiedListing, probePlayAvailability, restoreVerifiedPlayPackages, countryListingStatus } = require('./PlayAvailability');
 const { sendCataloguePage } = require('./CataloguePage');
@@ -2679,7 +2682,8 @@ async function processCountryBatchLoop(pool) {
 }
 
 // In-memory TTL cache for /api/play/overview so repeated tab switches and page reloads respond in <5ms
-const playOverviewCache = createVersionedReadCache();
+const playOverviewCache = createVersionedReadCache({ staleMs: 300_000 });
+const playSnapshots = createCatalogueSnapshots();
 const playOverviewRows = createVersionedReadCache({ maxEntries: 1 });
 let playCatalogueVersion = Date.now();
 const playCacheInvalidators = new Set();
@@ -2687,6 +2691,8 @@ function registerPlayCacheInvalidator(fn) {
   if (typeof fn === 'function') playCacheInvalidators.add(fn);
 }
 function invalidatePlayOverviewCache(options = {}) {
+  playSnapshots.invalidate();
+  require('./WorkspaceSearch').invalidateWorkspaceSearch();
   playOverviewCache.invalidate();
   playOverviewRows.invalidate();
   schedulePlayWarmup();
@@ -3173,6 +3179,12 @@ function registerPlayStoreRoutes({ app, pool }) {
         return res.status(304).end();
       }
 
+      const snapshotEpoch = playSnapshots.epoch();
+      if (paged && Number(req.query.offset) > 0) {
+        const snapshot = playSnapshots.resolve(scopeKey, req.query.revision);
+        if (!snapshot) return expiredCatalogue(res);
+        return await sendCataloguePage(req, res, snapshot, 'play', playSnapshots, scopeKey, snapshotEpoch, pool);
+      }
       const result = await playOverviewCache.read(scopeKey, async () => {
       const rawRows = await loadPlayOverviewRows(pool, forceFresh);
       const [pubsRes, listsRes, membershipsRes, gamesRes, snapsRes, countryLatestRes, titleChangesRes, sparklineRes, groupsRes] = rawRows.map(result => ({ ...result }));
@@ -3426,8 +3438,9 @@ function registerPlayStoreRoutes({ app, pool }) {
         return payload;
       }
       return payload;
-      }, { fresh: forceFresh });
-      if (paged) return sendCataloguePage(req, res, result, 'play');
+      }, { fresh: forceFresh, allowStale: paged && req.query.format !== 'csv' });
+      if (paged && snapshotEpoch !== playSnapshots.epoch()) return expiredCatalogue(res);
+      if (paged) return await sendCataloguePage(req, res, result, 'play', playSnapshots, scopeKey, snapshotEpoch, pool);
       res.json(result);
     } catch (err) {
       console.error('[Play Overview Error]:', err);
@@ -4588,7 +4601,7 @@ function registerPlayStoreRoutes({ app, pool }) {
         return res.status(409).json({ error: 'A batch country scan is already running.' });
       }
 
-      const scope = req.body?.scope || 'all'; // 'single' | 'publisher' | 'list' | 'all' | 'retry_failed'
+      const scope = req.body?.scope ?? 'all'; // explicit invalid scopes fail closed
       const skipDays = req.body?.skipDays !== undefined ? Math.max(0, Number(req.body.skipDays) || 0) : 7;
 
       const rawUpdated = req.body?.updatedWithinDays ?? req.body?.releasedWithinDays;
@@ -4610,54 +4623,17 @@ function registerPlayStoreRoutes({ app, pool }) {
           title: f.title
         }));
         baseScopeLabel = `Retry Failed Games (${candidateRows.length})`;
-      } else if (scope === 'single' && req.body?.packageName) {
+      } else if (scope === 'single') {
+        if (!isAndroidPackageName(req.body?.packageName)) return res.status(400).json({ error: 'Invalid Android package name.' });
         const pkg = normalizePackageName(req.body.packageName);
         const gRes = await pool.query(`SELECT package_name, title FROM games WHERE package_name = $1 LIMIT 1`, [pkg]);
         candidateRows = gRes.rows.length > 0 ? gRes.rows : [{ package_name: pkg, title: pkg }];
         baseScopeLabel = `Game: ${candidateRows[0].title || pkg}`;
-      } else if (scope === 'publisher' && req.body?.publisherId) {
-        const pubId = Number(req.body.publisherId);
-        const pubRes = await pool.query(`SELECT publisher_name FROM play_publishers WHERE id = $1`, [pubId]);
-        baseScopeLabel = `Publisher: ${pubRes.rows[0]?.publisher_name || pubId}`;
-        const gRes = await pool.query(
-          `SELECT DISTINCT g.package_name, g.title, g.last_updated_date::text AS last_updated_date,
-                  COALESCE(g.real_installs, g.min_installs, 0) AS sort_installs
-           FROM account_games ag
-           JOIN games g ON g.id = ag.game_id
-           WHERE ag.account_id = $1 AND COALESCE(g.is_suspended, false) = false
-             AND COALESCE(g.release_status, 'LIVE') <> 'SUSPENDED'
-           ORDER BY sort_installs DESC`,
-          [pubId]
-        );
-        candidateRows = gRes.rows;
-      } else if (scope === 'list' && req.body?.listId) {
-        const listId = Number(req.body.listId);
-        const lRes = await pool.query(`SELECT name FROM play_lists WHERE id = $1`, [listId]);
-        baseScopeLabel = `List: ${lRes.rows[0]?.name || listId}`;
-        const gRes = await pool.query(
-          `SELECT DISTINCT g.package_name, g.title, g.last_updated_date::text AS last_updated_date,
-                  COALESCE(g.real_installs, g.min_installs, 0) AS sort_installs
-           FROM play_list_publishers plp
-           JOIN account_games ag ON ag.account_id = plp.publisher_id
-           JOIN games g ON g.id = ag.game_id
-           WHERE plp.list_id = $1 AND COALESCE(g.is_suspended, false) = false
-             AND COALESCE(g.release_status, 'LIVE') <> 'SUSPENDED'
-           ORDER BY sort_installs DESC`,
-          [listId]
-        );
-        candidateRows = gRes.rows;
       } else {
-        baseScopeLabel = 'All Games in Atlas';
-        const gRes = await pool.query(
-          `SELECT DISTINCT package_name, title, last_updated_date::text AS last_updated_date,
-                  COALESCE(real_installs, min_installs, 0) AS sort_installs
-           FROM games
-           WHERE COALESCE(is_suspended, false) = false
-             AND COALESCE(release_status, 'LIVE') <> 'SUSPENDED'
-             AND package_name LIKE 'com.%'
-           ORDER BY sort_installs DESC`
-        );
-        candidateRows = gRes.rows;
+        const candidates = await countryBatchCandidates(pool, scope, req.body || {});
+        if (candidates.error) return res.status(candidates.status).json({error:candidates.error});
+        candidateRows = candidates.rows;
+        baseScopeLabel = candidates.label;
       }
 
       const effectiveUpdateFilter =
@@ -4665,7 +4641,7 @@ function registerPlayStoreRoutes({ app, pool }) {
           ? updatedWithinDays
           : 0;
 
-      candidateRows = filterCandidatesByUpdateWindow(candidateRows, effectiveUpdateFilter);
+      candidateRows = cleanCountryCandidates(filterCandidatesByUpdateWindow(candidateRows, effectiveUpdateFilter));
 
       const scopeLabel =
         effectiveUpdateFilter > 0
@@ -5427,6 +5403,7 @@ module.exports = {
   syncLegacyAccountsAndCompetitors,
   registerPlayStoreRoutes,
   invalidatePlayOverviewCache,
+  warmPlayOverview: loadPlayOverviewRows,
   registerPlayCacheInvalidator,
   reconcileStuck404Publishers,
   validatePlayStoreUrl,

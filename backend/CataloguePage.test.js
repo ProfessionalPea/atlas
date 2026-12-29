@@ -83,3 +83,19 @@ test('country queue previews and catalogue date filters use store updates, not r
   assert.equal(pageCatalogue(payload,'play',{...window,unknown:'1'}).pagination.total,3);
   assert.equal(pageCatalogue(payload,'play',{...window,dateBasis:'release_date'}).pagination.total,3);
 });
+test('group batch previews include non-com valid identifiers, exclude invalid names and deduplicate',()=>{
+  const payload=fixture(), row=payload.games[0];
+  payload.games=[{...row,package_name:'net.studio.game'},{...row,package_name:'org.studio.title'},
+    {...row,package_name:'net.studio.game'},{...row,package_name:'invalid'},
+    {...row,package_name:'game.valid',publisher_name:'Studio Two'},{...row,package_name:'net.suspended',is_suspended:true}];
+  const q={list:'group_5',publisher:'Studio One',batch:'1'};
+  assert.deepEqual(batchCounts(payload,makeQuery(payload,'play',q),q),{all:3,list:2,publisher:2});
+});
+test('CSV preserves original release and discovery, with separately named latest store update',()=>{
+  const payload=fixture();
+  payload.games=[{...payload.games[0],original_release_date:'2020-03-02',release_date:'2025-01-01',first_seen_at:'2026-11-20',last_updated_date:'2026-12-22'}];
+  const lines=catalogueCsv(payload,'play',{}).split('\r\n');
+  assert.match(lines[0],/"Last Updated Date"$/);assert.match(lines[1],/"2020-03-02","2026-11-20"/);
+  assert.match(lines[1],/"2026-12-22"$/);
+  assert.doesNotMatch(catalogueCsv(payload,'amazon',{}).split('\r\n')[0],/Last Updated Date/);
+});

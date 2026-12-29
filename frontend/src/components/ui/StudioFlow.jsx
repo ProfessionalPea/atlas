@@ -1,4 +1,4 @@
-import { usePublisherSearch } from "../../lib/usePublisherSearch.js";
+import { useWorkspaceSearch } from "../../lib/useWorkspaceSearch.js";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import AtlasIcon from "./AtlasIcon";
 
@@ -170,25 +170,24 @@ export function Scene() {
     onPointerMove={move} onPointerLeave={leave} onPointerCancel={leave} />;
 }
 
-export function CommandPalette({ close, actions, search, openGame, openSearch, recent, canPlay, canAmazon, userScope, openPublisher }) {
+export function CommandPalette({ close, actions, openGame, openSearch, recent, canPlay, canAmazon, userScope, openPublisher }) {
   const dialog = useRef(null);
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
   const term = query.trim();
-  const accountSearch = usePublisherSearch(term, true, canPlay, canAmazon, userScope);
+  const accountSearch = useWorkspaceSearch(term, true, canPlay, canAmazon, userScope);
   const options = [];
   for (const game of recent) {
     const label = game.title || game.package_name || game.asin;
     if (label.toLowerCase().includes(term.toLowerCase())) options.push({ label,
       kind: game.asin ? "Recent · Amazon" : "Recent · Play", run: () => openGame(game) });
   }
-  if (canPlay && term.length >= 2) {
-    const hits = search(term);
-    for (const game of hits.games) if (!recent.some(item => item.package_name === game.package_name && item.title === game.title)) options.push({ label: game.title || game.package_name, kind: "Game", run: () => openGame(game) });
-    for (const item of hits.publishers) if (!accountSearch.results.some(r => r.store === "play" && r.publisher_name === item.publisher_name)) options.push({ label: item.publisher_name, kind: "Publisher · Play", run: () => openSearch(item.publisher_name) });
-    for (const item of hits.competitors) options.push({ label: item.name, kind: "Competitor", run: () => openSearch(item.name) });
+  for (const game of accountSearch.results.games) {
+    if (!recent.some(item => (game.asin ? item.asin === game.asin : item.package_name === game.package_name) && item.title === game.title))
+      options.push({ label: game.title || game.package_name || game.asin, kind: game.asin ? "Game · Amazon" : "Game · Play", run: () => openGame(game) });
   }
-  for (const item of accountSearch.results) options.push({ label: item.display_name || item.publisher_name, kind: item.store === "amazon" ? "Publisher · Amazon" : "Publisher · Play", run: () => openPublisher(item) });
+  for (const item of accountSearch.results.competitors) options.push({ label: item.name, kind: "Competitor", run: () => openSearch(item.name) });
+  for (const item of accountSearch.results.publishers) options.push({ label: item.display_name || item.publisher_name, kind: item.store === "amazon" ? "Publisher · Amazon" : "Publisher · Play", run: () => openPublisher(item) });
   options.push(...actions.filter(a => a.label.toLowerCase().includes(term.toLowerCase())));
   if (canPlay && term) options.push({ label: "Search Play Store for “" + term + "”", kind: "Catalog", run: () => openSearch(term) });
   useLayoutEffect(() => {
@@ -233,8 +232,8 @@ export function CommandPalette({ close, actions, search, openGame, openSearch, r
               <span className="truncate">{item.label}</span><small>{item.kind}</small>
             </div>
           ))}
-          {accountSearch.loading && <p className="p-3 text-text-muted">Searching publisher accounts…</p>}
-          {!options.length && !accountSearch.loading && <p className="p-3 text-text-muted">{accountSearch.failed ? "Account search unavailable" : "No matching commands"}</p>}
+          {accountSearch.loading && <p className="p-3 text-text-muted">Searching Atlas…</p>}
+          {!options.length && !accountSearch.loading && <p className="p-3 text-text-muted">{accountSearch.failed ? "Search unavailable" : "No matching commands"}</p>}
         </div>
       </div>
     </dialog>
