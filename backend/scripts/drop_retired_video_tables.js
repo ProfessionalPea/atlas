@@ -1,5 +1,5 @@
 require('dotenv').config({ path: require('path').join(__dirname, '..', '.env') });
-const { getDatabasePool } = require('../Security');
+const { getDatabasePool } = require('../DatabasePool');
 
 async function main() {
   const pool = getDatabasePool();

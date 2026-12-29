@@ -1,3 +1,5 @@
+const { runScanWithDatabaseRecovery, isConnectivityError, runWithoutScanRecovery } = require('./DatabasePool');
+const { persistCountryScan } = require('./CountryScanPersistence');
 const { readCatalogueQueries, catalogueReadError, isTransientCatalogueError } = require('./CatalogueReadReliability');
 const { countryBatchCandidates, cleanCountryCandidates } = require('./CountryBatchScope');
 const { isAndroidPackageName } = require('./AndroidPackage');
@@ -513,7 +515,7 @@ async function runWithTimeout(operation, timeoutMs, label) {
       reject(err);
     }, timeoutMs);
   });
-  return Promise.race([Promise.resolve().then(operation), timeoutPromise]).finally(() => {
+  return Promise.race([Promise.resolve().then(() => runWithoutScanRecovery(operation)), timeoutPromise]).finally(() => {
     if (timer) clearTimeout(timer);
   });
 }
@@ -2466,9 +2468,7 @@ async function executeAndSaveSingleCountryScan(pool, packageName, onProgress = (
     let appTitle = gameRow?.title || null;
     let developer = gameRow?.developer_name || null;
 
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
+    await persistCountryScan(pool, scan.id, async client => {
       await client.query('DELETE FROM package_country_scan_results WHERE scan_id = $1', [scan.id]);
 
       if (countryResult.results.length > 0) {
@@ -2563,15 +2563,7 @@ async function executeAndSaveSingleCountryScan(pool, packageName, onProgress = (
 
       const listingStatus = countryListingStatus(countryResult.counts);
       if (listingStatus) await restoreVerifiedPlayPackages(client, [pkg], { source: 'country_batch_scan', preregister: listingStatus === 'PRE_REGISTERED' });
-      await client.query('COMMIT');
-    } catch (err) {
-      try {
-        await client.query('ROLLBACK');
-      } catch {}
-      throw err;
-    } finally {
-      client.release();
-    }
+    });
 
     return {
       scanId: Number(scan.id),
@@ -2583,7 +2575,7 @@ async function executeAndSaveSingleCountryScan(pool, packageName, onProgress = (
       .query(
         `UPDATE package_country_scans
          SET status = 'error', completed_at = now(), error_message = $2
-         WHERE id = $1`,
+         WHERE id = $1 AND status <> 'complete'`,
         [scan.id, String(err?.message || err).slice(0, 1000)]
       )
       .catch(() => {});
@@ -2645,11 +2637,16 @@ async function processCountryBatchLoop(pool) {
             error: err.message || 'Scan failed'
           });
           countryBatchQueue.log = `[${countryBatchQueue.completedPackages}/${countryBatchQueue.totalPackages}] ${title} failed: ${err.message}`;
+          if (!countryBatchQueue.cancelled && countryBatchQueue.pendingPackages.length > 0 && (err.code === 'ATLAS_DB_UNAVAILABLE' || isConnectivityError(err))) {
+            countryBatchQueue.paused = true;
+            countryBatchQueue.log = 'Database recovery timed out. Remaining games are queued; resume when connected.';
+            return;
+          }
         }
       }
     };
 
-    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+    await runScanWithDatabaseRecovery({ isCancelled: () => countryBatchQueue.cancelled, onWait: () => { countryBatchQueue.log = "Database unavailable. Waiting to save and resume…"; }, onResume: () => { countryBatchQueue.log = "Database connection restored. Resuming queue."; } }, () => Promise.all(Array.from({ length: workerCount }, () => runWorker())));
 
     if (countryBatchQueue.cancelled) {
       countryBatchQueue.state = 'cancelled';
@@ -2896,7 +2893,7 @@ function schedulePlayWarmup() {
   if (!playWarmPool) return;
   clearTimeout(playWarmTimer);
   playWarmTimer = setTimeout(() => {
-    void loadPlayOverviewRows(playWarmPool).catch(err => console.warn('[Play catalogue warmup]', err.message));
+    void runWithoutScanRecovery(() => loadPlayOverviewRows(playWarmPool)).catch(err => console.warn('[Play catalogue warmup]', err.message));
   }, 30000);
   playWarmTimer.unref?.();
 }
@@ -3701,7 +3698,7 @@ function registerPlayStoreRoutes({ app, pool }) {
       }
     };
 
-    (async () => {
+    void runScanWithDatabaseRecovery({ isCancelled: () => activeSheetImportCancelled, onWait: () => { sheetImportStatus = { ...sheetImportStatus, log: "Database unavailable. Waiting to resume import…" }; } }, async () => {
       try {
         if (retryTargets.length > 0) {
           await runSheetTargetScans(
@@ -3964,7 +3961,7 @@ function registerPlayStoreRoutes({ app, pool }) {
           log: `> Google Sheets import error: ${err.message || 'Unknown failure'}`
         };
       }
-    })();
+    });
   });
 
   // 3b. Sync Active Campaign flags from Google Sheet ("Sheet1" Transparency Centre rows)
@@ -4264,7 +4261,7 @@ function registerPlayStoreRoutes({ app, pool }) {
       scanStatus: playScanStatus
     });
 
-    (async () => {
+    void runScanWithDatabaseRecovery({ isCancelled: () => activePlayScanCancelled, onWait: () => { playScanStatus = { ...playScanStatus, log: "Database unavailable. Waiting to resume scan…" }; } }, async () => {
       let savedGamesTotal = 0;
       let newGamesTotal = 0;
       let restoredGamesTotal = 0;
@@ -4492,7 +4489,7 @@ function registerPlayStoreRoutes({ app, pool }) {
           log: `Play Store scan error: ${err.message}`
         };
       }
-    })();
+    });
   });
 
   // 5.5 Admin Manual Monetization Override
@@ -4760,6 +4757,7 @@ function registerPlayStoreRoutes({ app, pool }) {
       return res.json({ status: 'paused' });
     }
     if (action === 'resume') {
+      if (countryBatchQueue.running) return res.status(409).json({ error: 'Waiting for active country scan work to finish. Please retry shortly.' });
       if (countryBatchQueue.pendingPackages.length === 0) {
         return res.status(400).json({ error: 'No pending packages left to resume.' });
       }
@@ -4773,7 +4771,6 @@ function registerPlayStoreRoutes({ app, pool }) {
       countryBatchQueue.paused = false;
       countryBatchQueue.pendingPackages = [];
       countryBatchQueue.state = 'cancelled';
-      countryBatchQueue.running = false;
       countryBatchQueue.finishedAt = new Date().toISOString();
       return res.json({ status: 'cancelled' });
     }

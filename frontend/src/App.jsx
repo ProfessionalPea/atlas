@@ -880,7 +880,11 @@ function App() {
   const [newEmailName, setNewEmailName] = useState(""); 
   const [newEmailTargets, setNewEmailTargets] = useState(""); 
 
-  const [isNodeOnline, setIsNodeOnline] = useState(true);
+  const [systemHealth, setSystemHealth] = useState({ reachable: null, database: "checking" });
+  const isNodeOnline = systemHealth.reachable !== false;
+  const databaseUnavailable = systemHealth.reachable === true && ["unavailable", "degraded"].includes(systemHealth.database);
+  const systemStatusLabel = !isNodeOnline ? "Backend offline" : databaseUnavailable ? "Database reconnecting" : systemHealth.database === "online" ? "System online" : systemHealth.reachable ? "Backend online · checking database" : "Checking connection";
+  const systemStatusColor = !isNodeOnline ? "bg-sem-danger" : systemHealth.database === "online" ? "bg-sem-success" : "bg-sem-warning";
 
   const [theme, setTheme] = useState(readTheme);
   const studio = true; // Studio is the sole workspace layout.
@@ -1013,6 +1017,49 @@ function App() {
     return()=>{cancelled=true;clearTimeout(timeout);controller.abort();};
   },[sessionCheckAttempt]);
 
+  // Keep the saved credential until validation succeeds or the server explicitly
+  // revokes it. A database outage is not a reason to force sign-in.
+  useEffect(() => {
+    if (!sessionCheckError || authToken) return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden) setSessionCheckAttempt(n => n + 1);
+    }, 12000);
+    return () => window.clearInterval(timer);
+  }, [sessionCheckError, authToken]);
+
+  useEffect(() => {
+    if (!authToken || !currentUser) return;
+    let stopped = false, timer, controller, inFlight = false;
+    const check = async () => {
+      if (stopped || document.hidden || inFlight) return;
+      inFlight = true;
+      controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), 6000);
+      let interval = 20000;
+      try {
+        const response = await fetch(`${API_BASE}/api/health`, {
+          cache: "no-store", headers: { "ngrok-skip-browser-warning": "true" }, signal: controller.signal
+        });
+        if (!response.ok) throw new Error("Health unavailable");
+        const result = await response.json();
+        const database = ["online", "checking", "degraded", "unavailable"].includes(result.database) ? result.database : "checking";
+        if (!stopped) setSystemHealth({ reachable: true, database });
+        if (database !== "online") interval = 8000;
+      } catch {
+        if (!stopped) setSystemHealth({ reachable: false, database: "checking" });
+        interval = 10000;
+      } finally {
+        clearTimeout(timeout);
+        inFlight = false;
+        if (!stopped && !document.hidden) timer = window.setTimeout(check, interval);
+      }
+    };
+    const visibility = () => { clearTimeout(timer); if (!document.hidden) void check(); };
+    document.addEventListener("visibilitychange", visibility);
+    void check();
+    return () => { stopped = true; clearTimeout(timer); controller?.abort(); document.removeEventListener("visibilitychange", visibility); };
+  }, [authToken, currentUser]);
+
   // Low-cost verification on return to a tab; permission changes revoke the
   // session and wipe the validated data cache before another user signs in.
   useEffect(()=>{
@@ -1105,11 +1152,9 @@ function App() {
     const freshData = {};
     let nextEmails = null;
     let nextSettings = null;
-    let statsFulfilled = false;
 
     const requests = [
       fetchJson(`${API_BASE}/api/stats`).then(data => {
-        statsFulfilled = true;
         freshData.stats = data?.error ? { competitors: 0, accounts: 0, games: 0 } : data;
         if (isCurrent()) setStats(freshData.stats);
       }),
@@ -1176,7 +1221,6 @@ function App() {
       if (!isCurrent()) return;
       if (anyFulfilled) {
         hasFreshDashLoadRef.current = true;
-        setIsNodeOnline(true);
         if (freshData.stats) setStats(freshData.stats);
         if (freshData.competitorTree) setCompetitorTree(freshData.competitorTree);
         if (freshData.trending) setTrending(freshData.trending);
@@ -1187,8 +1231,6 @@ function App() {
         if (freshData.countryScanLibrary) setCountryScanLibrary(freshData.countryScanLibrary);
         if (freshData.suspendedGames) setSuspendedGames(freshData.suspendedGames);
         void setCachedCatalogue("atlas_dashboard_meta", freshData);
-      } else if (!statsFulfilled) {
-        setIsNodeOnline(false);
       }
     } finally {
       if (isCurrent()) setIsSyncingDashboard(false);
@@ -1403,14 +1445,12 @@ function App() {
         const status = await fetchJson(`${API_BASE}/api/scan-status`);
         if (!disposed) {
           consecutiveErrors = 0;
-          setIsNodeOnline(true);
-          applyScanStatusRef.current(status);
+            applyScanStatusRef.current(status);
           const active = status?.running || ["starting", "running", "cancelling"].includes(status?.state);
           nextInterval = active || scanLaunchPendingRef.current ? 1500 : 20000;
         }
       } catch (err) {
         consecutiveErrors += 1;
-        setIsNodeOnline(false);
         nextInterval = Math.min(60000, 15000 * Math.pow(2, Math.max(0, consecutiveErrors - 1)));
         if (!disposed && err?.message && !err.message.includes("Unauthorized")) {
           console.warn("Scan status poll failed:", err.message);
@@ -3223,12 +3263,12 @@ function App() {
         <div className="mt-auto border-t border-border-subtle p-3">
           <div
             className={cn("flex items-center", isSidebarExpanded ? "gap-2.5 px-1" : "justify-center")}
-            title={isNodeOnline ? "System online" : "System offline"}
+            title={systemStatusLabel}
           >
-            <span className={cn("w-2 h-2 rounded-full shrink-0", isNodeOnline ? "bg-sem-success" : "bg-sem-danger")} />
+            <span className={cn("w-2 h-2 rounded-full shrink-0", systemStatusColor)} />
             {isSidebarExpanded && (
               <span className="text-xs text-text-muted truncate">
-                {isNodeOnline ? "System online" : "System offline"}
+                {systemStatusLabel}
               </span>
             )}
           </div>
@@ -3238,7 +3278,7 @@ function App() {
       <div className={cn("relative z-10 w-full transition-[padding] duration-200 ease-out", sidebarPinned ? "md:pl-[224px]" : "md:pl-16")}>
         <main className="relative min-h-screen px-4 sm:px-6 lg:px-8 pt-20 pb-28 md:pb-12 w-full max-w-[1520px] mx-auto">
           
-          {!isNodeOnline && (
+          {(!isNodeOnline || databaseUnavailable) && (
             <motion.div
               initial={{ opacity: 0, y: -6 }}
               animate={{ opacity: 1, y: 0 }}
@@ -3246,11 +3286,11 @@ function App() {
             >
               <span className="flex items-center gap-2 font-medium">
                 <span className="w-2 h-2 rounded-full bg-sem-warning" />
-                Server offline
+                {databaseUnavailable ? "Database reconnecting" : "Backend offline"}
               </span>
               <span className="hidden sm:block opacity-40">|</span>
               <span className="text-center sm:text-left">
-                Workstation server is unreachable. Active tracking hours: 9:00 AM - 6:00 PM.
+                {databaseUnavailable ? "Atlas is reachable. Database operations may be delayed; recovery is automatic." : "Workstation server is unreachable. Your saved session is retained."}
               </span>
             </motion.div>
           )}

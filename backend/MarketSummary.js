@@ -1,3 +1,4 @@
+const { runWithoutScanRecovery } = require('./DatabasePool');
 const { storeUpdateDate } = require('./GameUpdateDate');
 const { allowedIds: allowedCompetitors } = require('./AccessPolicy');
 const { catalogueScopeKey } = require('./VersionedReadCache');
@@ -1997,7 +1998,7 @@ async function warmDefaultMarketSummary(pool) {
 function scheduleMarketSummaryWarmup() {
   if (!summaryWarmPool) return;
   clearTimeout(summaryWarmTimer);
-  summaryWarmTimer = setTimeout(() => void warmDefaultMarketSummary(summaryWarmPool), 15000);
+  summaryWarmTimer = setTimeout(() => void runWithoutScanRecovery(() => warmDefaultMarketSummary(summaryWarmPool)), 15000);
   summaryWarmTimer.unref?.();
 }
 

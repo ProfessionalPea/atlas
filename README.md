@@ -100,6 +100,8 @@ For a public deployment, configure these in the backend host before starting Atl
 - `ATLAS_BOOTSTRAP_ADMIN_USERNAME` and `ATLAS_BOOTSTRAP_ADMIN_PASSWORD` only if the database has no valid admin after old public-default accounts are removed.
 - `DATABASE_URL`: the production database URL. Remote hosts use certificate-verified TLS by default; set `DATABASE_CA_CERT` only if your provider requires a private CA.
 
+The shared Supabase connection pool defaults to `ATLAS_DB_POOLER_MODE=auto`, preferring the session listener on 5432 (override with `ATLAS_DB_POOLER_PREFERRED=transaction`). It can switch to the other listener on a connection failure before SQL is sent. Explicit `session` or `transaction` mode disables fallback. Session mode caps the Atlas pool at five clients (or fewer with `ATLAS_DB_POOL_MAX`); TLS stays verified. Background scans wait up to two minutes per failed acquisition and continue only when connectivity returns; ambiguous writes are not blindly replayed. Country scans can safely recover the existing scan checkpoint. The queue remains in memory, so wait for active scans before restarting. `/api/health` reports backend reachability and database status without exposing connection settings.
+
 Do not enable `ATLAS_ALLOW_INSECURE_DB_TLS` on a public deployment. After the first successful bootstrap, remove `ATLAS_BOOTSTRAP_ADMIN_PASSWORD` from the runtime environment. Atlas fails closed if production is missing a session secret or has no admin account.
 
 Generate a secret locally with:

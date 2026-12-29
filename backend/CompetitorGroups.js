@@ -1,5 +1,5 @@
 const { allowedIds } = require('./AccessPolicy');
-const { getDatabasePool } = require('./Security');
+const { getDatabasePool } = require('./DatabasePool');
 
 async function initializeCompetitorGroupsStorage(pool) {
   await pool.query(`

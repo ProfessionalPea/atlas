@@ -1,7 +1,7 @@
 const path = require('path');
 require('dotenv').config({ path: path.join(__dirname, '.env') });
 const { google } = require('googleapis');
-const { getDatabasePool } = require('./Security');
+const { getDatabasePool } = require('./DatabasePool');
 const pool = getDatabasePool();
 
 async function run() {

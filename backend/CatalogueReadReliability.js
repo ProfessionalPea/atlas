@@ -18,9 +18,9 @@ async function readCatalogueQueries(tasks, concurrency = 4) {
 function isTransientCatalogueError(error) {
   const code = String(error?.code || '');
   const message = String(error?.message || '');
-  return /^08/.test(code) || ['53300','53400','57P01','57P02','57P03','57014','55P03','40001','40P01',
+  return /^08/.test(code) || ['ATLAS_DB_UNAVAILABLE','53300','53400','57P01','57P02','57P03','57014','55P03','40001','40P01',
     'ETIMEDOUT','ECONNRESET','ECONNREFUSED','EPIPE','ENETUNREACH','EHOSTUNREACH','EAI_AGAIN'].includes(code) ||
-    /timeout exceeded when trying to connect|connection terminated|connection timeout|timeout acquiring a client|statement timeout|query read timeout|connection reset|too many clients/i.test(message);
+    /database connection temporarily unavailable|timeout exceeded when trying to connect|connection terminated|connection timeout|timeout acquiring a client|statement timeout|query read timeout|connection reset|too many clients/i.test(message);
 }
 function catalogueReadError(res, platform, pool, error) {
   const temporary = isTransientCatalogueError(error);

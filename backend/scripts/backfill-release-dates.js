@@ -2,7 +2,7 @@
 // from Google Play ds:5 for games scanned after google-play-scraper stopped returning `released`.
 // Run from c:\atlas\backend:  node scripts/backfill-release-dates.js
 require('dotenv').config();
-const { getDatabasePool } = require('../Security');
+const { getDatabasePool } = require('../DatabasePool');
 const { fetchPlayStoreDs5 } = require('../PlayStoreTelemetry');
 
 const CONCURRENCY = Number(process.env.BACKFILL_CONCURRENCY) || 4;

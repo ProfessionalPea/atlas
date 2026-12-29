@@ -2,13 +2,14 @@ const { storeUpdateDate, storeUpdateDateFromEpoch } = require('./GameUpdateDate'
 require("dotenv").config();
 
 const {
-  getDatabasePool,
   getSessionSecret,
   hashPassword,
   verifyPassword,
   initializeAuthStorage,
   isProduction
 } = require("./Security");
+const { getDatabasePool, isConnectivityError, runScanWithDatabaseRecovery, runWithoutScanRecovery } = require("./DatabasePool");
+const { persistCountryScan } = require("./CountryScanPersistence");
 // Keep the existing production configuration guard; sessions are now opaque,
  // revocable random credentials rather than self-contained signed tokens.
 getSessionSecret();
@@ -234,7 +235,7 @@ function runWithTimeout(operation, timeoutMs, label) {
   });
 
   return Promise.race([
-    Promise.resolve().then(operation),
+    Promise.resolve().then(() => runWithoutScanRecovery(operation)),
     timeout
   ]).finally(() => clearTimeout(timeoutId));
 }
@@ -484,7 +485,10 @@ if (fs.existsSync(frontendDist)) {
 }
 
 // Public health check
-app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
+app.get("/api/health", (_req, res) => {
+  const { database, lastVerifiedAt } = pool.snapshot();
+  res.set("Cache-Control", "no-store").json({ status: database === "online" ? "ok" : "degraded", database, lastVerifiedAt });
+});
 
 // Login route (Public)
 app.post("/api/auth/login", async (req, res) => {
@@ -537,7 +541,11 @@ app.post("/api/auth/login", async (req, res) => {
       }
     });
   } catch (err) {
-    console.error("Login Error:", err);
+    console.error("Login Error:", { code: err.code || "UNKNOWN", message: err.message, database: pool.snapshot() });
+    if (err.code === "ATLAS_DB_UNAVAILABLE" || isConnectivityError(err)) {
+      res.set("Retry-After", "5");
+      return res.status(503).json({ code: "ATLAS_AUTH_TEMPORARILY_UNAVAILABLE", error: "Database connection temporarily unavailable. Please try again shortly." });
+    }
     return res.status(500).json({ error: "Authentication service error." });
   }
 });
@@ -1307,7 +1315,7 @@ app.post("/api/country-scans", async (req, res) => {
 
     res.status(202).json(activeCountryScan);
 
-    (async () => {
+    void runScanWithDatabaseRecovery({ onWait: () => { if (activeCountryScan) activeCountryScan = { ...activeCountryScan, log: "Database unavailable. Saving will resume after reconnect." }; } }, async () => {
       try {
         const countryResult = await scanPackageCountries(packageName, {
           onProgress(progress) {
@@ -1339,9 +1347,7 @@ app.post("/api/country-scans", async (req, res) => {
           } catch {}
         }
 
-        const client = await pool.connect();
-        try {
-          await client.query("BEGIN");
+        await persistCountryScan(pool, scan.id, async client => {
           await client.query("DELETE FROM package_country_scan_results WHERE scan_id = $1", [scan.id]);
 
           if (countryResult.results.length > 0) {
@@ -1462,13 +1468,7 @@ app.post("/api/country-scans", async (req, res) => {
 
           const listingStatus = countryListingStatus(countryResult.counts);
           if (game && listingStatus) await restoreVerifiedPlayPackages(client, [packageName], { source: 'country_scan', preregister: listingStatus === 'PRE_REGISTERED' });
-          await client.query("COMMIT");
-        } catch (error) {
-          try { await client.query("ROLLBACK"); } catch {}
-          throw error;
-        } finally {
-          client.release();
-        }
+        });
 
         activeCountryScan = {
           scanId: Number(scan.id),
@@ -1489,7 +1489,7 @@ app.post("/api/country-scans", async (req, res) => {
           await pool.query(
             `UPDATE package_country_scans
              SET status = 'error', completed_at = now(), error_message = $2
-             WHERE id = $1`,
+             WHERE id = $1 AND status <> 'complete'`,
             [scan.id, String(error?.message || error).slice(0, 1000)]
           );
         } catch {}
@@ -1503,7 +1503,7 @@ app.post("/api/country-scans", async (req, res) => {
         };
         invalidatePlayOverviewCache();
       }
-    })();
+    });
   } catch (error) {
     console.error("Country scan start failed:", error);
     activeCountryScan = null;
@@ -2178,7 +2178,7 @@ app.post("/api/scan", async (req, res) => {
     scanId: scanStatus.scanId
   });
 
-  (async () => {
+  void runScanWithDatabaseRecovery({ isCancelled: () => activeScanCancelled, onWait: () => updateScanStatus({ log: "Database unavailable. Waiting to resume scan…" }), onResume: () => updateScanStatus({ log: "Database connection restored. Resuming scan." }) }, async () => {
     try {
       let targets = []; 
       if (scanType === "list") {
@@ -2930,7 +2930,7 @@ app.post("/api/scan", async (req, res) => {
       });
       invalidatePlayOverviewCache();
     }
-  })();
+  });
 });
 
 app.post("/api/competitors", async (req, res) => {
@@ -3236,6 +3236,7 @@ authInitialization
     );
     app.listen(PORT, () => {
       console.log("Atlas backend running on http://localhost:" + PORT);
+      pool.startMonitor();
       setTimeout(() => {
         void warmDefaultMarketSummary(pool);
         void warmKeywordCorpusIndex(pool);
