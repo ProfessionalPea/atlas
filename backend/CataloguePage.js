@@ -188,6 +188,7 @@ function pageCatalogue(payload, platform, query={}, isAdmin=false) {
   return {
     ...(hasMetadata?{summary:payload.summary,lists:payload.lists,publishers:payload.publishers,competitorGroups:payload.competitorGroups,snapshots:payload.snapshots}:{}),
     games:rows, pagination:{
+      loadedAt:payload.catalogueLoadedAt,
       revision:index.revision,offset,total:matched.length,hasMore:offset+rows.length<matched.length,
       appCounts:index.categories,publisherCounts:index.publisherCounts,suspendedTotal:index.suspendedTotal,republishedTotal:index.republishedTotal,
       suspendedByComp:index.suspendedByComp,republishedByComp:index.republishedByComp,

@@ -1,3 +1,4 @@
+const { readCatalogueQueries, catalogueReadError, isTransientCatalogueError } = require('./CatalogueReadReliability');
 const { createCatalogueSnapshots, expiredCatalogue } = require('./CatalogueSnapshots');
 const { sendCataloguePage } = require('./CataloguePage');
 const { createVersionedReadCache, catalogueScopeKey } = require('./VersionedReadCache');
@@ -500,7 +501,7 @@ function parseInputLinks(raw) {
 // In-memory TTL cache for /api/amazon/overview so repeated tab switches and page reloads respond in <5ms
 const amazonOverviewCache = createVersionedReadCache({ staleMs: 300_000 });
 const amazonSnapshots = createCatalogueSnapshots();
-const amazonOverviewRows = createVersionedReadCache({ maxEntries: 1 });
+const amazonOverviewRows = createVersionedReadCache({ maxEntries: 1, serializeInvalidations: true });
 let amazonCatalogueVersion = Date.now();
 function invalidateAmazonOverviewCache() {
   amazonSnapshots.invalidate();
@@ -514,33 +515,33 @@ function invalidateAmazonOverviewCache() {
 let amazonWarmPool = null;
 let amazonWarmTimer = null;
 function loadAmazonOverviewRows(pool, forceFresh = false) {
-  return amazonOverviewRows.read("raw", () => Promise.all([
-        pool.query(`
+  return amazonOverviewRows.read("raw", () => readCatalogueQueries([
+        () => pool.query(`
           SELECT *
           FROM amazon_publishers
           ORDER BY total_games DESC, publisher_name ASC
         `),
-        pool.query(`
+        () => pool.query(`
           SELECT *
           FROM amazon_games
           ORDER BY COALESCE(review_count, 0) DESC, COALESCE(price, 0) DESC, title ASC
         `),
-        pool.query(`
+        () => pool.query(`
           SELECT *
           FROM amazon_scan_snapshots
           ORDER BY scanned_at DESC
           LIMIT 50
         `),
-        pool.query(`
+        () => pool.query(`
           SELECT *
           FROM amazon_lists
           ORDER BY id ASC
         `),
-        pool.query(`
+        () => pool.query(`
           SELECT list_id, publisher_id
           FROM amazon_list_publishers
         `),
-        pool.query(`
+        () => pool.query(`
           SELECT
             g.id,
             g.name,
@@ -552,7 +553,7 @@ function loadAmazonOverviewRows(pool, forceFresh = false) {
           LEFT JOIN competitors c ON gm.competitor_id = c.id
           GROUP BY g.id
           ORDER BY g.name ASC
-        `).catch(() => ({ rows: [] }))
+        `).catch(error => { if (isTransientCatalogueError(error)) throw error; return { rows: [] }; })
       ]), { fresh: forceFresh });
 }
 function scheduleAmazonWarmup() {
@@ -754,7 +755,8 @@ function registerAmazonRoutes({ app, pool }) {
         competitorGroups,
         publishers,
         games,
-        snapshots: snapsRes.rows
+        snapshots: snapsRes.rows,
+        catalogueLoadedAt: rawRows.loadedAt
       };
       if (allowedCompIds) {
         const permittedPubs = new Set(publishers.map(p=>Number(p.id)));
@@ -766,8 +768,7 @@ function registerAmazonRoutes({ app, pool }) {
       if (paged) return await sendCataloguePage(req, res, result, 'amazon', amazonSnapshots, scopeKey, snapshotEpoch);
       res.json(result);
     } catch (err) {
-      console.error('[Amazon Overview Error]:', err);
-      res.status(500).json({ error: 'Failed to load Amazon intelligence overview.' });
+      return catalogueReadError(res, 'Amazon', pool, err);
     }
   });
 
