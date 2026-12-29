@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { registerPlayStoreRoutes, invalidatePlayOverviewCache } = require('./PlayStoreIntelligence');
+const { registerPlayStoreRoutes, invalidatePlayOverviewCache, refreshCountryCatalogue } = require('./PlayStoreIntelligence');
 const { registerAmazonRoutes, invalidateAmazonOverviewCache } = require('./AmazonIntelligence');
 
 for (const [platform, register, invalidate, expectedQueries] of [
@@ -65,6 +65,11 @@ for (const [platform, register, invalidate, expectedQueries] of [
     const continuation = {paged:'1',offset:'1',limit:'1',revision:adminPage.body.pagination.revision};
     assert.equal((await call(admin,continuation)).body.pagination.offset,1);
     assert.equal(calls,expectedQueries);
+    if (platform === 'play') {
+      refreshCountryCatalogue();
+      assert.equal((await call(admin,continuation)).body.pagination.offset,1);
+      assert.equal(calls,expectedQueries, 'country scan does not discard the prior snapshot');
+    }
     assert.equal((await call(reader([7]),continuation,undefined,409)).body.code,'ATLAS_CATALOGUE_EXPIRED');
     assert.equal((await call(admin,{fresh:'1'},all.headers.ETag)).body.games.length,2);
     assert.equal(calls,expectedQueries*2);

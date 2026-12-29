@@ -413,8 +413,7 @@ function PlayStoreIntelligenceView({
   const [removingPublisherId, setRemovingPublisherId] = useState(null);
   const [copiedPkg, setCopiedPkg] = useState(null);
   const [isRefreshingOverview, setIsRefreshingOverview] = useState(false);
-  const [syncError, setSyncError] = useState(null);
-  const lastSyncedAtRef = useRef(initialMem?.updatedAt || 0);
+  const lastSyncedAtRef = useRef(Number(initialMem?.data?.pagination?.loadedAt) || initialMem?.updatedAt || 0);
   const [isDeletingList, setIsDeletingList] = useState(false);
   const [isDeletingPub, setIsDeletingPub] = useState(false);
   const [keywordTarget, setKeywordTarget] = useState(null);
@@ -492,7 +491,7 @@ function PlayStoreIntelligenceView({
   });
   const { loadOverview, loadMore, downloadCsv, matchesQuery, pending: cataloguePending, error: catalogueError, appending } = useCatalogueRequests({
     platform: "play", queryKey, initialLimit: 100, fetcher, overview, setOverview, setLoading, setRefreshing: setIsRefreshingOverview,
-    setError: setSyncError, lastSyncedAtRef,
+    lastSyncedAtRef,
     onRows: games => setActiveGameDrawer(prev => {
       if (!prev?.package_name) return prev;
       const updated = games.find(g => g.package_name === prev.package_name && (!prev.publisher_id || g.publisher_id === prev.publisher_id));
@@ -2524,21 +2523,7 @@ function PlayStoreIntelligenceView({
       </SlidingTabs>
 
       {/* HEADER */}
-      {syncError && (
-        <div className="rounded-xl border border-sem-warning/40 bg-sem-warning/10 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-text-main">
-          <div className="flex items-center gap-2 min-w-0">
-            <AtlasIcon name="warning" size={15} className="text-sem-warning shrink-0" />
-            <span className="truncate">{syncError}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => void loadOverview({ fresh: true })}
-            className="h-7 px-3 rounded-lg bg-surface-solid border border-border-subtle hover:border-border-strong text-xs font-medium shrink-0"
-          >
-            Retry Sync
-          </button>
-        </div>
-      )}
+
       <PageHeader
         title="Play Store Intelligence"
         subtitle={studio ? "Explore Google Play titles and compare publishers." : null}
@@ -3442,6 +3427,7 @@ function PlayStoreIntelligenceView({
       {/* SUSPENDED ACCOUNTS TAB VIEW */}
       {appTypeFilter === "suspended_accounts" ? (
         <div className="bg-surface-solid border border-border-subtle rounded-xl p-5 flex flex-col gap-4">
+          {catalogueError && <div role="alert" className="text-xs text-sem-warning flex items-center gap-2">{catalogueError} <button className="underline" onClick={() => loadOverview({ fresh: true })}>Refresh catalogue</button></div>}
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div>
               <h2 className="text-[15px] font-semibold text-text-main flex items-center gap-2">
@@ -3623,11 +3609,11 @@ function PlayStoreIntelligenceView({
             </div>
           </div>
 
-          {catalogueError && matchesQuery && <div role="alert" className="text-xs text-sem-warning">{catalogueError} <button className="underline" onClick={() => loadOverview()}>Refresh catalogue</button></div>}
+          {catalogueError && matchesQuery && <div role="alert" className="text-xs text-sem-warning">{catalogueError} <button className="underline" onClick={() => loadOverview({ fresh: true })}>Refresh catalogue</button></div>}
           {loading || (cataloguePending && !matchesQuery) ? (
             <TableSkeleton rows={6} cols={6} />
           ) : catalogueError && !matchesQuery ? (
-            <div role="alert" className="py-8 text-center text-sm text-text-muted">{catalogueError} <button className="underline" onClick={() => loadOverview()}>Retry</button></div>
+            <div role="alert" className="py-8 text-center text-sm text-text-muted">{catalogueError} <button className="underline" onClick={() => loadOverview({ fresh: true })}>Retry</button></div>
           ) : filteredSuspendedGames.length === 0 ? (
             <div className="py-12 text-center text-sm text-text-muted border border-dashed border-border-subtle rounded-xl">
               No suspended games match the selected filters.
@@ -3734,11 +3720,11 @@ function PlayStoreIntelligenceView({
             </div>
           </div>
 
-          {catalogueError && matchesQuery && <div role="alert" className="text-xs text-sem-warning">{catalogueError} <button className="underline" onClick={() => loadOverview()}>Refresh catalogue</button></div>}
+          {catalogueError && matchesQuery && <div role="alert" className="text-xs text-sem-warning">{catalogueError} <button className="underline" onClick={() => loadOverview({ fresh: true })}>Refresh catalogue</button></div>}
           {loading || (cataloguePending && !matchesQuery) ? (
             <TableSkeleton rows={6} cols={6} />
           ) : catalogueError && !matchesQuery ? (
-            <div role="alert" className="py-8 text-center text-sm text-text-muted">{catalogueError} <button className="underline" onClick={() => loadOverview()}>Retry</button></div>
+            <div role="alert" className="py-8 text-center text-sm text-text-muted">{catalogueError} <button className="underline" onClick={() => loadOverview({ fresh: true })}>Retry</button></div>
           ) : filteredRepublishedGames.length === 0 ? (
             <div className="py-12 text-center text-sm text-text-muted border border-dashed border-border-subtle rounded-xl">
               No republished games detected yet.
@@ -3929,14 +3915,14 @@ function PlayStoreIntelligenceView({
               className="catalog-clear-action">Clear selection</button>
           </div>
         )}
-        {catalogueError && matchesQuery && <div role="alert" className="text-xs text-sem-warning flex items-center gap-2">{catalogueError} <button className="underline" onClick={() => loadOverview()}>Refresh catalogue</button></div>}
+        {catalogueError && matchesQuery && <div role="alert" className="text-xs text-sem-warning flex items-center gap-2">{catalogueError} <button className="underline" onClick={() => loadOverview({ fresh: true })}>Refresh catalogue</button></div>}
         {cataloguePending && <span className="text-xs text-text-muted" role="status">{appending ? "Loading more titles…" : "Updating catalogue results…"}</span>}
         {!loading && !cataloguePending && !catalogueError && matchesQuery && catalogueTotal === 0 && (
           <div className="py-5 text-center text-sm text-text-muted" role="status">No titles match the selected filters.</div>
         )}
         {catalogueError && !matchesQuery ? (
           <div role="alert" className="py-8 text-center text-sm text-text-muted">
-            {catalogueError} <button className="underline text-link" onClick={() => loadOverview()}>Retry</button>
+            {catalogueError} <button className="underline text-link" onClick={() => loadOverview({ fresh: true })}>Retry</button>
           </div>
         ) : loading || (cataloguePending && !matchesQuery) ? (
           <TableSkeleton rows={8} cols={isAdmin ? 10 : 9} />

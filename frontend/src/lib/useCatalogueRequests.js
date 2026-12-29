@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { fetchCatalogueWithRetry, catalogueErrorMessage } from "./catalogueFetchRetry.js";
 import { API_BASE } from "../apiConfig";
 import { getCachedCatalogue, setCachedCatalogue, onCatalogueUpdate, broadcastCatalogueUpdate } from "./atlasCache";
 
@@ -26,10 +27,10 @@ export function catalogueQueryKey({ appTypeFilter, selectedListId, selectedPubli
 // Only one first page per platform is cached on disk; page requests are
 // versioned, cancellable and never allowed to overwrite a newer query.
 export function useCatalogueRequests({ platform, queryKey, initialLimit, fetcher, overview, setOverview,
-  setLoading, setRefreshing, setError, lastSyncedAtRef, onRows }) {
+  setLoading, setRefreshing, lastSyncedAtRef, onRows }) {
   const cacheKey = platform + "_paged_v2";
   const current = useRef({});
-  current.current = { queryKey, initialLimit, fetcher, setOverview, setLoading, setRefreshing, setError, lastSyncedAtRef, onRows };
+  current.current = { queryKey, initialLimit, fetcher, setOverview, setLoading, setRefreshing, lastSyncedAtRef, onRows };
   const dataRef = useRef(overview);
   // Keep in-place refresh patches visible to the next page request.
   dataRef.current = overview;
@@ -59,10 +60,9 @@ export function useCatalogueRequests({ platform, queryKey, initialLimit, fetcher
     setRequestState({ key, pending: true, error: null, append });
     cfg.setRefreshing(Boolean(previous.requestKey));
     try {
-      const res = await cfg.fetcher(`${API_BASE}/api/${platform}/overview?${params}`, { signal: controller.signal, cache: "no-store" });
+      const res = await fetchCatalogueWithRetry(cfg.fetcher, `${API_BASE}/api/${platform}/overview?${params}`, { signal: controller.signal, cache: "no-store" }, { append });
       if (!res.ok) {
-        if (res.status === 409) throw new Error("Catalogue updated. Loaded titles are preserved; refresh to continue.");
-        throw new Error(`Live sync failed (HTTP ${res.status}).`);
+        throw new Error(catalogueErrorMessage(res.status, append, previous.requestKey === key && Array.isArray(previous.games)));
       }
       const nextPage = await res.json();
       if (!stillCurrent()) return false;
@@ -81,9 +81,8 @@ export function useCatalogueRequests({ platform, queryKey, initialLimit, fetcher
       dataRef.current = next;
       cfg.setOverview(next);
       cfg.onRows?.(next.games);
-      cfg.setError?.(null);
       lastSync.current = Date.now();
-      if (cfg.lastSyncedAtRef) cfg.lastSyncedAtRef.current = lastSync.current;
+      if (cfg.lastSyncedAtRef) cfg.lastSyncedAtRef.current = Number(page?.loadedAt) || lastSync.current;
       // Never cache a full "Show All" download or the next 150 rows on disk.
       if (!append && !all) void setCachedCatalogue(cacheKey, next, null);
       if (broadcast || fresh) broadcastCatalogueUpdate(platform, page?.revision || null);
@@ -91,8 +90,7 @@ export function useCatalogueRequests({ platform, queryKey, initialLimit, fetcher
       return true;
     } catch (err) {
       if (!stillCurrent()) return false;
-      const message = err?.message || "Could not reach Atlas.";
-      if (!append) cfg.setError?.(message);
+      const message = err instanceof TypeError ? (previous.requestKey === key ? "Could not reach Atlas. Showing the last loaded results." : "Could not reach Atlas. Please retry.") : err?.message || "Could not reach Atlas.";
       setRequestState({ key, pending: false, error: message, append: false });
       return false;
     } finally {
@@ -122,7 +120,7 @@ export function useCatalogueRequests({ platform, queryKey, initialLimit, fetcher
         legacy.current = !cached.data.pagination;
         c.setOverview(cached.data);
         c.setLoading(false);
-        if (c.lastSyncedAtRef) c.lastSyncedAtRef.current = cached.updatedAt || 0;
+        if (c.lastSyncedAtRef) c.lastSyncedAtRef.current = Number(cached.data.pagination?.loadedAt) || cached.updatedAt || 0;
       });
     }
     const unsubscribe = onCatalogueUpdate(msg => {

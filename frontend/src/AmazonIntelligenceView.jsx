@@ -1459,7 +1459,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
         <InlineGameInspector game={activeGameDrawer} publisherName={getDisplayName(activeGameDrawer.publisher_name)}
           onClose={() => { setActiveGameDrawer(null); setJumpInspection(false); }} showStats reveal />
       )}
-      {catalogueError && <div role="alert" className="text-xs text-sem-warning flex items-center gap-2">{catalogueError} <button className="underline" onClick={() => loadOverview()}>Refresh catalogue</button></div>}
+      {catalogueError && matchesQuery && <div role="alert" className="text-xs text-sem-warning flex items-center gap-2">{catalogueError} <button className="underline" onClick={() => loadOverview({ fresh: true })}>Refresh catalogue</button></div>}
       {/* ALL / GAMES / APPS SEGMENT SWITCHER */}
       <SlidingTabs active={appTypeFilter} role="navigation" aria-label="Catalog sections" className="flex items-center gap-1 border-b border-border-subtle pb-1 -mt-1">
         <a
@@ -2447,7 +2447,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
         )}
         {catalogueError && !matchesQuery ? (
           <div role="alert" className="py-8 text-center text-sm text-text-muted">
-            {catalogueError} <button className="underline text-link" onClick={() => loadOverview()}>Retry</button>
+            {catalogueError} <button className="underline text-link" onClick={() => loadOverview({ fresh: true })}>Retry</button>
           </div>
         ) : loading || (cataloguePending && !matchesQuery) ? (
           <TableSkeleton rows={8} cols={7} />

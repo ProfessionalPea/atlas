@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "test:security": "node --test Security.test.js GameArtwork.test.js PublisherSearch.test.js AccessPolicy.test.js SessionStore.test.js VersionedReadCache.test.js CatalogueCache.test.js CataloguePage.test.js CatalogueSnapshots.test.js WorkspaceSearch.test.js Collections.test.js PlayAvailability.test.js CountryBatchFilter.test.js",
+    "test:security": "node --test Security.test.js GameArtwork.test.js PublisherSearch.test.js AccessPolicy.test.js SessionStore.test.js VersionedReadCache.test.js CatalogueCache.test.js CatalogueReadReliability.test.js CataloguePage.test.js CatalogueSnapshots.test.js WorkspaceSearch.test.js Collections.test.js PlayAvailability.test.js CountryBatchFilter.test.js",
     "test:scan": "node --test ScanAccounting.test.js",
     "test:summary": "node --test MarketSummary.test.js",
     "test:country-batch": "node --test CountryBatchFilter.test.js",

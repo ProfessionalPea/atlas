@@ -406,7 +406,7 @@ const corsOptions = {
   },
   credentials: true,
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-  exposedHeaders: ["ETag", "Cache-Control", "Server-Timing"],
+  exposedHeaders: ["ETag", "Cache-Control", "Server-Timing", "Retry-After"],
   maxAge: 86400,
   allowedHeaders: [
     "Origin",

@@ -1,3 +1,4 @@
+const { readCatalogueQueries, catalogueReadError, isTransientCatalogueError } = require('./CatalogueReadReliability');
 const { countryBatchCandidates, cleanCountryCandidates } = require('./CountryBatchScope');
 const { isAndroidPackageName } = require('./AndroidPackage');
 const { createCatalogueSnapshots, expiredCatalogue } = require('./CatalogueSnapshots');
@@ -2596,6 +2597,7 @@ async function processCountryBatchLoop(pool) {
   if (countryBatchQueue.running) return;
   countryBatchQueue.running = true;
   countryBatchQueue.state = 'running';
+  let lastCountryRefresh = 0;
 
   try {
     const workerCount = Math.min(BATCH_COUNTRY_GAME_CONCURRENCY, Math.max(1, countryBatchQueue.pendingPackages.length));
@@ -2630,8 +2632,9 @@ async function processCountryBatchLoop(pool) {
             { concurrency: 10 }
           );
           countryBatchQueue.completedPackages += 1;
-          if (countryBatchQueue.completedPackages % 5 === 0) {
-            invalidatePlayOverviewCache();
+          if (Date.now() - lastCountryRefresh >= 30000) {
+            lastCountryRefresh = Date.now();
+            refreshCountryCatalogue();
           }
           countryBatchQueue.log = `[${countryBatchQueue.completedPackages}/${countryBatchQueue.totalPackages}] ${title}: Live in ${res.counts.live}/${COUNTRY_CODES.length} countries.`;
         } catch (err) {
@@ -2652,7 +2655,7 @@ async function processCountryBatchLoop(pool) {
       countryBatchQueue.state = 'cancelled';
       countryBatchQueue.running = false;
       countryBatchQueue.finishedAt = new Date().toISOString();
-      invalidatePlayOverviewCache();
+      refreshCountryCatalogue({ final: true });
       countryBatchQueue.log = `Country batch scan cancelled. Completed ${countryBatchQueue.completedPackages}/${countryBatchQueue.totalPackages} games.`;
       return;
     }
@@ -2660,7 +2663,7 @@ async function processCountryBatchLoop(pool) {
     if (countryBatchQueue.paused) {
       countryBatchQueue.state = 'paused';
       countryBatchQueue.running = false;
-      invalidatePlayOverviewCache();
+      refreshCountryCatalogue({ final: true });
       countryBatchQueue.log = `Country batch scan paused (${countryBatchQueue.completedPackages}/${countryBatchQueue.totalPackages} done, ${countryBatchQueue.pendingPackages.length} remaining).`;
       return;
     }
@@ -2670,13 +2673,13 @@ async function processCountryBatchLoop(pool) {
     countryBatchQueue.currentAppTitle = null;
     countryBatchQueue.state = 'complete';
     countryBatchQueue.finishedAt = new Date().toISOString();
-    invalidatePlayOverviewCache();
+    refreshCountryCatalogue({ final: true });
     countryBatchQueue.log = `Batch country scan complete. Scanned ${countryBatchQueue.completedPackages} games (${countryBatchQueue.skippedPackages} skipped as fresh, ${countryBatchQueue.failedPackages.length} failed).`;
   } catch (err) {
     countryBatchQueue.running = false;
     countryBatchQueue.state = 'error';
     countryBatchQueue.finishedAt = new Date().toISOString();
-    invalidatePlayOverviewCache();
+    refreshCountryCatalogue({ final: true });
     countryBatchQueue.log = `Batch country scan error: ${err.message}`;
   }
 }
@@ -2684,11 +2687,24 @@ async function processCountryBatchLoop(pool) {
 // In-memory TTL cache for /api/play/overview so repeated tab switches and page reloads respond in <5ms
 const playOverviewCache = createVersionedReadCache({ staleMs: 300_000 });
 const playSnapshots = createCatalogueSnapshots();
-const playOverviewRows = createVersionedReadCache({ maxEntries: 1 });
+const playOverviewRows = createVersionedReadCache({ maxEntries: 1, serializeInvalidations: true });
 let playCatalogueVersion = Date.now();
 const playCacheInvalidators = new Set();
 function registerPlayCacheInvalidator(fn) {
   if (typeof fn === 'function') playCacheInvalidators.add(fn);
+}
+// Country scans only change listing status and country telemetry, not account
+// memberships. Retain scoped snapshots and allow one coalesced refresh.
+function refreshCountryCatalogue({ final = false } = {}) {
+  playOverviewRows.markStale();
+  playOverviewCache.markStale();
+  playCatalogueVersion = Math.max(Date.now(), playCatalogueVersion + 1);
+  if (final) {
+    require('./WorkspaceSearch').invalidateWorkspaceSearch();
+    for (const fn of playCacheInvalidators) {
+      try { fn({ cascade: false }); } catch {}
+    }
+  }
 }
 function invalidatePlayOverviewCache(options = {}) {
   playSnapshots.invalidate();
@@ -2757,22 +2773,22 @@ function checkLookupRateLimit(req, bucket, maxPerMin) {
 let playWarmPool = null;
 let playWarmTimer = null;
 function loadPlayOverviewRows(pool, forceFresh = false) {
-  return playOverviewRows.read("raw", () => Promise.all([
-        pool.query(`
+  return playOverviewRows.read("raw", () => readCatalogueQueries([
+        () => pool.query(`
           SELECT *
           FROM play_publishers
           ORDER BY total_games DESC, total_installs DESC, publisher_name ASC
         `),
-        pool.query(`
+        () => pool.query(`
           SELECT *
           FROM play_lists
           ORDER BY id ASC
         `),
-        pool.query(`
+        () => pool.query(`
           SELECT list_id, publisher_id
           FROM play_list_publishers
         `),
-        pool.query(`
+        () => pool.query(`
           SELECT
             ag.account_id AS publisher_id,
             p.publisher_name,
@@ -2824,13 +2840,13 @@ function loadPlayOverviewRows(pool, forceFresh = false) {
           JOIN games g ON g.id = ag.game_id
           ORDER BY COALESCE(g.is_suspended, false) ASC, COALESCE(g.real_installs, g.min_installs, 0) DESC, COALESCE(g.ratings_count, 0) DESC, g.title ASC
         `),
-        pool.query(`
+        () => pool.query(`
           SELECT *
           FROM play_scan_snapshots
           ORDER BY scanned_at DESC
           LIMIT 10
         `),
-        pool.query(`
+        () => pool.query(`
           SELECT DISTINCT ON (package_name)
             id AS scan_id,
             package_name,
@@ -2844,7 +2860,7 @@ function loadPlayOverviewRows(pool, forceFresh = false) {
           WHERE status = 'complete'
           ORDER BY package_name, id DESC
         `),
-        pool.query(`
+        () => pool.query(`
           SELECT DISTINCT ON (package_name)
             package_name,
             old_value AS previous_title,
@@ -2852,16 +2868,16 @@ function loadPlayOverviewRows(pool, forceFresh = false) {
           FROM game_change_logs
           WHERE field_name = 'title'
           ORDER BY package_name, changed_at DESC
-        `).catch(() => ({ rows: [] })),
-        pool.query(`
+        `).catch(error => { if (isTransientCatalogueError(error)) throw error; return { rows: [] }; }),
+        () => pool.query(`
           SELECT package_name,
                  ARRAY_AGG(real_installs ORDER BY snapshot_date ASC) AS pts
           FROM app_install_history
           WHERE snapshot_date >= CURRENT_DATE - 7
             AND real_installs IS NOT NULL
           GROUP BY package_name
-        `).catch(() => ({ rows: [] })),
-        pool.query(`
+        `).catch(error => { if (isTransientCatalogueError(error)) throw error; return { rows: [] }; }),
+        () => pool.query(`
           SELECT
             g.id,
             g.name,
@@ -2873,7 +2889,7 @@ function loadPlayOverviewRows(pool, forceFresh = false) {
           LEFT JOIN competitors c ON gm.competitor_id = c.id
           GROUP BY g.id
           ORDER BY g.name ASC
-        `).catch(() => ({ rows: [] }))
+        `).catch(error => { if (isTransientCatalogueError(error)) throw error; return { rows: [] }; })
       ]), { fresh: forceFresh });
 }
 function schedulePlayWarmup() {
@@ -2890,7 +2906,11 @@ function registerPlayStoreRoutes({ app, pool }) {
   schedulePlayWarmup();
   // Invalidate overview cache automatically whenever any Play Store mutation runs
   app.use('/api/play', (req, res, next) => {
-    if (req.method !== 'GET' && req.method !== 'OPTIONS') {
+    const path = String(req.path || '').replace(/\/+$/, '').toLowerCase();
+    // Queue controls and link validation don't edit catalogue membership.
+    // Scan progress/finalization is invalidated by the worker after commits.
+    if (req.method !== 'GET' && req.method !== 'OPTIONS' &&
+        !['/country-queue/start', '/country-queue/control', '/validate'].includes(path)) {
       res.on('finish', () => invalidatePlayOverviewCache());
     }
     next();
@@ -3431,7 +3451,8 @@ function registerPlayStoreRoutes({ app, pool }) {
         competitorGroups,
         publishers,
         games,
-        snapshots: snapsRes.rows
+        snapshots: snapsRes.rows,
+        catalogueLoadedAt: rawRows.loadedAt
       };
       if (allowedCompIds) {
         payload.snapshots = [];
@@ -3443,8 +3464,7 @@ function registerPlayStoreRoutes({ app, pool }) {
       if (paged) return await sendCataloguePage(req, res, result, 'play', playSnapshots, scopeKey, snapshotEpoch, pool);
       res.json(result);
     } catch (err) {
-      console.error('[Play Overview Error]:', err);
-      res.status(500).json({ error: 'Failed to load Play Store intelligence overview.' });
+      return catalogueReadError(res, 'Play', pool, err);
     }
   });
 
@@ -5403,6 +5423,7 @@ module.exports = {
   syncLegacyAccountsAndCompetitors,
   registerPlayStoreRoutes,
   invalidatePlayOverviewCache,
+  refreshCountryCatalogue,
   warmPlayOverview: loadPlayOverviewRows,
   registerPlayCacheInvalidator,
   reconcileStuck404Publishers,
