@@ -1,3 +1,4 @@
+const { runScanWithDatabaseRecovery, runWithoutScanRecovery } = require('./DatabasePool');
 const { readCatalogueQueries, catalogueReadError, isTransientCatalogueError } = require('./CatalogueReadReliability');
 const { createCatalogueSnapshots, expiredCatalogue } = require('./CatalogueSnapshots');
 const { sendCataloguePage } = require('./CataloguePage');
@@ -560,7 +561,7 @@ function scheduleAmazonWarmup() {
   if (!amazonWarmPool) return;
   clearTimeout(amazonWarmTimer);
   amazonWarmTimer = setTimeout(() => {
-    void loadAmazonOverviewRows(amazonWarmPool).catch(err => console.warn('[Amazon catalogue warmup]', err.message));
+    void runWithoutScanRecovery(() => loadAmazonOverviewRows(amazonWarmPool)).catch(err => console.warn('[Amazon catalogue warmup]', err.message));
   }, 45000);
   amazonWarmTimer.unref?.();
 }
@@ -909,7 +910,7 @@ function registerAmazonRoutes({ app, pool }) {
       scanStatus: amazonScanStatus
     });
 
-    (async () => {
+    void runScanWithDatabaseRecovery({ isCancelled: () => activeAmazonScanCancelled, onWait: () => { amazonScanStatus = { ...amazonScanStatus, log: "Database unavailable. Waiting to resume scan…" }; } }, async () => {
       let savedGamesTotal = 0;
       let doneCount = 0;
       let pagesTotal = 0;
@@ -952,11 +953,14 @@ function registerAmazonRoutes({ app, pool }) {
               if ((r.status === 'blocked' || r.status === 'error' || r.status === 'skipped') && gamesCount === 0 && r.sourceUrl) {
                 failedLinks.push(r.sourceUrl);
               }
+              let saveIncomplete = false;
+              let savedForPublisher = 0;
               try {
                 let pubId = null;
                 if (r.games && r.games.length > 0) {
                   pubId = await savePublisherScanResult(pool, r);
                   savedGamesTotal += r.games.length;
+                  savedForPublisher = r.games.length;
                 } else if (r.status !== 'skipped') {
                   pubId = await savePublisherScanResult(pool, r);
                 }
@@ -971,18 +975,21 @@ function registerAmazonRoutes({ app, pool }) {
                   }
                 }
               } catch (saveErr) {
+                saveIncomplete = true;
                 console.error(`[Amazon Save Error for ${r.publisher}]:`, saveErr.message);
+                if (r.sourceUrl && !failedLinks.includes(r.sourceUrl)) failedLinks.push(r.sourceUrl);
+                Object.assign(resultsSummary[resultsSummary.length - 1], { status: 'error', statusDetail: 'Database save incomplete; retry this account.' });
               }
               amazonScanStatus = {
                 ...amazonScanStatus,
-                phase: r.status === 'blocked' ? 'blocked' : r.status === 'error' ? 'failed' : 'scanning',
+                phase: saveIncomplete ? 'failed' : r.status === 'blocked' ? 'blocked' : r.status === 'error' ? 'failed' : 'scanning',
                 completedPublishers: doneCount,
                 publisherIndex: Math.min(validTargets.length, doneCount + 1),
                 totalPagesProcessed: pagesTotal,
                 totalGamesSaved: savedGamesTotal,
                 resultsSummary: [...resultsSummary],
                 failedLinks: [...failedLinks],
-                log: `${r.status === 'complete' || gamesCount > 0 ? '' : '[Warning] '}${r.publisher} (${r.status}${r.statusDetail ? ': ' + r.statusDetail : ''}): saved ${gamesCount} games (${r.stats?.free || 0} free, ${r.stats?.paid || 0} paid).`
+                log: saveIncomplete ? `[Warning] ${r.publisher}: database save incomplete; retry this account.` : `${r.publisher} (${r.status}${r.statusDetail ? ': ' + r.statusDetail : ''}): saved ${savedForPublisher} games (${r.stats?.free || 0} free, ${r.stats?.paid || 0} paid).`
               };
               invalidateAmazonOverviewCache();
             }
@@ -1028,7 +1035,7 @@ function registerAmazonRoutes({ app, pool }) {
           log: `Amazon scan error: ${err.message} (Saved ${savedGamesTotal} games before error)`
         };
       }
-    })();
+    });
   });
 
   // Rename publisher display_name and/or update its list memberships

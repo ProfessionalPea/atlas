@@ -1,3 +1,4 @@
+const { runWithoutScanRecovery } = require('./DatabasePool');
 const { storeUpdateDate, updateWindow, matchesUpdateWindow } = require('./GameUpdateDate');
 const { allowedIds } = require('./AccessPolicy');
 const COLLECTIONS_CACHE_TTL_MS = 3 * 60 * 1000;
@@ -695,7 +696,7 @@ function scheduleCollectionsWarmup() {
   if (!collectionWarmPool) return;
   clearTimeout(collectionWarmTimer);
   collectionWarmTimer = setTimeout(() => {
-    void getCollectionsDataset(collectionWarmPool).catch(err => console.warn('[Collections warmup]', err.message));
+    void runWithoutScanRecovery(() => getCollectionsDataset(collectionWarmPool)).catch(err => console.warn('[Collections warmup]', err.message));
   }, 20000);
   collectionWarmTimer.unref?.();
 }

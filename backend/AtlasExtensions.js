@@ -1,7 +1,7 @@
 const express = require('express');
 const { allowedIds } = require('./AccessPolicy');
 const { catalogueScopeKey } = require('./VersionedReadCache');
-const { getDatabasePool } = require('./Security');
+const { getDatabasePool } = require('./DatabasePool');
 const gplayRaw = require('google-play-scraper');
 const gplay = gplayRaw.default || gplayRaw;
 const {

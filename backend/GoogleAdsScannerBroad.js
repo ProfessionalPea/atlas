@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { chromium } = require('playwright');
-const { getDatabasePool } = require('./Security');
+const { getDatabasePool } = require('./DatabasePool');
 const {
   initializeIntelligenceFeatures,
   getCreativeExtractionCache,
