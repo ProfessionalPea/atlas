@@ -1459,7 +1459,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
         <InlineGameInspector game={activeGameDrawer} publisherName={getDisplayName(activeGameDrawer.publisher_name)}
           onClose={() => { setActiveGameDrawer(null); setJumpInspection(false); }} showStats reveal />
       )}
-      {catalogueError && <div role="alert" className="text-xs text-sem-warning flex items-center gap-2">{catalogueError} <button className="underline" onClick={() => loadOverview()}>Retry</button></div>}
+      {catalogueError && <div role="alert" className="text-xs text-sem-warning flex items-center gap-2">{catalogueError} <button className="underline" onClick={() => loadOverview()}>Refresh catalogue</button></div>}
       {/* ALL / GAMES / APPS SEGMENT SWITCHER */}
       <SlidingTabs active={appTypeFilter} role="navigation" aria-label="Catalog sections" className="flex items-center gap-1 border-b border-border-subtle pb-1 -mt-1">
         <a

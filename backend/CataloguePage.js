@@ -1,3 +1,6 @@
+const { expiredCatalogue } = require('./CatalogueSnapshots');
+const { countAllCountryCandidates } = require('./CountryBatchScope');
+const { isAndroidPackageName } = require('./AndroidPackage');
 const { storeUpdateDate, updateWindow, matchesUpdateWindow } = require('./GameUpdateDate');
 // Paginate the already permission-scoped canonical catalogue. Search and all
 // filters/sorts run BEFORE slicing. The scoped snapshot stays server-side;
@@ -166,11 +169,12 @@ function batchCounts(payload, result, query, now = new Date()) {
   const window=updateWindow(days,now);
   const all=new Set(), listSet=new Set(), pub=new Set();
   for(const {row,id} of result.index.items) {
-    if(!id||suspended(row))continue;
+    if(!isAndroidPackageName(id)||suspended(row))continue;
     if(!matchesUpdateWindow(row,window))continue;
-    if(String(id).startsWith('com.'))all.add(id);
-    if(list!=='all'&&list!=='ungrouped'&&!list.startsWith('group_')&&result.visible.has(row.publisher_name))listSet.add(id);
-    if(publisher!=='all'&&row.publisher_name===publisher)pub.add(id);
+    const pkg=String(id).trim();
+    all.add(pkg);
+    if(list!=='all'&&list!=='ungrouped'&&result.visible.has(row.publisher_name))listSet.add(pkg);
+    if(publisher!=='all'&&row.publisher_name===publisher&&!result.index.publishers.get(row.publisher_name)?.is_suspended_account)pub.add(pkg);
   }
   return {all:all.size,list:listSet.size,publisher:pub.size};
 }
@@ -203,23 +207,27 @@ function csvCell(value) {
 function catalogueCsv(payload,platform,query) {
   const {matched}=makeQuery(payload,platform,query);
   const play=platform==='play';
-  const headers=play?['Display Name','Play Store Publisher','Package Name','Title','Status','Pricing','Price (USD)','Real Installs','Daily Delta','Rating','Reviews','Countries Live','Play Launch Date','First Discovered (Atlas)','URL']:
+  const headers=play?['Display Name','Play Store Publisher','Package Name','Title','Status','Pricing','Price (USD)','Real Installs','Daily Delta','Rating','Reviews','Countries Live','Play Launch Date','First Discovered (Atlas)','URL','Last Updated Date']:
     ['Display Name','Amazon Brand Name','ASIN','Title','Pricing','Price (USD)','Rating','Reviews','Amazon Release Date','First Discovered (Atlas)','URL'];
   const rows=matched.map(({row:g,display,id})=>[
     display,g.publisher_name,id,g.title,...(play?[releaseStatus(g)]:[]),g.pricing,g.price??0,
     ...(play?[g.real_installs??g.min_installs??0,g.installs_delta_1d??0]:[]),g.rating??'',g.review_count??0,
-    ...(play?[g.country_scan?g.country_scan.liveCount:'']:[]),g.release_date?String(g.release_date).slice(0,10):'',g.first_seen_at?String(g.first_seen_at).slice(0,10):'',
-    g.url||(play?'https://play.google.com/store/apps/details?id=':'https://www.amazon.com/dp/')+encodeURIComponent(id)
+    ...(play?[g.country_scan?g.country_scan.liveCount:'']:[]),(play?(g.original_release_date||g.release_date):g.release_date)?String(play?(g.original_release_date||g.release_date):g.release_date).slice(0,10):'',g.first_seen_at?String(g.first_seen_at).slice(0,10):'',
+    g.url||(play?'https://play.google.com/store/apps/details?id=':'https://www.amazon.com/dp/')+encodeURIComponent(id),...(play?[storeUpdateDate(g)||'']:[])
   ]);
   return [headers,...rows].map(row=>row.map(csvCell).join(',')).join('\r\n');
 }
-function sendCataloguePage(req,res,payload,platform) {
+async function sendCataloguePage(req,res,payload,platform,snapshots,scopeKey,epoch,pool) {
   res.set('Cache-Control','private, no-store');
   if(req.query.format==='csv') {
     res.set('Content-Type','text/csv; charset=utf-8');
     res.set('Content-Disposition','attachment; filename="atlas-'+platform+'-games.csv"');
     return res.send(catalogueCsv(payload,platform,req.query));
   }
-  return res.json(pageCatalogue(payload,platform,req.query,req.user?.role==='admin'));
+  const page=pageCatalogue(payload,platform,req.query,req.user?.role==='admin');
+  if (pool && page.pagination.batchCounts) page.pagination.batchCounts.all = await countAllCountryCandidates(pool, req.query.batchDays);
+  if (snapshots && epoch !== snapshots.epoch()) return expiredCatalogue(res);
+  snapshots?.remember(scopeKey,page.pagination.revision,payload,epoch);
+  return res.json(page);
 }
 module.exports={pageCatalogue,catalogueCsv,sendCataloguePage,makeQuery,evaluateDate,releaseStatus,batchCounts};

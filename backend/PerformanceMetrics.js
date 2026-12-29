@@ -1,6 +1,6 @@
 // Lightweight timing instrumentation for the four expensive workspace reads.
 // No query parameters, credentials, game titles, or user identifiers are logged.
-const monitored = new Set(['/play/overview', '/amazon/overview', '/summary/market-pulse', '/collections', '/competitors']);
+const monitored = new Set(['/play/overview', '/amazon/overview', '/summary/market-pulse', '/collections', '/competitors', '/workspace-search']);
 function workspaceTiming(req, res, next) {
   const route = String(req.path || '').toLowerCase().replace(/\/$/, '').replace(/^\/api/, '');
   if (req.method !== 'GET' || !monitored.has(route)) return next();

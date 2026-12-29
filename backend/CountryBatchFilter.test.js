@@ -80,3 +80,24 @@ test('a recent release, scan timestamp, or discovery date is not evidence of a r
   assert.deepEqual(filterCandidatesByUpdateWindow(rows, 7, NOW).map(row => row.package_name), ['com.old.recent']);
   assert.equal(filterCandidatesByUpdateWindow(rows, 0, NOW).length, rows.length);
 });
+test('country scanner scope rejects missing/invalid identifiers rather than scanning all',async()=>{
+  const {countryBatchCandidates}=require('./CountryBatchScope');
+  const pool={query:async()=>{throw Error('must not query');}};
+  for(const [scope,body] of [['bad',{}],['group',{}],['group',{groupId:'5x'}],['list',{listId:0}],['publisher',{publisherId:'0'}]]) {
+    assert.equal((await countryBatchCandidates(pool,scope,body)).status,400);
+  }
+  assert.equal((await countryBatchCandidates({query:async()=>({rows:[]})},'group',{groupId:5})).status,404);
+});
+test('country group SQL scopes through membership, and queue accepts all valid Android IDs',async()=>{
+  const {countryBatchCandidates,cleanCountryCandidates,countAllCountryCandidates}=require('./CountryBatchScope');
+  const samples=[{package_name:'org.studio.game'},{package_name:'game.other'},{package_name:'net.studio.game'},{package_name:'game.other'},{package_name:'invalid'}];
+  const queries=[];const pool={query:async(sql,params)=>{queries.push({sql,params});return {rows:sql.includes('COUNT(')?[{count:3}]:sql.includes('SELECT name AS name')?[{name:'Batch'}]:samples};}};
+  const result=await countryBatchCandidates(pool,'group',{groupId:5});
+  assert.equal(result.label,'Competitor batch: Batch');assert.match(queries[1].sql,/competitor_group_members/);
+  assert.match(queries[1].sql,/gm.group_id=\$1/);assert.deepEqual(queries[1].params,[5]);
+  assert.deepEqual(cleanCountryCandidates(result.rows).map(r=>r.package_name),['org.studio.game','game.other','net.studio.game']);
+  await countryBatchCandidates(pool,'all',{});
+  assert.match(queries[2].sql,/FROM games g/);assert.doesNotMatch(queries[2].sql,/com\.%/);
+  assert.equal(await countAllCountryCandidates(pool,7),3);
+  assert.match(queries[3].sql,/last_updated_date BETWEEN/);
+});

@@ -30,12 +30,12 @@ for (const [platform, register, invalidate, expectedQueries] of [
       return {rows: []};
     }};
     register({app,pool});
-    async function call(user, query = {}, etag) {
+    async function call(user, query = {}, etag, expectedStatus = 200) {
       const result = {status: 200, headers: {}};
       const res = {set(k,v){result.headers[k]=v;return this;},status(s){result.status=s;return this;},
         json(body){result.body=body;return this;},end(){return this;}};
       await handler({user,query,get(){return etag;}},res);
-      assert.equal(result.status, 200, JSON.stringify(result.body));
+      assert.equal(result.status, expectedStatus, JSON.stringify(result.body));
       return result;
     }
     const reader = ids => ({role:'view-only',permissions:{allowedCompetitorIds:ids}});
@@ -62,9 +62,14 @@ for (const [platform, register, invalidate, expectedQueries] of [
     assert.equal(otherPage.body.pagination.total,1);
     assert.equal(otherPage.body.games[0].publisher_id,22);
     assert.equal(calls,expectedQueries);
+    const continuation = {paged:'1',offset:'1',limit:'1',revision:adminPage.body.pagination.revision};
+    assert.equal((await call(admin,continuation)).body.pagination.offset,1);
+    assert.equal(calls,expectedQueries);
+    assert.equal((await call(reader([7]),continuation,undefined,409)).body.code,'ATLAS_CATALOGUE_EXPIRED');
     assert.equal((await call(admin,{fresh:'1'},all.headers.ETag)).body.games.length,2);
     assert.equal(calls,expectedQueries*2);
     invalidate();
+    assert.equal((await call(admin,continuation,undefined,409)).body.code,'ATLAS_CATALOGUE_EXPIRED');
     assert.equal((await call(reader([9]))).body.games.length,1);
     assert.equal(calls,expectedQueries*3);
   });

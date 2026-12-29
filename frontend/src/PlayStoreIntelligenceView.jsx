@@ -377,7 +377,7 @@ function PlayStoreIntelligenceView({
   useEffect(() => {
     if (isAdmin && sheetImportStatus.state !== "idle") onActivityChange?.("sheet", Boolean(sheetImportStatus.running));
   }, [isAdmin, onActivityChange, sheetImportStatus.running, sheetImportStatus.state]);
-  const [countryBatchScope, setCountryBatchScope] = useState("all"); // 'all' | 'list' | 'publisher'
+  const [countryBatchScope, setCountryBatchScope] = useState("all"); // 'all' | 'list' | 'group' | 'publisher'
   const [countryBatchSkipDays, setCountryBatchSkipDays] = useState(7);
   const [countryBatchUpdateDays, setCountryBatchUpdateDays] = useState(0); // 0 = All | 7 | 14 | 30
 
@@ -1930,7 +1930,7 @@ function PlayStoreIntelligenceView({
       if (!isAdmin) return;
       const nextScope =
         preferredScope ||
-        (selectedPublisherObj ? "publisher" : activeListObj ? "list" : "all");
+        (selectedPublisherObj ? "publisher" : activeGroupObj ? "group" : activeListObj ? "list" : "all");
       setCountryBatchScope(nextScope);
       if (dateBasis === "last_updated_date" && durationPreset === "7d") {
         setCountryBatchUpdateDays(7);
@@ -1943,7 +1943,7 @@ function PlayStoreIntelligenceView({
       }
       setShowCountryBatchModal(true);
     },
-    [isAdmin, selectedPublisherObj, activeListObj, dateBasis, durationPreset]
+    [isAdmin, selectedPublisherObj, activeListObj, activeGroupObj, dateBasis, durationPreset]
   );
 
   const countryBatchPreviewCounts = useMemo(() => {
@@ -1951,7 +1951,7 @@ function PlayStoreIntelligenceView({
     if (overview.pagination) {
       const counts = matchesQuery ? overview.pagination.batchCounts : null;
       if (!counts) return null;
-      return { ...counts, selected: counts[countryBatchScope] ?? counts.all };
+      return { ...counts, selected: counts[countryBatchScope === "group" ? "list" : countryBatchScope] ?? 0 };
     }
     const days = Number(countryBatchUpdateDays) || 0;
     let cutoffIso = null;
@@ -1977,15 +1977,15 @@ function PlayStoreIntelligenceView({
 
     for (const g of overview.games || []) {
       const pkg = String(g?.package_name || "").trim();
-      if (!pkg) continue;
+      if (!/^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+$/.test(pkg)) continue;
       if (g.is_suspended || g.release_status === "SUSPENDED") continue;
       if (cutoffIso) {
         const updatedIso = toIso(g.last_updated_date);
         if (!updatedIso || updatedIso < cutoffIso || updatedIso > todayIso) continue;
       }
-      if (pkg.startsWith("com.")) allSet.add(pkg);
-      if (activeListObj && visiblePublisherNames.has(g.publisher_name)) listSet.add(pkg);
-      if (selectedPublisherObj && g.publisher_name === selectedPublisherObj.publisher_name) {
+      allSet.add(pkg);
+      if ((activeListObj || activeGroupObj) && visiblePublisherNames.has(g.publisher_name)) listSet.add(pkg);
+      if (selectedPublisherObj && !selectedPublisherObj.is_suspended_account && g.publisher_name === selectedPublisherObj.publisher_name) {
         pubSet.add(pkg);
       }
     }
@@ -1993,7 +1993,7 @@ function PlayStoreIntelligenceView({
     const selected =
       countryBatchScope === "publisher"
         ? pubSet.size
-        : countryBatchScope === "list"
+        : (countryBatchScope === "list" || countryBatchScope === "group")
         ? listSet.size
         : allSet.size;
 
@@ -2008,7 +2008,7 @@ function PlayStoreIntelligenceView({
     countryBatchUpdateDays,
     countryBatchScope,
     overview.games, overview.pagination, matchesQuery,
-    activeListObj,
+    activeListObj, activeGroupObj,
     visiblePublisherNames,
     selectedPublisherObj
   ]);
@@ -2023,6 +2023,7 @@ function PlayStoreIntelligenceView({
       const payload = overridePayload || {
         scope: countryBatchScope,
         listId: countryBatchScope === "list" && activeListObj ? activeListObj.id : undefined,
+        groupId: countryBatchScope === "group" && activeGroupObj ? activeGroupObj.id : undefined,
         publisherId: countryBatchScope === "publisher" && selectedPublisherObj ? selectedPublisherObj.id : undefined,
         skipDays: countryBatchSkipDays,
         updatedWithinDays: countryBatchUpdateDays > 0 ? countryBatchUpdateDays : undefined,
@@ -2301,7 +2302,8 @@ function PlayStoreIntelligenceView({
       "Countries Live",
       "Play Launch Date",
       "First Discovered (Atlas)",
-      "URL"
+      "URL",
+      "Last Updated Date"
     ];
     const rows = filteredGames.map((g) => [
       `"${String(getDisplayName(g.publisher_name)).replace(/"/g, '""')}"`,
@@ -2316,9 +2318,10 @@ function PlayStoreIntelligenceView({
       g.rating ?? "",
       g.review_count ?? 0,
       g.country_scan ? g.country_scan.liveCount : "",
-      g.release_date ? String(g.release_date).slice(0, 10) : "",
+      (g.original_release_date || g.release_date) ? String(g.original_release_date || g.release_date).slice(0, 10) : "",
       g.first_seen_at ? String(g.first_seen_at).slice(0, 10) : "",
-      g.url || `https://play.google.com/store/apps/details?id=${encodeURIComponent(g.package_name)}`
+      g.url || `https://play.google.com/store/apps/details?id=${encodeURIComponent(g.package_name)}`,
+      g.last_updated_date ? String(g.last_updated_date).slice(0, 10) : ""
     ]);
     const csv = [headers.join(","), ...rows.map((r) => r.join(","))].join("\n");
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
@@ -3620,6 +3623,7 @@ function PlayStoreIntelligenceView({
             </div>
           </div>
 
+          {catalogueError && matchesQuery && <div role="alert" className="text-xs text-sem-warning">{catalogueError} <button className="underline" onClick={() => loadOverview()}>Refresh catalogue</button></div>}
           {loading || (cataloguePending && !matchesQuery) ? (
             <TableSkeleton rows={6} cols={6} />
           ) : catalogueError && !matchesQuery ? (
@@ -3730,6 +3734,7 @@ function PlayStoreIntelligenceView({
             </div>
           </div>
 
+          {catalogueError && matchesQuery && <div role="alert" className="text-xs text-sem-warning">{catalogueError} <button className="underline" onClick={() => loadOverview()}>Refresh catalogue</button></div>}
           {loading || (cataloguePending && !matchesQuery) ? (
             <TableSkeleton rows={6} cols={6} />
           ) : catalogueError && !matchesQuery ? (
@@ -3924,6 +3929,7 @@ function PlayStoreIntelligenceView({
               className="catalog-clear-action">Clear selection</button>
           </div>
         )}
+        {catalogueError && matchesQuery && <div role="alert" className="text-xs text-sem-warning flex items-center gap-2">{catalogueError} <button className="underline" onClick={() => loadOverview()}>Refresh catalogue</button></div>}
         {cataloguePending && <span className="text-xs text-text-muted" role="status">{appending ? "Loading more titles…" : "Updating catalogue results…"}</span>}
         {!loading && !cataloguePending && !catalogueError && matchesQuery && catalogueTotal === 0 && (
           <div className="py-5 text-center text-sm text-text-muted" role="status">No titles match the selected filters.</div>
@@ -5178,7 +5184,7 @@ function PlayStoreIntelligenceView({
                                 ? ` updated in last ${countryBatchUpdateDays}d`
                                 : ""
                             }`
-                          : countryBatchUpdateDays > 0 ? "Counting…" : overview.summary.uniqueGames}
+                          : "Counting…"}
                         )
                       </div>
                       <div className="text-[11px] text-text-muted">
@@ -5187,6 +5193,14 @@ function PlayStoreIntelligenceView({
                     </div>
                   </label>
 
+                  {activeGroupObj && (
+                    <label className="p-3 rounded-xl border border-border-subtle bg-input-bg/50 flex items-center gap-2.5 cursor-pointer">
+                      <input type="radio" name="cqScope" checked={countryBatchScope === "group"} onChange={() => setCountryBatchScope("group")} />
+                      <div className="font-semibold text-text-main">
+                        Competitor batch: &ldquo;{activeGroupObj.name}&rdquo; ({countryBatchPreviewCounts ? countryBatchPreviewCounts.list.toLocaleString() + " games" : "Counting…"})
+                      </div>
+                    </label>
+                  )}
                   {activeListObj && (
                     <label className="p-3 rounded-xl border border-border-subtle bg-input-bg/50 flex items-center gap-2.5 cursor-pointer">
                       <input
@@ -5203,7 +5217,7 @@ function PlayStoreIntelligenceView({
                                 ? ` updated in last ${countryBatchUpdateDays}d`
                                 : " games"
                             }`
-                          : countryBatchUpdateDays > 0 ? "Counting…" : `${activeListObj.unique_games} games`}
+                          : "Counting…"}
                         )
                       </div>
                     </label>
@@ -5225,7 +5239,7 @@ function PlayStoreIntelligenceView({
                                 ? ` updated in last ${countryBatchUpdateDays}d`
                                 : " games"
                             }`
-                          : countryBatchUpdateDays > 0 ? "Counting…" : `${selectedPublisherObj.total_games} games`}
+                          : "Counting…"}
                         )
                       </div>
                     </label>
@@ -5304,7 +5318,7 @@ function PlayStoreIntelligenceView({
                     type="button"
                     disabled={
                       countryQueueStatus.running ||
-                      (countryBatchPreviewCounts !== null && countryBatchPreviewCounts.selected === 0)
+                      !countryBatchPreviewCounts || countryBatchPreviewCounts.selected === 0
                     }
                     onClick={() => handleStartCountryQueue()}
                     className="h-9 px-4 rounded-lg bg-btn-primary hover:bg-btn-primary-hover text-btn-primary-fg text-xs font-semibold disabled:opacity-50"

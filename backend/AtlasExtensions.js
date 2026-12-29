@@ -19,13 +19,13 @@ const {
 } = require('./PlayStoreTelemetry');
 const {
   initializeAmazonStorage,
-  registerAmazonRoutes
+  registerAmazonRoutes, warmAmazonOverview
 } = require('./AmazonIntelligence');
 const {
   initializePlayStoreStorage,
   registerPlayStoreRoutes,
   invalidatePlayOverviewCache,
-  registerPlayCacheInvalidator
+  registerPlayCacheInvalidator, warmPlayOverview
 } = require('./PlayStoreIntelligence');
 const {
   initializeCompetitorGroupsStorage,
@@ -397,6 +397,10 @@ async function initialize() {
       await initializeMarketSummaryIndexes(extensionPool);
       await initializeCollectionsStorage(extensionPool);
       initialized = true;
+      // Start bounded warmup after storage exists. Stagger stores to avoid
+      // competing with first-load authentication and startup DB connections.
+      void warmPlayOverview(extensionPool).catch(e => console.warn('[Play warmup]', e.message))
+        .then(() => warmAmazonOverview(extensionPool)).catch(e => console.warn('[Amazon warmup]', e.message));
       console.log('⚡ [Atlas Intelligence] Keyword intelligence + Play telemetry + Amazon + Play Store Intelligence + Competitor Groups + Collections storage ready.');
     } catch (error) {
       initialized = false;
@@ -412,6 +416,7 @@ const originalListen = express.application.listen;
 express.application.listen = function atlasExtensionListen(...args) {
   if (!registered) {
     registered = true;
+    this.get('/api/workspace-search', require('./WorkspaceSearch').createWorkspaceSearch(extensionPool));
     registerIntelligenceRoutes({ app: this, pool: extensionPool, gplay });
     registerPlayTelemetryRoutes({ app: this, pool: extensionPool });
     registerAmazonRoutes({ app: this, pool: extensionPool });

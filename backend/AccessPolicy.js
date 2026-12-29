@@ -12,7 +12,7 @@ const readerRoutes = [
   ['automated', /^\/lists$/],
   // Used by global search and the shared catalog navigation. Their handlers
   // apply competitor scope, even for accounts with no explicit tab restrictions.
-  [null, /^\/(?:stats|competitors|saved-competitors|suspended-games|trending|competitor-history|competitor-groups)$/]
+  [null, /^\/(?:stats|competitors|saved-competitors|suspended-games|trending|competitor-history|competitor-groups|workspace-search)$/]
 ];
 function canonicalPath(path) {
   return String(path || '').toLowerCase().replace(/\/+$/, '') || '/';
