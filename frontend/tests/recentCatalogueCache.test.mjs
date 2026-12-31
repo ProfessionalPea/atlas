@@ -1,0 +1,23 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {setCacheScope, rememberRecentCataloguePage, getRecentCataloguePage, clearRecentCataloguePages} from "../src/lib/atlasCache.js";
+test("exact-page cache is scoped, bounded and invalidated on new revision",()=>{
+  setCacheScope("session-a");
+  const result=(revision)=>({games:[{title:"game"}],pagination:{offset:0,revision}});
+  rememberRecentCataloguePage("play","query=a",result("v1"));
+  assert.ok(getRecentCataloguePage("play","query=a"));
+  assert.equal(getRecentCataloguePage("play","query=b"),null);
+  assert.equal(getRecentCataloguePage("amazon","query=a"),null);
+  rememberRecentCataloguePage("play","query=b",result("v2"));
+  assert.equal(getRecentCataloguePage("play","query=a"),null);
+  assert.ok(getRecentCataloguePage("play","query=b"));
+  for(let n=0;n<20;n++)rememberRecentCataloguePage("play","query="+n,result("v2"));
+  assert.equal(getRecentCataloguePage("play","query=0"),null);
+  assert.ok(getRecentCataloguePage("play","query=19"));
+  setCacheScope("session-b");
+  assert.equal(getRecentCataloguePage("play","query=19"),null);
+  rememberRecentCataloguePage("play","query=19",result("v3"));
+  clearRecentCataloguePages("play");
+  assert.equal(getRecentCataloguePage("play","query=19"),null);
+  setCacheScope(null);
+});

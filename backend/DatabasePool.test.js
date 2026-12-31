@@ -144,3 +144,20 @@ test('shared reads and timed optional operations do not inherit background scan 
   assert.equal(waiting,0);
   await f.pool.end();
 });
+
+test('background scan checkouts leave two foreground slots available', async () => {
+  const {runBackgroundDatabaseWork}=require('./DatabasePool');
+  const f=fixture();
+  await f.pool.query('SELECT warm');
+  const clients=await Promise.all(Array.from({length:3},()=>runBackgroundDatabaseWork(()=>f.pool.connect())));
+  let queued=false;
+  const fourth=runBackgroundDatabaseWork(()=>f.pool.connect()).then(c=>{queued=true;return c;});
+  await new Promise(r=>setImmediate(r));
+  assert.equal(queued,false);
+  const foreground=await f.pool.connect();
+  foreground.release();
+  clients[0].release();
+  (await fourth).release();
+  clients.slice(1).forEach(c=>c.release());
+  await f.pool.end();
+});

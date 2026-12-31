@@ -1,4 +1,4 @@
-const { runWithoutScanRecovery } = require('./DatabasePool');
+const { runWithoutScanRecovery, runBackgroundDatabaseWork } = require('./DatabasePool');
 const { storeUpdateDate, updateWindow, matchesUpdateWindow } = require('./GameUpdateDate');
 const { allowedIds } = require('./AccessPolicy');
 const COLLECTIONS_CACHE_TTL_MS = 3 * 60 * 1000;
@@ -19,9 +19,10 @@ const APP_CATEGORIES = new Set([
 
 const KEY_MARKETS = ['US', 'IN', 'GB', 'DE', 'JP'];
 
-function invalidateCollectionsCache() {
+function invalidateCollectionsCache({ dataOnly = false } = {}) {
   collectionsVersion = Math.max(Date.now(), collectionsVersion + 1);
-  datasetCache = { expiresAt: 0, data: null, inflight: null };
+  if (dataOnly) datasetCache.expiresAt = 0;
+  else datasetCache = { expiresAt: 0, data: null, inflight: null };
   scheduleCollectionsWarmup();
 }
 
@@ -668,7 +669,7 @@ async function getCollectionsDataset(pool, forceFresh = false) {
     return datasetCache.data;
   }
   if (!forceFresh && datasetCache.data) {
-    if (!datasetCache.inflight) void getCollectionsDataset(pool, true).catch(() => {});
+    if (!datasetCache.inflight) void runBackgroundDatabaseWork(() => getCollectionsDataset(pool, true)).catch(() => {});
     return datasetCache.data;
   }
   if (datasetCache.inflight) return datasetCache.inflight;
@@ -696,7 +697,7 @@ function scheduleCollectionsWarmup() {
   if (!collectionWarmPool) return;
   clearTimeout(collectionWarmTimer);
   collectionWarmTimer = setTimeout(() => {
-    void runWithoutScanRecovery(() => getCollectionsDataset(collectionWarmPool)).catch(err => console.warn('[Collections warmup]', err.message));
+    void runBackgroundDatabaseWork(() => runWithoutScanRecovery(() => getCollectionsDataset(collectionWarmPool))).catch(err => console.warn('[Collections warmup]', err.message));
   }, 20000);
   collectionWarmTimer.unref?.();
 }

@@ -25,7 +25,7 @@ const {
   initializePlayStoreStorage,
   registerPlayStoreRoutes,
   invalidatePlayOverviewCache,
-  registerPlayCacheInvalidator, warmPlayOverview
+  registerPlayCacheInvalidator, warmPlayOverview, refreshCountryCatalogue
 } = require('./PlayStoreIntelligence');
 const {
   initializeCompetitorGroupsStorage,
@@ -77,20 +77,20 @@ if (!express.application[SCAN_STATUS_BRIDGE]) {
       invalidatePlayOverviewCache({ cascade: false });
     }
     if (typeof invalidateMarketSummaryCache === 'function') {
-      invalidateMarketSummaryCache();
+      invalidateMarketSummaryCache({dataOnly: options.dataOnly === true});
     }
     if (typeof invalidateCollectionsCache === 'function') {
-      invalidateCollectionsCache();
+      invalidateCollectionsCache({dataOnly: options.dataOnly === true});
     }
   }
 
   if (typeof registerPlayCacheInvalidator === 'function') {
-    registerPlayCacheInvalidator(() => {
-      invalidateDirectoryCache({ cascade: false });
+    registerPlayCacheInvalidator(options => {
+      invalidateDirectoryCache({ cascade: false, dataOnly: options?.dataOnly === true });
     });
   }
   if (typeof registerTelemetryCacheInvalidator === 'function') {
-    registerTelemetryCacheInvalidator(() => invalidateDirectoryCache());
+    registerTelemetryCacheInvalidator(packageName => refreshCountryCatalogue({ packages: packageName ? [packageName] : null, final: true }));
   }
   express.application[Symbol.for('atlas.invalidateDirectoryCache')] = invalidateDirectoryCache;
 

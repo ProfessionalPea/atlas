@@ -487,7 +487,7 @@ if (fs.existsSync(frontendDist)) {
 // Public health check
 app.get("/api/health", (_req, res) => {
   const { database, lastVerifiedAt } = pool.snapshot();
-  res.set("Cache-Control", "no-store").json({ status: database === "online" ? "ok" : "degraded", database, lastVerifiedAt });
+  res.set("Cache-Control", "no-store").json({ status: ["online", "busy"].includes(database) ? "ok" : "degraded", database, lastVerifiedAt });
 });
 
 // Login route (Public)

@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { registerPlayStoreRoutes, invalidatePlayOverviewCache, refreshCountryCatalogue } = require('./PlayStoreIntelligence');
+const { registerPlayStoreRoutes, invalidatePlayOverviewCache, refreshCountryCatalogue, refreshPlayPublisherCatalogue } = require('./PlayStoreIntelligence');
 const { registerAmazonRoutes, invalidateAmazonOverviewCache } = require('./AmazonIntelligence');
 
 for (const [platform, register, invalidate, expectedQueries] of [
@@ -9,7 +9,7 @@ for (const [platform, register, invalidate, expectedQueries] of [
 ]) {
   test(platform + ': concurrent admin and scoped catalogues share raw reads, never scope-specific results', async () => {
     invalidate();
-    let handler, calls = 0;
+    let handler, calls = 0, fullGameReads = 0, deltaGameReads = 0;
     const noop = () => {};
     const app = { locals: {}, use: noop, post: noop, put: noop, delete: noop, patch: noop,
       get(path, fn) { if (path === '/api/' + platform + '/overview') handler = fn; } };
@@ -19,10 +19,13 @@ for (const [platform, register, invalidate, expectedQueries] of [
     const games = pubs.map(p => ({id: p.id, publisher_id: p.id, publisher_name: p.publisher_name,
       title: 'Example ' + p.id, package_name: 'com.example.game' + p.id, asin: 'asin' + p.id}));
     const groups = [{id: 123, name: 'Group', competitor_ids: [7,9], competitor_names: ['First','Second']}];
-    const pool = {async query(sql) {
+    const pool = {async query(sql, args = []) {
       calls++;
       if (sql.includes('FROM competitor_groups')) return {rows: groups};
-      if (sql.includes('FROM account_games') || sql.includes('FROM amazon_games')) return {rows: games};
+      if (sql.includes('FROM account_games') || sql.includes('FROM amazon_games')) {
+        if (args.length) { deltaGameReads++; return {rows: games.filter(g => args[0].includes(g.publisher_id))}; }
+        fullGameReads++; return {rows: games};
+      }
       if (sql.includes('FROM ' + platform + '_list_publishers')) return {rows: memberships};
       if (sql.includes('FROM ' + platform + '_publishers')) return {rows: pubs};
       if (sql.includes('FROM ' + platform + '_lists')) return {rows: lists};
@@ -77,5 +80,17 @@ for (const [platform, register, invalidate, expectedQueries] of [
     assert.equal((await call(admin,continuation,undefined,409)).body.code,'ATLAS_CATALOGUE_EXPIRED');
     assert.equal((await call(reader([9]))).body.games.length,1);
     assert.equal(calls,expectedQueries*3);
+    if (platform === 'play') {
+      games.push({id: 33, publisher_id: 11, publisher_name: 'One', title:'New game', package_name:'org.new.game'});
+      refreshPlayPublisherCatalogue([11]);
+      const beforeFull = fullGameReads;
+      const next = await call(admin,{paged:'1',fresh:'1',scanRefresh:'1',q:'org.new.game'});
+      assert.equal(next.body.pagination.total,1);
+      assert.equal(next.body.games[0].package_name,'org.new.game');
+      assert.equal(fullGameReads,beforeFull);
+      assert.equal(deltaGameReads,1);
+      const untouched = await call(reader([9]),{paged:'1',fresh:'1',scanRefresh:'1',q:'Example 22'});
+      assert.equal(untouched.body.pagination.total,1);
+    }
   });
 }

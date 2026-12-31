@@ -1,4 +1,5 @@
-const { runScanWithDatabaseRecovery, runWithoutScanRecovery } = require('./DatabasePool');
+const { createResidentCatalogue, replaceRows, amazonOrder } = require('./ResidentCatalogue');
+const { runScanWithDatabaseRecovery, runWithoutScanRecovery, runBackgroundDatabaseWork } = require('./DatabasePool');
 const { readCatalogueQueries, catalogueReadError, isTransientCatalogueError } = require('./CatalogueReadReliability');
 const { createCatalogueSnapshots, expiredCatalogue } = require('./CatalogueSnapshots');
 const { sendCataloguePage } = require('./CataloguePage');
@@ -500,9 +501,9 @@ function parseInputLinks(raw) {
 }
 
 // In-memory TTL cache for /api/amazon/overview so repeated tab switches and page reloads respond in <5ms
-const amazonOverviewCache = createVersionedReadCache({ staleMs: 300_000 });
+const amazonOverviewCache = createVersionedReadCache({ ttlMs: 180_000, staleMs: 300_000, runBackground: runBackgroundDatabaseWork });
 const amazonSnapshots = createCatalogueSnapshots();
-const amazonOverviewRows = createVersionedReadCache({ maxEntries: 1, serializeInvalidations: true });
+const amazonOverviewRows = createResidentCatalogue();
 let amazonCatalogueVersion = Date.now();
 function invalidateAmazonOverviewCache() {
   amazonSnapshots.invalidate();
@@ -513,20 +514,29 @@ function invalidateAmazonOverviewCache() {
   amazonCatalogueVersion = Math.max(Date.now(), amazonCatalogueVersion + 1);
 }
 
+function refreshAmazonCatalogue(ids) {
+  amazonOverviewRows.markDirty(ids);
+  amazonOverviewCache.markStale();
+  amazonCatalogueVersion = Math.max(Date.now(), amazonCatalogueVersion + 1);
+  scheduleAmazonWarmup();
+  require('./WorkspaceSearch').invalidateWorkspaceSearch();
+}
 let amazonWarmPool = null;
 let amazonWarmTimer = null;
 function loadAmazonOverviewRows(pool, forceFresh = false) {
-  return amazonOverviewRows.read("raw", () => readCatalogueQueries([
+  return amazonOverviewRows.read(async (previous, ids) => {
+    const tasks = [
         () => pool.query(`
           SELECT *
           FROM amazon_publishers
           ORDER BY total_games DESC, publisher_name ASC
         `),
-        () => pool.query(`
+        (ids) => pool.query(`
           SELECT *
           FROM amazon_games
+          ${ids ? 'WHERE publisher_id = ANY($1::int[])' : ''}
           ORDER BY COALESCE(review_count, 0) DESC, COALESCE(price, 0) DESC, title ASC
-        `),
+        `, ids ? [ids] : []),
         () => pool.query(`
           SELECT *
           FROM amazon_scan_snapshots
@@ -555,14 +565,19 @@ function loadAmazonOverviewRows(pool, forceFresh = false) {
           GROUP BY g.id
           ORDER BY g.name ASC
         `).catch(error => { if (isTransientCatalogueError(error)) throw error; return { rows: [] }; })
-      ]), { fresh: forceFresh });
+      ];
+    if (!previous || !ids) return readCatalogueQueries(tasks, 2);
+    const [pubs, games, snaps] = await readCatalogueQueries([tasks[0], () => tasks[1](ids), tasks[2]], 2);
+    return Object.assign([pubs, replaceRows(previous[1], games, ids, g => g.publisher_id, amazonOrder), snaps, ...previous.slice(3)], { loadedAt: Date.now() });
+  }, { fresh: forceFresh });
 }
 function scheduleAmazonWarmup() {
   if (!amazonWarmPool) return;
-  clearTimeout(amazonWarmTimer);
+  if (amazonWarmTimer) return;
   amazonWarmTimer = setTimeout(() => {
-    void runWithoutScanRecovery(() => loadAmazonOverviewRows(amazonWarmPool)).catch(err => console.warn('[Amazon catalogue warmup]', err.message));
-  }, 45000);
+    amazonWarmTimer = null;
+    void runBackgroundDatabaseWork(() => runWithoutScanRecovery(() => loadAmazonOverviewRows(amazonWarmPool))).catch(err => console.warn('[Amazon catalogue warmup]', err.message));
+  }, 10000);
   amazonWarmTimer.unref?.();
 }
 
@@ -571,7 +586,7 @@ function registerAmazonRoutes({ app, pool }) {
   scheduleAmazonWarmup();
   // Invalidate overview cache automatically whenever any Amazon mutation runs
   app.use('/api/amazon', (req, res, next) => {
-    if (req.method !== 'GET' && req.method !== 'OPTIONS') {
+    if (req.method !== 'GET' && req.method !== 'OPTIONS' && !['/validate','/cancel-scan','/scan'].includes(String(req.path || '').replace(/\/+$/, ''))) {
       res.on('finish', () => invalidateAmazonOverviewCache());
     }
     next();
@@ -619,7 +634,7 @@ function registerAmazonRoutes({ app, pool }) {
         return await sendCataloguePage(req, res, snapshot, 'amazon', amazonSnapshots, scopeKey, snapshotEpoch);
       }
       const result = await amazonOverviewCache.read(scopeKey, async () => {
-      const rawRows = await loadAmazonOverviewRows(pool, forceFresh);
+      const rawRows = await loadAmazonOverviewRows(pool, forceFresh && req.query?.scanRefresh !== "1");
       const [pubsRes, gamesRes, snapsRes, listsRes, membershipsRes, groupsRes] = rawRows.map(result => ({ ...result }));
 
       const scopedRows = scopeCatalogRows(allowedCompIds, listsRes.rows, membershipsRes.rows, pubsRes.rows, gamesRes.rows);
@@ -765,7 +780,7 @@ function registerAmazonRoutes({ app, pool }) {
       }
       return basePayload;
       }, { fresh: forceFresh, allowStale: paged && req.query.format !== 'csv' });
-      if (paged && snapshotEpoch !== amazonSnapshots.epoch()) return expiredCatalogue(res);
+      if (snapshotEpoch !== amazonSnapshots.epoch()) return expiredCatalogue(res);
       if (paged) return await sendCataloguePage(req, res, result, 'amazon', amazonSnapshots, scopeKey, snapshotEpoch);
       res.json(result);
     } catch (err) {
@@ -901,6 +916,7 @@ function registerAmazonRoutes({ app, pool }) {
       log: `Starting Amazon ${modeLabel} scan for ${validTargets.length} publisher(s)...`
     };
 
+    if (createdList) refreshAmazonCatalogue(null);
     res.json({
       status: 'initiated',
       totalPublishers: validTargets.length,
@@ -916,6 +932,13 @@ function registerAmazonRoutes({ app, pool }) {
       let pagesTotal = 0;
       const resultsSummary = [];
       const failedLinks = [];
+      const dirty = new Set();
+      let full = false, lastRefresh = Date.now();
+      const flush = (final = false) => {
+        if (!final && dirty.size < 20 && Date.now() - lastRefresh < 30000) return;
+        if (full || dirty.size) refreshAmazonCatalogue(full || targetListIds.size ? null : [...dirty]);
+        full = false; dirty.clear(); lastRefresh = Date.now();
+      };
       try {
         await scanPublishers(
           validTargets.map((t) => t.normalizedUrl),
@@ -955,8 +978,8 @@ function registerAmazonRoutes({ app, pool }) {
               }
               let saveIncomplete = false;
               let savedForPublisher = 0;
+              let pubId = null;
               try {
-                let pubId = null;
                 if (r.games && r.games.length > 0) {
                   pubId = await savePublisherScanResult(pool, r);
                   savedGamesTotal += r.games.length;
@@ -991,7 +1014,8 @@ function registerAmazonRoutes({ app, pool }) {
                 failedLinks: [...failedLinks],
                 log: saveIncomplete ? `[Warning] ${r.publisher}: database save incomplete; retry this account.` : `${r.publisher} (${r.status}${r.statusDetail ? ': ' + r.statusDetail : ''}): saved ${savedForPublisher} games (${r.stats?.free || 0} free, ${r.stats?.paid || 0} paid).`
               };
-              invalidateAmazonOverviewCache();
+              if (pubId) dirty.add(Number(pubId)); else if (saveIncomplete) full = true;
+              flush();
             }
           }
         );
@@ -1022,8 +1046,9 @@ function registerAmazonRoutes({ app, pool }) {
                 : `Amazon scan complete. Synchronized ${savedGamesTotal} games across ${doneCount} publisher(s).`
           };
         }
-        invalidateAmazonOverviewCache();
+        flush(true);
       } catch (err) {
+        flush(true);
         console.error('[Amazon Batch Scan Error]:', err);
         amazonScanStatus = {
           ...amazonScanStatus,

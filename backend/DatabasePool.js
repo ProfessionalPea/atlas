@@ -3,6 +3,8 @@ const { AsyncLocalStorage } = require('node:async_hooks');
 const { createDatabaseConfig, isProduction } = require('./Security');
 
 const scanContext = new AsyncLocalStorage();
+const backgroundContext = new AsyncLocalStorage();
+const runBackgroundDatabaseWork = fn => backgroundContext.run(true, fn);
 const NETWORK_CODES = new Set(['ATLAS_DB_UNAVAILABLE','ETIMEDOUT','ECONNREFUSED','ECONNRESET','EPIPE','ENETUNREACH','EHOSTUNREACH','EAI_AGAIN','ENOTFOUND','57P01','57P02','57P03']);
 function isConnectivityError(error) {
   if (!error) return false;
@@ -45,7 +47,7 @@ function poolOptions(config, env = process.env) {
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 // Only waits BEFORE dispatching SQL. Never retries arbitrary SQL or a transaction.
 function runScanWithDatabaseRecovery(options, fn) {
-  return scanContext.run({ waitMs: 120000, ...options }, fn);
+  return runBackgroundDatabaseWork(() => scanContext.run({ waitMs: 120000, ...options }, fn));
 }
 function runWithoutScanRecovery(fn) { return scanContext.exit(fn); }
 function createResilientPool(configs, {
@@ -55,6 +57,30 @@ function createResilientPool(configs, {
   let active = null, selecting = null, nextAttempt = 0, closed = false, probing = null, monitor = null;
   let health = { database: 'checking', mode: null, lastVerifiedAt: null, latencyMs: null };
   const draining = new Set();
+  // Reserve capacity for interactive requests even when a scan fans out.
+  const backgroundLimit = Math.max(1, Math.min(...configs.map(c => c.options.max || 5)) - 2);
+  let backgroundCount = 0;
+  const backgroundQueue = [];
+  function drainBackground() {
+    while (backgroundQueue.length && backgroundCount < backgroundLimit) {
+      const waiter = backgroundQueue.shift();
+      if (closed) { waiter.reject(new Error('Database pool is closed.')); continue; }
+      backgroundCount++;
+      waiter.resolve();
+    }
+  }
+  async function backgroundLease() {
+    if (closed) throw new Error('Database pool is closed.');
+    await new Promise((resolve, reject) => { backgroundQueue.push({resolve,reject}); drainBackground(); });
+    let released = false;
+    return () => { if (!released) { released = true; backgroundCount--; drainBackground(); } };
+  }
+  function busy() {
+    return Boolean(active && (active.pool.waitingCount > 0 || (active.pool.totalCount >= active.options.max && active.pool.idleCount === 0)));
+  }
+  function snapshot() {
+    return { ...health, database: health.database === 'online' && busy() ? 'busy' : health.database };
+  }
   const update = (database, extra = {}) => { health = { ...health, database, ...extra }; };
   function unavailable(error) {
     const result = new Error('Database connection temporarily unavailable. Please retry.');
@@ -151,7 +177,7 @@ function createResilientPool(configs, {
       throw unavailable(error);
     }
   }
-  async function connect() {
+  async function connectRecovering() {
     const context = scanContext.getStore();
     const started = now();
     let notified = false;
@@ -168,6 +194,17 @@ function createResilientPool(configs, {
         if (context.isCancelled?.()) throw error;
       }
     }
+  }
+  async function connect() {
+    const releaseLease = backgroundContext.getStore() ? await backgroundLease() : null;
+    try {
+      const client = await connectRecovering();
+      if (releaseLease) {
+        const release = client.release;
+        client.release = function(error) { try { return release.call(client, error); } finally { releaseLease(); } };
+      }
+      return client;
+    } catch (error) { releaseLease?.(); throw error; }
   }
   async function query(...args) {
     const client = await connect();
@@ -187,8 +224,8 @@ function createResilientPool(configs, {
     if (probing) return probing;
     probing = (async () => {
       // Do not compete with a busy pool merely to update the status indicator.
-      if (active?.pool.waitingCount > 0 || (active && active.pool.totalCount >= active.options.max && active.pool.idleCount === 0)) {
-        if (health.lastVerifiedAt && now() - Date.parse(health.lastVerifiedAt) < 60000) return health;
+      if (busy()) {
+        if (health.lastVerifiedAt && now() - Date.parse(health.lastVerifiedAt) < 60000) return snapshot();
         update('checking');
         return health;
       }
@@ -203,7 +240,7 @@ function createResilientPool(configs, {
   }
   return {
     connect, query, probe,
-    snapshot: () => ({ ...health }),
+    snapshot,
     startMonitor() {
       if (monitor || closed) return;
       // The monitor is a single process-wide read, independent of browser polling.
@@ -216,6 +253,7 @@ function createResilientPool(configs, {
     get waitingCount() { return active?.pool.waitingCount || 0; },
     async end() {
       closed = true;
+      for (const waiter of backgroundQueue.splice(0)) waiter.reject(new Error('Database pool is closed.'));
       if (monitor) clearInterval(monitor);
       if (selecting) await selecting.catch(() => {});
       if (active) { retire(active.pool); active = null; }
@@ -232,4 +270,4 @@ function getDatabasePool() {
   }
   return sharedPool;
 }
-module.exports = { getDatabasePool, createResilientPool, poolOptions, isConnectivityError, runScanWithDatabaseRecovery, runWithoutScanRecovery };
+module.exports = { getDatabasePool, createResilientPool, poolOptions, isConnectivityError, runScanWithDatabaseRecovery, runWithoutScanRecovery, runBackgroundDatabaseWork };

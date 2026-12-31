@@ -44,3 +44,17 @@ test('an expired auth cache does not silently grant access on database failure',
   unavailable=false;
   assert.equal((await store.resolve(token)).id,7);
 });
+
+test('concurrent expired cache checks share one database auth lookup without extending TTL',async()=>{
+  let time=0,calls=0,resolveLookup;
+  const pool={query:async sql=>{if(sql.startsWith('INSERT'))return {};calls++;return new Promise(r=>resolveLookup=r);}};
+  const store=createSessionStore(pool,{now:()=>time});
+  const {token}=await store.create({id:7,role:'admin'});
+  const requests=Array.from({length:8},()=>store.resolve(token));
+  await new Promise(r=>setImmediate(r));assert.equal(calls,1);
+  resolveLookup({rows:[{id:7,expires_at:new Date(100000)}]});
+  assert.deepEqual((await Promise.all(requests)).map(r=>r.id),Array(8).fill(7));
+  time=5001;
+  const next=store.resolve(token);await new Promise(r=>setImmediate(r));assert.equal(calls,2);
+  resolveLookup({rows:[]});assert.equal(await next,null);
+});

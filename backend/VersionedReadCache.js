@@ -1,6 +1,6 @@
 // Server-only, bounded read cache. Older generations can never populate
 // the cache after a hard mutation. Large reads optionally drain before retry.
-function createVersionedReadCache({ ttlMs = 90_000, maxEntries = 8, staleMs = 0, serializeInvalidations = false, retryDelayMs = 5000, now = Date.now } = {}) {
+function createVersionedReadCache({ ttlMs = 90_000, maxEntries = 8, staleMs = 0, serializeInvalidations = false, retryDelayMs = 5000, runBackground = fn => fn(), now = Date.now } = {}) {
   let generation = 0, dataGeneration = 0;
   const entries = new Map();
   const pending = new Map();
@@ -37,7 +37,7 @@ function createVersionedReadCache({ ttlMs = 90_000, maxEntries = 8, staleMs = 0,
     if (serveStale && entry.retryAt > now()) return entry.value;
     const startedGeneration = generation;
     const startedDataGeneration = dataGeneration;
-    const work = Promise.resolve().then(loader).then(value => {
+    const work = Promise.resolve().then(() => serveStale ? runBackground(loader) : loader()).then(value => {
       if (startedGeneration === generation) {
         entries.delete(key);
         entries.set(key, { value, expiresAt: now() + (startedDataGeneration === dataGeneration ? ttlMs : Math.min(ttlMs, 5000)) });
