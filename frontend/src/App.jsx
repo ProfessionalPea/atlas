@@ -883,7 +883,7 @@ function App() {
   const [systemHealth, setSystemHealth] = useState({ reachable: null, database: "checking" });
   const isNodeOnline = systemHealth.reachable !== false;
   const databaseUnavailable = systemHealth.reachable === true && ["unavailable", "degraded"].includes(systemHealth.database);
-  const systemStatusLabel = !isNodeOnline ? "Backend offline" : databaseUnavailable ? "Database reconnecting" : systemHealth.database === "online" ? "System online" : systemHealth.reachable ? "Backend online · checking database" : "Checking connection";
+  const systemStatusLabel = !isNodeOnline ? "Backend offline" : databaseUnavailable ? "Database reconnecting" : systemHealth.database === "busy" ? "Database busy" : systemHealth.database === "online" ? "System online" : systemHealth.reachable ? "Backend online · checking database" : "Checking connection";
   const systemStatusColor = !isNodeOnline ? "bg-sem-danger" : systemHealth.database === "online" ? "bg-sem-success" : "bg-sem-warning";
 
   const [theme, setTheme] = useState(readTheme);
@@ -1042,9 +1042,9 @@ function App() {
         });
         if (!response.ok) throw new Error("Health unavailable");
         const result = await response.json();
-        const database = ["online", "checking", "degraded", "unavailable"].includes(result.database) ? result.database : "checking";
+        const database = ["online", "busy", "checking", "degraded", "unavailable"].includes(result.database) ? result.database : "checking";
         if (!stopped) setSystemHealth({ reachable: true, database });
-        if (database !== "online") interval = 8000;
+        if (!["online", "busy"].includes(database)) interval = 8000;
       } catch {
         if (!stopped) setSystemHealth({ reachable: false, database: "checking" });
         interval = 10000;

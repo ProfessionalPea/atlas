@@ -529,7 +529,7 @@ function PlayStoreIntelligenceView({
           const scanJustFinished = wasScanRunningRef.current && !st.running;
           wasScanRunningRef.current = Boolean(st.running);
           if (scanJustFinished) {
-            void loadOverview({ fresh: true });
+            void loadOverview({ fresh: true, scanRefresh: true });
           }
           setScanStatus(st);
 
@@ -538,7 +538,7 @@ function PlayStoreIntelligenceView({
           const queueJustFinished = wasQueueRunningRef.current && !cq.running;
           wasQueueRunningRef.current = Boolean(cq.running);
           if (queueJustFinished && !scanJustFinished) {
-            void loadOverview({ fresh: true });
+            void loadOverview({ fresh: true, scanRefresh: true });
           }
           setCountryQueueStatus(cq);
           onActivityChange?.("play", Boolean(st.running || cq.running || cq.paused));
@@ -663,7 +663,7 @@ function PlayStoreIntelligenceView({
             }
           } else if (nextStatus.phase === "scanning" && Date.now() - lastSheetOverviewSyncRef.current >= 20000) {
             lastSheetOverviewSyncRef.current = Date.now();
-            void loadOverview({ fresh: true });
+            void loadOverview();
           }
         }
       } catch {
@@ -2847,7 +2847,9 @@ function PlayStoreIntelligenceView({
             state={scanStatus.state}
             title={
               scanStatus.running
-                ? `Scanning ${scanStatus.currentPublisher || "..."} (${scanStatus.completedPublishers || 0}/${scanStatus.totalPublishers || 1} completed)`
+                ? scanStatus.phase === "retrying"
+                  ? `Recovering failed accounts · ${scanStatus.currentPublisher || "Google Play"}`
+                  : `Scanning ${scanStatus.currentPublisher || "..."} (${scanStatus.completedPublishers || 0}/${scanStatus.totalPublishers || 1} completed)`
                 : scanStatus.state === "cancelled"
                 ? "Scan Aborted · Partial Results Saved"
                 : scanStatus.state === "error"
@@ -2870,6 +2872,7 @@ function PlayStoreIntelligenceView({
                 ? scanStatus.failedLinks.length
                 : 0
             }
+            failedDetails={Array.isArray(scanStatus.failedDetails) ? scanStatus.failedDetails : []}
             onDismiss={!scanStatus.running ? () => dismissPlayScanBanner(playScanBannerKey) : undefined}
           />
         )}

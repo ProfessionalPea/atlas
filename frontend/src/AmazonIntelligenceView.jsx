@@ -430,7 +430,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
           if (scanJustFinished || midScanReady) {
             lastCompletedPublishersRef.current = completedNow;
             lastMidScanRefreshAtRef.current = Date.now();
-            loadOverview();
+            loadOverview(scanJustFinished ? { fresh: true, scanRefresh: true } : {});
           } else if (st.running && completedNow > lastCompletedPublishersRef.current) {
             lastCompletedPublishersRef.current = completedNow;
           } else if (!st.running) {

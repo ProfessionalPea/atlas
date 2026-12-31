@@ -43,8 +43,12 @@ async function initializeSessions(pool){
   await pool.query('DELETE FROM atlas_sessions WHERE expires_at <= now()');
 }
 function createSessionStore(pool,{now=Date.now,cacheMs=5000,capacity=1000}={}){
-  const cache=new Map();
-  function evictUser(id){for(const [key,e] of cache)if(Number(e.row.id)===Number(id))cache.delete(key);}
+  const cache=new Map(), pending=new Map();
+  let generation=0;
+  function evictUser(id){
+    generation++; pending.clear();
+    for(const [key,e] of cache)if(Number(e.row.id)===Number(id))cache.delete(key);
+  }
   async function create(user){
     const token=sessionToken(), hash=sha(token);
     const ttl=user.role==='admin'?24*60*60*1000:7*24*60*60*1000;
@@ -55,16 +59,30 @@ function createSessionStore(pool,{now=Date.now,cacheMs=5000,capacity=1000}={}){
     if(!TOKEN_RE.test(token||''))return null;
     const hash=sha(token), hit=cache.get(hash), time=now();
     if(hit&&hit.until>time)return hit.row;
-    const {rows}=await pool.query(`SELECT u.id,u.username,u.role,u.is_active,u.token_version,u.allowed_tabs,u.allowed_competitor_ids,u.can_lookup_save,
-      s.expires_at FROM atlas_sessions s JOIN users u ON u.id=s.user_id
-      WHERE s.token_hash=$1 AND s.expires_at>now() AND u.is_active AND u.token_version=s.token_version`,[hash]);
-    const row=rows[0];
-    if(!row){cache.delete(hash);return null;}
-    if(cache.size>=capacity)cache.delete(cache.keys().next().value);
-    cache.set(hash,{row,until:Math.min(time+cacheMs,new Date(row.expires_at).getTime())});
-    return row;
+    const existing=pending.get(hash);
+    if(existing)return existing;
+    const epoch=generation;
+    const work=(async()=>{
+      const {rows}=await pool.query(`SELECT u.id,u.username,u.role,u.is_active,u.token_version,u.allowed_tabs,u.allowed_competitor_ids,u.can_lookup_save,
+        s.expires_at FROM atlas_sessions s JOIN users u ON u.id=s.user_id
+        WHERE s.token_hash=$1 AND s.expires_at>now() AND u.is_active AND u.token_version=s.token_version`,[hash]);
+      // Do not publish an in-flight authorization result after revocation.
+      if(epoch!==generation){ if(pending.get(hash)===work)pending.delete(hash); return resolve(token); }
+      const row=rows[0]; if(!row){cache.delete(hash);return null;}
+      if(cache.size>=capacity)cache.delete(cache.keys().next().value);
+      cache.set(hash,{row,until:Math.min(time+cacheMs,new Date(row.expires_at).getTime())});
+      return row;
+    })().finally(()=>{if(pending.get(hash)===work)pending.delete(hash);});
+    pending.set(hash,work);
+    return work;
   }
-  async function revoke(token){if(!TOKEN_RE.test(token||''))return;const hash=sha(token);cache.delete(hash);await pool.query('DELETE FROM atlas_sessions WHERE token_hash=$1',[hash]);cache.delete(hash);}
+  async function revoke(token){
+    if(!TOKEN_RE.test(token||''))return;
+    const hash=sha(token);
+    cache.delete(hash); generation++; pending.clear();
+    await pool.query('DELETE FROM atlas_sessions WHERE token_hash=$1',[hash]);
+    cache.delete(hash); generation++; pending.clear();
+  }
   return {create,resolve,revoke,evictUser,cacheScope:sha};
 }
 function issueResponse(res,session,cookie){

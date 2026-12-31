@@ -13,11 +13,35 @@ export function setPreferenceOwner(user) {
   preferenceOwner = user?.id ? `atlas_filters_v1:${user.id}:${user.role}:${(ids || []).map(Number).sort((a,b)=>a-b).join(",")}:${(tabs || []).slice().sort().join(",")}` : null;
 }
 const preferenceKey = key => preferenceOwner && ["play_view","amazon_view","summary_view_v2","summary_view"].includes(key) ? preferenceOwner + ":" + key : null;
-export function setCacheScope(scope) { if(scope !== activeScope){activeScope=scope||null;memoryCatalogueCache.clear();viewUiStateCache.clear();} }
+export function setCacheScope(scope) { if(scope !== activeScope){activeScope=scope||null;memoryCatalogueCache.clear();viewUiStateCache.clear();recentCataloguePages.clear();} }
 const scopedKey=key=>activeScope?activeScope+":"+key:null;
 
 const memoryCatalogueCache = new Map();
 const viewUiStateCache = new Map();
+const recentCataloguePages = new Map();
+const recentPageKey = (platform, query) => scopedKey("recent:" + platform + ":" + query);
+export function getRecentCataloguePage(platform, query) {
+  const key = recentPageKey(platform, query), entry = key && recentCataloguePages.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.savedAt > 45000) { recentCataloguePages.delete(key); return null; }
+  return entry.data;
+}
+export function clearRecentCataloguePages(platform, keepRevision) {
+  const prefix = scopedKey("recent:" + platform + ":");
+  if (!prefix) return;
+  for (const [key, entry] of recentCataloguePages) {
+    if (key.startsWith(prefix) && (!keepRevision || entry.data.pagination?.revision !== keepRevision)) recentCataloguePages.delete(key);
+  }
+}
+export function rememberRecentCataloguePage(platform, query, data) {
+  const key = recentPageKey(platform, query);
+  if (!key || !data.pagination || data.pagination.offset !== 0 || data.games.length > 150 || query.length > 2048) return;
+  clearRecentCataloguePages(platform, data.pagination.revision);
+  recentCataloguePages.delete(key);
+  recentCataloguePages.set(key, { data, savedAt: Date.now() });
+  while (recentCataloguePages.size > 12) recentCataloguePages.delete(recentCataloguePages.keys().next().value);
+}
+
 
 export function getMemoryCatalogue(key) {
   key = scopedKey(key); if (!key) return null;

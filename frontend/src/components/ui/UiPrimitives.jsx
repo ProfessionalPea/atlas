@@ -103,6 +103,7 @@ export function ScanProgressBanner({
   cancelLabel = "Abort",
   onRetryFailed = null,
   failedCount = 0,
+  failedDetails = [],
   retryDisabled = false,
   onDismiss = null,
   actionsExtra = null
@@ -149,6 +150,16 @@ export function ScanProgressBanner({
       {log && <details className="atlas-scan-details" open={tone === "danger" ? true : undefined}>
         <summary><AtlasIcon name="expand_more" size={14} /> Scan details</summary>
         <p className="break-words">{log}</p>
+        {!running && failedDetails.length > 0 && (
+          <ul className="mt-2 max-h-48 overflow-y-auto divide-y divide-border-subtle">
+            {failedDetails.map((failure, index) => (
+              <li key={index} className="py-2 break-words">
+                <span className="font-medium text-text-main">{failure.publisher}</span>
+                <span className="block text-text-muted">{({timeout:"Google Play timed out",rate_limit:"Google Play rate limit",network:"Google Play connectivity",database:"Database connectivity"})[failure.failureKind] || "Scan could not complete"} · {failure.statusDetail}</span>
+              </li>
+            ))}
+          </ul>
+        )}
       </details>}
     </section>
   );

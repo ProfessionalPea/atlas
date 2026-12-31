@@ -1,4 +1,5 @@
-const { runScanWithDatabaseRecovery, isConnectivityError, runWithoutScanRecovery } = require('./DatabasePool');
+const { classifyStoreError, isRetryableStoreError, runAbortableStoreRequest, createStoreRequestPolicy } = require('./PlayScanReliability');
+const { runScanWithDatabaseRecovery, isConnectivityError, runWithoutScanRecovery, runBackgroundDatabaseWork } = require('./DatabasePool');
 const { persistCountryScan } = require('./CountryScanPersistence');
 const { readCatalogueQueries, catalogueReadError, isTransientCatalogueError } = require('./CatalogueReadReliability');
 const { countryBatchCandidates, cleanCountryCandidates } = require('./CountryBatchScope');
@@ -7,6 +8,7 @@ const { createCatalogueSnapshots, expiredCatalogue } = require('./CatalogueSnaps
 const { storeUpdateDate, storeUpdateDateFromEpoch, updateWindow, matchesUpdateWindow } = require('./GameUpdateDate');
 const { isConfirmedNotFound, isVerifiedListing, probePlayAvailability, restoreVerifiedPlayPackages, countryListingStatus } = require('./PlayAvailability');
 const { sendCataloguePage } = require('./CataloguePage');
+const { createResidentCatalogue, replaceRows, playOrder } = require('./ResidentCatalogue');
 const { createVersionedReadCache, catalogueScopeKey } = require('./VersionedReadCache');
 const { allowedIds, scopeCatalogRows, scopeGroup, canReadGame, canSaveLookup } = require('./AccessPolicy');
 const fs = require('fs');
@@ -295,18 +297,33 @@ async function linkGameToCanonicalPublisher(pool, {
         )
         .catch(() => {});
     }
-    await pool.query(
-      `DELETE FROM account_games WHERE game_id = $1 AND account_id <> $2`,
-      [gameId, publisherId]
-    );
+    try {
+      await pool.query(
+        `DELETE FROM account_games WHERE game_id = $1 AND account_id <> $2`,
+        [gameId, publisherId]
+      );
+    } finally { invalidatePlayOverviewCache(); }
   }
 
-  await pool.query(
-    `INSERT INTO account_games (account_id, game_id)
-     VALUES ($1, $2)
-     ON CONFLICT (game_id) DO UPDATE SET account_id = EXCLUDED.account_id`,
-    [publisherId, gameId]
-  );
+  let inserted;
+  try {
+    inserted = await pool.query(
+      `INSERT INTO account_games (account_id, game_id)
+       VALUES ($1, $2)
+       ON CONFLICT (game_id) DO NOTHING RETURNING account_id`,
+      [publisherId, gameId]
+    );
+    if (inserted.rowCount === 0) {
+      // A concurrent scan may have linked this game since our initial SELECT.
+      let changed;
+      try {
+        changed = await pool.query(
+          `UPDATE account_games SET account_id = $1 WHERE game_id = $2 AND account_id <> $1 RETURNING account_id`,
+          [publisherId, gameId]
+        );
+      } finally { if (!changed || changed.rowCount) invalidatePlayOverviewCache(); }
+    }
+  } finally { if (otherPublisherIds.length) invalidatePlayOverviewCache(); }
 }
 
 function fixUrl(url) {
@@ -506,20 +523,6 @@ function parseInputLinks(raw) {
     .filter(Boolean);
 }
 
-async function runWithTimeout(operation, timeoutMs, label) {
-  let timer = null;
-  const timeoutPromise = new Promise((_, reject) => {
-    timer = setTimeout(() => {
-      const err = new Error(`${label} timed out after ${timeoutMs}ms`);
-      err.code = 'PLAY_SCAN_TIMEOUT';
-      reject(err);
-    }, timeoutMs);
-  });
-  return Promise.race([Promise.resolve().then(() => runWithoutScanRecovery(operation)), timeoutPromise]).finally(() => {
-    if (timer) clearTimeout(timer);
-  });
-}
-
 async function mapWithConcurrency(items, concurrency, worker, shouldStop = () => false) {
   const results = new Array(items.length);
   let cursor = 0;
@@ -560,57 +563,52 @@ const playHttpWaitQueue = [];
 let playHttpBackoffMs = 0;
 let playHttpCooldownUntil = 0;
 let playHttpNextAllowedAt = 0;
+const playHttpPolicy = createStoreRequestPolicy(PLAY_SCAN_MAX_INFLIGHT_HTTP);
 let playHttpSuccessStreak = 0;
 
+function drainPlayHttpQueue() {
+  while (playHttpWaitQueue.length && playHttpInFlight < playHttpPolicy.limit) {
+    playHttpInFlight++;
+    playHttpWaitQueue.shift()();
+  }
+}
 function acquirePlayHttpSlot() {
-  if (playHttpInFlight < PLAY_SCAN_MAX_INFLIGHT_HTTP) {
-    playHttpInFlight += 1;
-    return Promise.resolve();
-  }
-  return new Promise((resolve) => {
-    playHttpWaitQueue.push(resolve);
-  });
+  return new Promise(resolve => { playHttpWaitQueue.push(resolve); drainPlayHttpQueue(); });
 }
-
 function releasePlayHttpSlot() {
-  const next = playHttpWaitQueue.shift();
-  if (next) {
-    next();
-  } else {
-    playHttpInFlight = Math.max(0, playHttpInFlight - 1);
-  }
+  playHttpInFlight = Math.max(0, playHttpInFlight - 1);
+  drainPlayHttpQueue();
 }
-
 async function withPlayHttpSlot(fn) {
   await acquirePlayHttpSlot();
   try {
-    const now = Date.now();
-    const targetStartAt = Math.max(playHttpCooldownUntil, playHttpNextAllowedAt);
-    if (PLAY_SCAN_MIN_SPACING_MS > 0) {
-      playHttpNextAllowedAt = Math.max(now, targetStartAt) + PLAY_SCAN_MIN_SPACING_MS;
-    }
-    const waitMs = targetStartAt - now;
-    if (waitMs > 0) {
-      await new Promise((r) => setTimeout(r, waitMs));
+    // Recheck cooldown after a wait; another active request may have received 429.
+    for (;;) {
+      const now = Date.now();
+      const target = Math.max(playHttpCooldownUntil, playHttpNextAllowedAt);
+      if (target <= now) { playHttpNextAllowedAt = now + PLAY_SCAN_MIN_SPACING_MS; break; }
+      await new Promise(resolve => setTimeout(resolve, target - now));
     }
     const result = await fn();
-    if (Date.now() >= playHttpCooldownUntil) {
-      playHttpSuccessStreak += 1;
-      if (playHttpSuccessStreak >= 5) {
-        playHttpBackoffMs = 0;
-      }
-    }
+    playHttpPolicy.success();
+    if (++playHttpSuccessStreak >= 5) playHttpBackoffMs = 0;
     return result;
   } catch (err) {
-    if (/429|too many requests|rate.?limit/i.test(String(err?.message || ''))) {
+    const delay = playHttpPolicy.failure(err);
+    if (delay) {
       playHttpSuccessStreak = 0;
-      playHttpBackoffMs = Math.min(15000, Math.max(2000, playHttpBackoffMs ? playHttpBackoffMs * 2 : 2000));
-      playHttpCooldownUntil = Date.now() + playHttpBackoffMs;
+      playHttpBackoffMs = Math.min(15000, Math.max(delay, playHttpBackoffMs ? playHttpBackoffMs * 2 : delay));
+      playHttpCooldownUntil = Math.max(playHttpCooldownUntil, Date.now() + playHttpBackoffMs);
     }
     throw err;
   } finally {
     releasePlayHttpSlot();
   }
+}
+function fetchScraper(method, params, { label, timeoutMs, isCancelled } = {}) {
+  return runAbortableStoreRequest(requestOptions => gplay[method]({ ...params, requestOptions }), {
+    label, timeoutMs: timeoutMs || playHttpPolicy.timeout, isCancelled
+  });
 }
 
 /**
@@ -682,18 +680,20 @@ async function fetchPlayDeveloperApps(pool, target, options = {}) {
   let resolvedPublisherName = existingPub?.publisher_name || target.publisher;
   let resolvedDeveloperId = existingPub?.developer_id || target.developerId || null;
   let lastError = null;
+  let transientError = null;
+  let transientAttempts = 0;
+  const isCancelled = options.isCancelled || (() => false);
+  const canTry = () => !isCancelled() && transientAttempts < (options.recoveryPass ? 2 : 1);
   let anySucceeded = false;
   let winningQuery = null;
 
   const tryFetchDevId = async (devId) => {
     try {
-      const list = await withPlayHttpSlot(() =>
-        runWithTimeout(
-          () => gplay.developer({ devId, country: 'us', lang: 'en', num: 200 }),
-          12000,
-          `gplay.developer(${devId})`
-        )
-      );
+      if (!canTry()) return -1;
+      const list = await withPlayHttpSlot(() => fetchScraper('developer', { devId, country: 'us', lang: 'en', num: 200 }, {
+        label: `gplay.developer(${devId})`, isCancelled,
+        timeoutMs: options.recoveryPass ? 30000 : playHttpPolicy.timeout
+      }));
       if (Array.isArray(list) && list.length > 0) {
         let matchedCount = 0;
         for (const item of list) {
@@ -730,11 +730,13 @@ async function fetchPlayDeveloperApps(pool, target, options = {}) {
       return 0;
     } catch (err) {
       lastError = err;
+      if (isRetryableStoreError(err)) { transientError = err; transientAttempts++; }
       return -1;
     }
   };
 
   for (const candidate of candidateDevIds) {
+    if (!canTry()) break;
     const count = await tryFetchDevId(candidate);
     if (count > 0 && (fastMode || !/^\d+$/.test(candidate))) {
       break;
@@ -743,13 +745,14 @@ async function fetchPlayDeveloperApps(pool, target, options = {}) {
 
   if (appsByPackage.size === 0) {
     for (const candidate of fallbackCandidates) {
+      if (!canTry()) break;
       const count = await tryFetchDevId(candidate);
       if (count > 0) break;
     }
   }
 
   // On non-fast scans (or if 0 apps found), also union secondary numeric/name endpoints if discovered
-  if (!fastMode || appsByPackage.size === 0) {
+  if (canTry() && (!fastMode || appsByPackage.size === 0)) {
     if (resolvedDeveloperId && !seenCandidates.has(resolvedDeveloperId)) {
       addCandidate(resolvedDeveloperId);
       await tryFetchDevId(resolvedDeveloperId);
@@ -761,7 +764,7 @@ async function fetchPlayDeveloperApps(pool, target, options = {}) {
   }
 
   // Fallback: if 0 apps found and we have a sample_pkg in DB, inspect its ds:5 to learn the exact Play Store developerName
-  if (appsByPackage.size === 0 && existingPub?.sample_pkg) {
+  if (canTry() && appsByPackage.size === 0 && existingPub?.sample_pkg) {
     try {
       const ds5 = await withPlayHttpSlot(() => fetchPlayStoreDs5(existingPub.sample_pkg, { timeoutMs: 8000 }));
       if (ds5?.developerName && !seenCandidates.has(ds5.developerName)) {
@@ -776,7 +779,7 @@ async function fetchPlayDeveloperApps(pool, target, options = {}) {
     resolvedPublisherName,
     resolvedDeveloperId,
     anySucceeded,
-    lastError,
+    lastError: transientError || lastError,
     winningQuery,
     existingPub
   };
@@ -809,8 +812,9 @@ async function scanAndSavePlayPublisher(pool, targetInput, options = {}) {
   });
 
   const devResult = await fetchPlayDeveloperApps(pool, validated, {
-    fastMode: Boolean(options.fastMode)
+    fastMode: Boolean(options.fastMode), isCancelled, recoveryPass: options.recoveryPass
   });
+  if (isCancelled()) return { status: "cancelled", publisher: validated.publisher, publisherId: validated.publisherId, addedPackages: [] };
   const rawApps = devResult.apps || [];
   const pubName = devResult.resolvedPublisherName || validated.publisher;
   const normKey = normalizePlayPublisherKey(pubName);
@@ -871,6 +875,8 @@ async function scanAndSavePlayPublisher(pool, targetInput, options = {}) {
       sourceUrl,
       status: nonError404 ? 'warning' : 'error',
       statusDetail: nonError404 ? 'Developer page not found on Google Play (404)' : errDetail,
+      retryable: isRetryableStoreError(devResult.lastError),
+      failureKind: classifyStoreError(devResult.lastError),
       games: [],
       addedPackages: []
     };
@@ -1081,23 +1087,14 @@ async function scanAndSavePlayPublisher(pool, targetInput, options = {}) {
       async (pkg) => {
         if (isCancelled()) return;
         try {
-          await withPlayHttpSlot(() =>
-            runWithTimeout(
-              () => runInstallVelocityPipeline(pool, pkg, null, { skipReturnHistory: true }),
-              10000,
-              `ds:5 velocity for ${pkg}`
-            )
-          );
+          const ds5 = await withPlayHttpSlot(() => fetchPlayStoreDs5(pkg, { timeoutMs: 12000 }));
+          await runInstallVelocityPipeline(pool, pkg, ds5, { skipReturnHistory: true });
           // Also backfill ratings_count and rating from ds:5 if available
         } catch {
           // Fallback to gplay.app if ds:5 fails
           try {
             const appData = await withPlayHttpSlot(() =>
-              runWithTimeout(
-                () => gplay.app({ appId: pkg, country: 'us', lang: 'en' }),
-                8000,
-                `gplay.app(${pkg})`
-              )
+              fetchScraper('app', { appId: pkg, country: 'us', lang: 'en' }, { timeoutMs: 8000, label: `gplay.app(${pkg})` })
             );
             if (appData) {
               const relIso = parseReleaseDateIso(appData.released);
@@ -1306,11 +1303,7 @@ async function scanAndSavePlayGame(pool, targetInput, options = {}) {
 
   let appData = null;
   try {
-    appData = await runWithTimeout(
-      () => gplay.app({ appId: pkg, country: 'us', lang: 'en' }),
-      8000,
-      `gplay.app(${pkg})`
-    );
+    appData = await fetchScraper('app', { appId: pkg, country: 'us', lang: 'en' }, { timeoutMs: 8000, label: `gplay.app(${pkg})` });
   } catch (err) {
     try {
       const ds5 = await fetchPlayStoreDs5(pkg, { timeoutMs: 8000 });
@@ -1768,9 +1761,7 @@ let availabilityCheckStatus = {
 async function probePackageLiveOnPlay(pkg) {
   return probePlayAvailability(pkg, {
     fetchDs5: name => withPlayHttpSlot(() => fetchPlayStoreDs5(name, { timeoutMs: 8000 })),
-    fetchApp: (name, country) => withPlayHttpSlot(() => runWithTimeout(
-      () => gplay.app({ appId: name, country, lang: 'en' }), 7000, `gplay.app(${name}, ${country})`
-    ))
+    fetchApp: (name, country) => withPlayHttpSlot(() => fetchScraper('app', { appId: name, country, lang: 'en' }, { timeoutMs: 7000, label: `gplay.app(${name}, ${country})` }))
   });
 }
 
@@ -1862,7 +1853,7 @@ async function runDailyAvailabilityCheck(pool, { source = 'daily_scheduler', max
 
     if (changed) {
       await recomputePublisherSuspensionStatus(pool);
-      invalidatePlayOverviewCache();
+      refreshPlayPublisherCatalogue(null, { final: true });
     }
 
     const nowIso = new Date().toISOString();
@@ -2590,6 +2581,8 @@ async function processCountryBatchLoop(pool) {
   countryBatchQueue.running = true;
   countryBatchQueue.state = 'running';
   let lastCountryRefresh = 0;
+  const changedPackages = new Set();
+  const flushCountry = (final = false) => { refreshCountryCatalogue({ packages: [...changedPackages], final }); changedPackages.clear(); };
 
   try {
     const workerCount = Math.min(BATCH_COUNTRY_GAME_CONCURRENCY, Math.max(1, countryBatchQueue.pendingPackages.length));
@@ -2624,12 +2617,14 @@ async function processCountryBatchLoop(pool) {
             { concurrency: 10 }
           );
           countryBatchQueue.completedPackages += 1;
+          changedPackages.add(pkg);
           if (Date.now() - lastCountryRefresh >= 30000) {
             lastCountryRefresh = Date.now();
-            refreshCountryCatalogue();
+            flushCountry();
           }
           countryBatchQueue.log = `[${countryBatchQueue.completedPackages}/${countryBatchQueue.totalPackages}] ${title}: Live in ${res.counts.live}/${COUNTRY_CODES.length} countries.`;
         } catch (err) {
+          changedPackages.add(pkg);
           countryBatchQueue.completedPackages += 1;
           countryBatchQueue.failedPackages.push({
             packageName: pkg,
@@ -2652,7 +2647,7 @@ async function processCountryBatchLoop(pool) {
       countryBatchQueue.state = 'cancelled';
       countryBatchQueue.running = false;
       countryBatchQueue.finishedAt = new Date().toISOString();
-      refreshCountryCatalogue({ final: true });
+      flushCountry(true);
       countryBatchQueue.log = `Country batch scan cancelled. Completed ${countryBatchQueue.completedPackages}/${countryBatchQueue.totalPackages} games.`;
       return;
     }
@@ -2660,7 +2655,7 @@ async function processCountryBatchLoop(pool) {
     if (countryBatchQueue.paused) {
       countryBatchQueue.state = 'paused';
       countryBatchQueue.running = false;
-      refreshCountryCatalogue({ final: true });
+      flushCountry(true);
       countryBatchQueue.log = `Country batch scan paused (${countryBatchQueue.completedPackages}/${countryBatchQueue.totalPackages} done, ${countryBatchQueue.pendingPackages.length} remaining).`;
       return;
     }
@@ -2670,21 +2665,21 @@ async function processCountryBatchLoop(pool) {
     countryBatchQueue.currentAppTitle = null;
     countryBatchQueue.state = 'complete';
     countryBatchQueue.finishedAt = new Date().toISOString();
-    refreshCountryCatalogue({ final: true });
+    flushCountry(true);
     countryBatchQueue.log = `Batch country scan complete. Scanned ${countryBatchQueue.completedPackages} games (${countryBatchQueue.skippedPackages} skipped as fresh, ${countryBatchQueue.failedPackages.length} failed).`;
   } catch (err) {
     countryBatchQueue.running = false;
     countryBatchQueue.state = 'error';
     countryBatchQueue.finishedAt = new Date().toISOString();
-    refreshCountryCatalogue({ final: true });
+    flushCountry(true);
     countryBatchQueue.log = `Batch country scan error: ${err.message}`;
   }
 }
 
 // In-memory TTL cache for /api/play/overview so repeated tab switches and page reloads respond in <5ms
-const playOverviewCache = createVersionedReadCache({ staleMs: 300_000 });
+const playOverviewCache = createVersionedReadCache({ ttlMs: 180_000, staleMs: 300_000, runBackground: runBackgroundDatabaseWork });
 const playSnapshots = createCatalogueSnapshots();
-const playOverviewRows = createVersionedReadCache({ maxEntries: 1, serializeInvalidations: true });
+const playOverviewRows = createResidentCatalogue();
 let playCatalogueVersion = Date.now();
 const playCacheInvalidators = new Set();
 function registerPlayCacheInvalidator(fn) {
@@ -2692,14 +2687,34 @@ function registerPlayCacheInvalidator(fn) {
 }
 // Country scans only change listing status and country telemetry, not account
 // memberships. Retain scoped snapshots and allow one coalesced refresh.
-function refreshCountryCatalogue({ final = false } = {}) {
-  playOverviewRows.markStale();
-  playOverviewCache.markStale();
-  playCatalogueVersion = Math.max(Date.now(), playCatalogueVersion + 1);
+function refreshCountryCatalogue({ final = false, packages = null } = {}) {
+  if (!Array.isArray(packages) || packages.length) {
+    const raw = playOverviewRows.peek();
+    const wanted = new Set(packages || []);
+    const matching = raw && Array.isArray(packages) ? raw[3].rows.filter(g => wanted.has(g.package_name)) : [];
+    const covered = new Set(matching.map(g => g.package_name));
+    const publisherIds = packages && covered.size === wanted.size ? [...new Set(matching.map(g => Number(g.publisher_id)))] : null;
+    playOverviewRows.markDirty(publisherIds);
+    schedulePlayWarmup();
+    playOverviewCache.markStale();
+    playCatalogueVersion = Math.max(Date.now(), playCatalogueVersion + 1);
+  }
   if (final) {
     require('./WorkspaceSearch').invalidateWorkspaceSearch();
     for (const fn of playCacheInvalidators) {
-      try { fn({ cascade: false }); } catch {}
+      try { fn({ cascade: false, dataOnly: true }); } catch {}
+    }
+  }
+}
+function refreshPlayPublisherCatalogue(publisherIds, { final = false } = {}) {
+  playOverviewRows.markDirty(publisherIds);
+  playOverviewCache.markStale();
+  playCatalogueVersion = Math.max(Date.now(), playCatalogueVersion + 1);
+  schedulePlayWarmup();
+  if (final) {
+    require('./WorkspaceSearch').invalidateWorkspaceSearch();
+    for (const fn of playCacheInvalidators) {
+      try { fn({ cascade: false, dataOnly: true }); } catch {}
     }
   }
 }
@@ -2770,7 +2785,8 @@ function checkLookupRateLimit(req, bucket, maxPerMin) {
 let playWarmPool = null;
 let playWarmTimer = null;
 function loadPlayOverviewRows(pool, forceFresh = false) {
-  return playOverviewRows.read("raw", () => readCatalogueQueries([
+  return playOverviewRows.read(async (previous, publisherIds) => {
+    const tasks = [
         () => pool.query(`
           SELECT *
           FROM play_publishers
@@ -2785,7 +2801,7 @@ function loadPlayOverviewRows(pool, forceFresh = false) {
           SELECT list_id, publisher_id
           FROM play_list_publishers
         `),
-        () => pool.query(`
+        (ids) => pool.query(`
           SELECT
             ag.account_id AS publisher_id,
             p.publisher_name,
@@ -2835,15 +2851,16 @@ function loadPlayOverviewRows(pool, forceFresh = false) {
           FROM account_games ag
           JOIN play_publishers p ON p.id = ag.account_id
           JOIN games g ON g.id = ag.game_id
+          ${ids ? "WHERE ag.account_id = ANY($1::int[])" : ""}
           ORDER BY COALESCE(g.is_suspended, false) ASC, COALESCE(g.real_installs, g.min_installs, 0) DESC, COALESCE(g.ratings_count, 0) DESC, g.title ASC
-        `),
+        `, ids ? [ids] : []),
         () => pool.query(`
           SELECT *
           FROM play_scan_snapshots
           ORDER BY scanned_at DESC
           LIMIT 10
         `),
-        () => pool.query(`
+        (packages) => pool.query(`
           SELECT DISTINCT ON (package_name)
             id AS scan_id,
             package_name,
@@ -2855,25 +2872,28 @@ function loadPlayOverviewRows(pool, forceFresh = false) {
             completed_at
           FROM package_country_scans
           WHERE status = 'complete'
+          ${packages ? 'AND package_name = ANY($1::text[])' : ''}
           ORDER BY package_name, id DESC
-        `),
-        () => pool.query(`
+        `, packages ? [packages] : []),
+        (packages) => pool.query(`
           SELECT DISTINCT ON (package_name)
             package_name,
             old_value AS previous_title,
             changed_at
           FROM game_change_logs
           WHERE field_name = 'title'
+          ${packages ? 'AND package_name = ANY($1::text[])' : ''}
           ORDER BY package_name, changed_at DESC
-        `).catch(error => { if (isTransientCatalogueError(error)) throw error; return { rows: [] }; }),
-        () => pool.query(`
+        `, packages ? [packages] : []).catch(error => { if (isTransientCatalogueError(error)) throw error; return { rows: [] }; }),
+        (packages) => pool.query(`
           SELECT package_name,
                  ARRAY_AGG(real_installs ORDER BY snapshot_date ASC) AS pts
           FROM app_install_history
           WHERE snapshot_date >= CURRENT_DATE - 7
             AND real_installs IS NOT NULL
+          ${packages ? "AND package_name = ANY($1::text[])" : ""}
           GROUP BY package_name
-        `).catch(error => { if (isTransientCatalogueError(error)) throw error; return { rows: [] }; }),
+        `, packages ? [packages] : []).catch(error => { if (isTransientCatalogueError(error)) throw error; return { rows: [] }; }),
         () => pool.query(`
           SELECT
             g.id,
@@ -2887,14 +2907,26 @@ function loadPlayOverviewRows(pool, forceFresh = false) {
           GROUP BY g.id
           ORDER BY g.name ASC
         `).catch(error => { if (isTransientCatalogueError(error)) throw error; return { rows: [] }; })
-      ]), { fresh: forceFresh });
+      ];
+    if (!previous || !publisherIds) return readCatalogueQueries(tasks, 2);
+    const ids = new Set(publisherIds.map(Number));
+    const [pubs, changedGames, snaps] = await readCatalogueQueries([tasks[0], () => tasks[3](publisherIds), tasks[4]], 2);
+    const packages = [...new Set([...previous[3].rows.filter(g => ids.has(Number(g.publisher_id))), ...changedGames.rows].map(g => g.package_name))];
+    const extra = packages.length ? await readCatalogueQueries([() => tasks[5](packages), () => tasks[6](packages), () => tasks[7](packages)], 2) : [{rows:[]},{rows:[]},{rows:[]}];
+    const merged = [pubs, previous[1], previous[2], replaceRows(previous[3], changedGames, publisherIds, g=>g.publisher_id, playOrder), snaps,
+      replaceRows(previous[5], extra[0], packages, g=>g.package_name),
+      replaceRows(previous[6], extra[1], packages, g=>g.package_name),
+      replaceRows(previous[7], extra[2], packages, g=>g.package_name), previous[8]];
+    return Object.assign(merged, { loadedAt: Date.now() });
+  }, { fresh: forceFresh });
 }
 function schedulePlayWarmup() {
   if (!playWarmPool) return;
-  clearTimeout(playWarmTimer);
+  if (playWarmTimer) return;
   playWarmTimer = setTimeout(() => {
-    void runWithoutScanRecovery(() => loadPlayOverviewRows(playWarmPool)).catch(err => console.warn('[Play catalogue warmup]', err.message));
-  }, 30000);
+    playWarmTimer = null;
+    void runBackgroundDatabaseWork(() => runWithoutScanRecovery(() => loadPlayOverviewRows(playWarmPool))).catch(err => console.warn('[Play catalogue warmup]', err.message));
+  }, 10000);
   playWarmTimer.unref?.();
 }
 
@@ -2907,7 +2939,7 @@ function registerPlayStoreRoutes({ app, pool }) {
     // Queue controls and link validation don't edit catalogue membership.
     // Scan progress/finalization is invalidated by the worker after commits.
     if (req.method !== 'GET' && req.method !== 'OPTIONS' &&
-        !['/country-queue/start', '/country-queue/control', '/validate'].includes(path)) {
+        !['/country-queue/start', '/country-queue/control', '/validate', '/cancel-scan', '/sheet-import-cancel', '/scan'].includes(path)) {
       res.on('finish', () => invalidatePlayOverviewCache());
     }
     next();
@@ -2969,13 +3001,9 @@ function registerPlayStoreRoutes({ app, pool }) {
 
       // Live ephemeral fetch from Google Play (zero DB writes)
       const [gplayRes, ds5Res, reviewsRes] = await Promise.allSettled([
-        runWithTimeout(() => gplay.app({ appId: pkg, country: 'us', lang: 'en' }), 9000, `gplay.app(${pkg})`),
+        fetchScraper('app', { appId: pkg, country: 'us', lang: 'en' }, { timeoutMs: 9000, label: `gplay.app(${pkg})` }),
         fetchPlayStoreDs5(pkg, { timeoutMs: 10000 }),
-        runWithTimeout(
-          () => gplay.reviews({ appId: pkg, country: 'us', lang: 'en', sort: gplay.sort?.HELPFULNESS ?? 2, num: 6 }),
-          5000,
-          `gplay.reviews(${pkg})`
-        )
+        fetchScraper('reviews', { appId: pkg, country: 'us', lang: 'en', sort: gplay.sort?.HELPFULNESS ?? 2, num: 6 }, { timeoutMs: 5000, label: `gplay.reviews(${pkg})` })
       ]);
 
       const appData = gplayRes.status === 'fulfilled' ? gplayRes.value : null;
@@ -3203,7 +3231,7 @@ function registerPlayStoreRoutes({ app, pool }) {
         return await sendCataloguePage(req, res, snapshot, 'play', playSnapshots, scopeKey, snapshotEpoch, pool);
       }
       const result = await playOverviewCache.read(scopeKey, async () => {
-      const rawRows = await loadPlayOverviewRows(pool, forceFresh);
+      const rawRows = await loadPlayOverviewRows(pool, forceFresh && req.query?.scanRefresh !== "1");
       const [pubsRes, listsRes, membershipsRes, gamesRes, snapsRes, countryLatestRes, titleChangesRes, sparklineRes, groupsRes] = rawRows.map(result => ({ ...result }));
 
       const sparklineByPkg = new Map();
@@ -3457,7 +3485,7 @@ function registerPlayStoreRoutes({ app, pool }) {
       }
       return payload;
       }, { fresh: forceFresh, allowStale: paged && req.query.format !== 'csv' });
-      if (paged && snapshotEpoch !== playSnapshots.epoch()) return expiredCatalogue(res);
+      if (snapshotEpoch !== playSnapshots.epoch()) return expiredCatalogue(res);
       if (paged) return await sendCataloguePage(req, res, result, 'play', playSnapshots, scopeKey, snapshotEpoch, pool);
       res.json(result);
     } catch (err) {
@@ -3675,7 +3703,7 @@ function registerPlayStoreRoutes({ app, pool }) {
             ].slice(-100),
             log: `${isFailure ? '[Warning] ' : ''}[${i + 1}/${scanTargets.length}] ${result.publisher || item.publisher}: ${gamesFound} games synced.`
           };
-          invalidatePlayOverviewCache();
+          refreshPlayPublisherCatalogue(null);
         } catch (scanErr) {
           sheetImportStatus = {
             ...sheetImportStatus,
@@ -4249,9 +4277,11 @@ function registerPlayStoreRoutes({ app, pool }) {
       finishedAt: null,
       resultsSummary: [],
       failedLinks: [],
+      failedDetails: [],
       log: `Starting Play Store catalogue scan for ${validTargets.length} publisher(s)...`
     };
 
+    if (createdList) refreshPlayPublisherCatalogue(null);
     res.json({
       status: 'initiated',
       mode,
@@ -4272,15 +4302,21 @@ function registerPlayStoreRoutes({ app, pool }) {
       const workerConcurrency = validTargets.length > 1 ? PLAY_SCAN_PUBLISHER_CONCURRENCY : 1;
       const fastMode = ['update_active', 'update_stale', 'update_all', 'recheck_suspended', 'list', 'group'].includes(mode);
       const activePublisherNames = new Set();
+      const recoveryTargets = [];
+      const dirtyPublishers = new Set();
+      let needsFullRefresh = false;
+      const notePublisher = id => { if (Number(id)>0) dirtyPublishers.add(Number(id)); else needsFullRefresh = true; };
       let lastCacheInvalidatedDone = 0;
       let lastCacheInvalidatedAt = Date.now();
 
-      const maybeThrottleInvalidateCache = () => {
+      const maybeThrottleInvalidateCache = (final = false) => {
         const now = Date.now();
-        if (doneCount - lastCacheInvalidatedDone >= 25 || now - lastCacheInvalidatedAt >= 30000) {
+        if (final || doneCount - lastCacheInvalidatedDone >= 25 || now - lastCacheInvalidatedAt >= 30000) {
           lastCacheInvalidatedDone = doneCount;
           lastCacheInvalidatedAt = now;
-          invalidatePlayOverviewCache();
+          if (dirtyPublishers.size || needsFullRefresh) refreshPlayPublisherCatalogue(needsFullRefresh || targetListIds.size ? null : [...dirtyPublishers], { final });
+          else if (final) { require('./WorkspaceSearch').invalidateWorkspaceSearch(); for (const fn of playCacheInvalidators) { try { fn({ cascade: false, dataOnly: true }); } catch {} } }
+          dirtyPublishers.clear(); needsFullRefresh = false;
         }
       };
 
@@ -4313,6 +4349,7 @@ function registerPlayStoreRoutes({ app, pool }) {
                   log: `> [${doneCount + 1}/${validTargets.length}] Fetching Play Store telemetry & metadata for "${target.packageName}"...`
                 };
                 const gameRes = await scanAndSavePlayGame(pool, target, { forceTelemetry });
+                notePublisher(gameRes.publisherId);
                 doneCount += 1;
                 if (gameRes.success) {
                   savedGamesTotal += 1;
@@ -4368,6 +4405,7 @@ function registerPlayStoreRoutes({ app, pool }) {
               });
 
               doneCount += 1;
+              notePublisher(result.publisherId || target.publisherId);
               const gamesCount = result.totalGames || 0;
               const newCount = result.addedPackages?.length || 0;
               savedGamesTotal += gamesCount;
@@ -4380,6 +4418,7 @@ function registerPlayStoreRoutes({ app, pool }) {
                 sourceUrl: result.sourceUrl,
                 status: result.status,
                 statusDetail: result.statusDetail || null,
+                failureKind: result.failureKind || null,
                 restoredGames: result.restoredGames || 0,
                 gamesFound: gamesCount,
                 newGames: newCount,
@@ -4389,6 +4428,7 @@ function registerPlayStoreRoutes({ app, pool }) {
 
               if (result.status === 'error' && result.sourceUrl) {
                 failedLinks.push(result.sourceUrl);
+                if (result.retryable) recoveryTargets.push({ target, failedUrl: result.sourceUrl, summary: resultsSummary[resultsSummary.length-1] });
               }
 
               if (result.publisherId && targetListIds.size > 0) {
@@ -4421,6 +4461,7 @@ function registerPlayStoreRoutes({ app, pool }) {
             } catch (itemErr) {
               console.error(`[Play Scan Target Error] ${target.publisher || target.raw}:`, itemErr);
               doneCount += 1;
+              notePublisher(target.publisherId);
               if (target.normalizedUrl || target.raw) {
                 failedLinks.push(target.normalizedUrl || target.raw);
               }
@@ -4430,6 +4471,7 @@ function registerPlayStoreRoutes({ app, pool }) {
                 sourceUrl: target.normalizedUrl || target.raw,
                 status: 'error',
                 statusDetail: itemErr?.message || 'Unexpected error during publisher scan',
+                failureKind: isConnectivityError(itemErr) ? 'database' : 'other',
                 gamesFound: 0,
                 newGames: 0
               });
@@ -4449,7 +4491,41 @@ function registerPlayStoreRoutes({ app, pool }) {
           () => activePlayScanCancelled
         );
 
-        invalidatePlayOverviewCache();
+        for (const [index, retry] of recoveryTargets.entries()) {
+          if (activePlayScanCancelled) break;
+          playScanStatus = { ...playScanStatus, phase: 'retrying', currentPublisher: retry.target.publisher,
+            log: `Recovering temporary Google Play failures (${index + 1}/${recoveryTargets.length})…` };
+          try {
+            const result = await scanAndSavePlayPublisher(pool, retry.target, {
+              forceTelemetry, fastMode, recheckSuspended: mode === 'recheck_suspended',
+              recoveryPass: true, isCancelled: () => activePlayScanCancelled
+            });
+            notePublisher(result.publisherId || retry.target.publisherId);
+            if (result.status === 'complete') {
+              // The initial retryable result had no games/writes apart from scan accounting.
+              const games = result.totalGames || 0, added = result.addedPackages?.length || 0;
+              savedGamesTotal += games; newGamesTotal += added; restoredGamesTotal += result.restoredGames || 0;
+              if (result.publisherId && targetListIds.size) {
+                for (const listId of targetListIds) await pool.query(
+                  'INSERT INTO play_list_publishers (list_id, publisher_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+                  [listId, result.publisherId]);
+              }
+              const failedIndex = failedLinks.indexOf(retry.failedUrl);
+              if (failedIndex >= 0) failedLinks.splice(failedIndex, 1);
+              Object.assign(retry.summary, { status: 'complete', statusDetail: 'Recovered automatically after a temporary Google Play failure.',
+                gamesFound: games, newGames: added, freeGames: result.freeGames || 0, paidGames: result.paidGames || 0, restoredGames: result.restoredGames || 0 });
+            } else if (result.status !== 'cancelled') {
+              retry.summary.statusDetail = result.statusDetail || retry.summary.statusDetail;
+              retry.summary.failureKind = result.failureKind || retry.summary.failureKind;
+            }
+          } catch (error) { retry.summary.statusDetail = error.message; retry.summary.failureKind = isConnectivityError(error) ? 'database' : 'other'; }
+          playScanStatus = { ...playScanStatus, totalGamesSaved: savedGamesTotal, newGamesDiscovered: newGamesTotal,
+            restoredGames: restoredGamesTotal, failedLinks: [...failedLinks],
+            resultsSummary: [...resultsSummary].slice(-100) };
+          maybeThrottleInvalidateCache();
+        }
+        maybeThrottleInvalidateCache(true);
+        playScanStatus = { ...playScanStatus, failedDetails: resultsSummary.filter(r => r.status === 'error').map(r => ({publisher: r.publisher, failureKind: r.failureKind || 'other', statusDetail: String(r.statusDetail || 'Scan failed').slice(0,300)})) };
         if (activePlayScanCancelled) {
           playScanStatus = {
             ...playScanStatus,
@@ -4478,7 +4554,7 @@ function registerPlayStoreRoutes({ app, pool }) {
         }
       } catch (err) {
         console.error('[Play Batch Scan Error]:', err);
-        invalidatePlayOverviewCache();
+        refreshPlayPublisherCatalogue(null, { final: true });
         playScanStatus = {
           ...playScanStatus,
           running: false,
@@ -4513,11 +4589,7 @@ function registerPlayStoreRoutes({ app, pool }) {
       const pkg = normalizePackageName(req.params.packageName);
       // Run gplay.app + full telemetry pipeline
       try {
-        const appData = await runWithTimeout(
-          () => gplay.app({ appId: pkg, country: 'us', lang: 'en' }),
-          8000,
-          `gplay.app(${pkg})`
-        );
+        const appData = await fetchScraper('app', { appId: pkg, country: 'us', lang: 'en' }, { timeoutMs: 8000, label: `gplay.app(${pkg})` });
         if (isVerifiedListing(appData, pkg)) {
           await restoreVerifiedPlayPackages(pool, [pkg], { source: 'single_game_refresh', preregister: Boolean(appData.preregister || appData.preRegister) });
           const curRes = await pool.query(`SELECT is_paid, price, currency, price_status FROM games WHERE package_name = $1 LIMIT 1`, [pkg]);
@@ -5421,6 +5493,7 @@ module.exports = {
   registerPlayStoreRoutes,
   invalidatePlayOverviewCache,
   refreshCountryCatalogue,
+  refreshPlayPublisherCatalogue,
   warmPlayOverview: loadPlayOverviewRows,
   registerPlayCacheInvalidator,
   reconcileStuck404Publishers,

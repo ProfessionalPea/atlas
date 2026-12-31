@@ -1,4 +1,4 @@
-const { runWithoutScanRecovery } = require('./DatabasePool');
+const { runWithoutScanRecovery, runBackgroundDatabaseWork } = require('./DatabasePool');
 const { storeUpdateDate } = require('./GameUpdateDate');
 const { allowedIds: allowedCompetitors } = require('./AccessPolicy');
 const { catalogueScopeKey } = require('./VersionedReadCache');
@@ -124,13 +124,19 @@ const BOILERPLATE_SINGLE_WORDS = new Set([
 const ALLOW_GRAM_PREFIXES = new Set(['i', 'be']);
 const ALLOW_GRAM_SECOND = new Set(['am', 'a']);
 
-function invalidateMarketSummaryCache() {
+function invalidateMarketSummaryCache({ dataOnly = false } = {}) {
   summaryVersion = Math.max(Date.now(), summaryVersion + 1);
-  summaryCache.clear();
-  inflightQueries.clear();
-  rawBaseCache = { expiresAt: 0, data: null, inflight: null };
-  rawWindowCache.clear();
-  rawWindowInflight.clear();
+  if (dataOnly) {
+    for (const e of summaryCache.values()) e.expiresAt = 0;
+    rawBaseCache.expiresAt = 0;
+    for (const e of rawWindowCache.values()) e.expiresAt = 0;
+  } else {
+    summaryCache.clear();
+    inflightQueries.clear();
+    rawBaseCache = { expiresAt: 0, data: null, inflight: null };
+    rawWindowCache.clear();
+    rawWindowInflight.clear();
+  }
   scheduleMarketSummaryWarmup();
 }
 
@@ -1703,7 +1709,7 @@ async function fetchRawBaseSnapshot(pool, forceFresh = false) {
   }
   if (!forceFresh && rawBaseCache.data) {
     // Stale-while-revalidate: serve immediately and refresh in background
-    if (!rawBaseCache.inflight) void fetchRawBaseSnapshot(pool, true).catch(() => {});
+    if (!rawBaseCache.inflight) void runBackgroundDatabaseWork(() => fetchRawBaseSnapshot(pool, true)).catch(() => {});
     return rawBaseCache.data;
   }
   if (rawBaseCache.inflight) {
@@ -1806,7 +1812,7 @@ async function fetchRawWindowSnapshot(pool, windowDays, forceFresh = false) {
     return cached.data;
   }
   if (!forceFresh && cached) {
-    if (!rawWindowInflight.has(windowDays)) void fetchRawWindowSnapshot(pool, windowDays, true).catch(() => {});
+    if (!rawWindowInflight.has(windowDays)) void runBackgroundDatabaseWork(() => fetchRawWindowSnapshot(pool, windowDays, true)).catch(() => {});
     return cached.data;
   }
   if (rawWindowInflight.has(windowDays)) {
@@ -1948,7 +1954,7 @@ async function computeMarketSummary(pool, options = {}) {
   }
   if (!forceFresh && cached) {
     // Stale-while-revalidate: serve warm summary immediately and refresh in background
-    if (!inflightQueries.has(cacheKey)) void computeMarketSummary(pool, { window: windowKey, appType, dateBasis, competitorId, allowedCompetitorIds: allowedIds, fresh: true }).catch(() => {});
+    if (!inflightQueries.has(cacheKey)) void runBackgroundDatabaseWork(() => computeMarketSummary(pool, { window: windowKey, appType, dateBasis, competitorId, allowedCompetitorIds: allowedIds, fresh: true })).catch(() => {});
     return cached.payload;
   }
 
@@ -1998,7 +2004,7 @@ async function warmDefaultMarketSummary(pool) {
 function scheduleMarketSummaryWarmup() {
   if (!summaryWarmPool) return;
   clearTimeout(summaryWarmTimer);
-  summaryWarmTimer = setTimeout(() => void runWithoutScanRecovery(() => warmDefaultMarketSummary(summaryWarmPool)), 15000);
+  summaryWarmTimer = setTimeout(() => void runBackgroundDatabaseWork(() => runWithoutScanRecovery(() => warmDefaultMarketSummary(summaryWarmPool))), 15000);
   summaryWarmTimer.unref?.();
 }
 

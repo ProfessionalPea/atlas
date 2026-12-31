@@ -1,3 +1,4 @@
+const { runBackgroundDatabaseWork } = require('./DatabasePool');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
 const { promisify } = require('util');
@@ -660,7 +661,7 @@ async function runInstallVelocityPipeline(pool, packageName, prefetchedDs5 = nul
 
   if (isVerifiedListing(ds5, packageName)) {
     const restored = await restoreVerifiedPlayPackages(pool, [packageName], { source: 'play_telemetry', preregister: Boolean(ds5.preregister) });
-    if (restored.restoredGames || restored.restoredPublishers) notifyTelemetryCacheInvalidators();
+    if (restored.restoredGames || restored.restoredPublishers) notifyTelemetryCacheInvalidators(packageName);
   }
 
   // Price classification from the same ds:5 payload (kept separate from install telemetry;
@@ -1890,14 +1891,15 @@ async function runFullTelemetryForPackage(pool, packageName, options = {}) {
 function startTelemetryBackgroundWorkers(pool) {
   const cardQueue = createBoundedQueue(
     async (task) => {
-      await runCardStatusPipeline(pool, task.packageName);
+      await runBackgroundDatabaseWork(() => runCardStatusPipeline(pool, task.packageName));
     },
     { concurrency: 1, maxPending: 100 }
   );
 
   const telemetryQueue = createBoundedQueue(
     async (task) => {
-      await runFullTelemetryForPackage(pool, task.packageName, task.options || {});
+      await runBackgroundDatabaseWork(() => runFullTelemetryForPackage(pool, task.packageName, task.options || {}));
+      notifyTelemetryCacheInvalidators(task.packageName);
     },
     { concurrency: 2, maxPending: 200 }
   );
@@ -1946,10 +1948,10 @@ function registerTelemetryCacheInvalidator(fn) {
   if (typeof fn === 'function') telemetryCacheInvalidators.add(fn);
 }
 
-function notifyTelemetryCacheInvalidators() {
+function notifyTelemetryCacheInvalidators(packageName) {
   for (const fn of telemetryCacheInvalidators) {
     try {
-      fn();
+      fn(packageName);
     } catch {}
   }
 }
@@ -2010,7 +2012,7 @@ function registerPlayTelemetryRoutes({ app, pool }) {
 
       if(req.user.role!=='admin') return rows.length?res.json(rows[0]):res.status(404).json({error:'Game not found.'});
       const result = await runFullTelemetryForPackage(pool, pkg, { forceRefresh: true });
-      notifyTelemetryCacheInvalidators();
+      notifyTelemetryCacheInvalidators(pkg);
       return res.json(result.game);
     } catch (error) {
       console.error('[PlayTelemetry] GET /api/telemetry error:', error.message);
@@ -2029,7 +2031,7 @@ function registerPlayTelemetryRoutes({ app, pool }) {
         ...scanOptions,
         forceRefresh: true
       });
-      notifyTelemetryCacheInvalidators();
+      notifyTelemetryCacheInvalidators(pkg);
       return res.json(result);
     } catch (error) {
       console.error('[PlayTelemetry] POST /api/telemetry/scan error:', error.message);

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchCatalogueWithRetry, catalogueErrorMessage } from "./catalogueFetchRetry.js";
 import { API_BASE } from "../apiConfig";
-import { getCachedCatalogue, setCachedCatalogue, onCatalogueUpdate, broadcastCatalogueUpdate } from "./atlasCache";
+import { getCachedCatalogue, setCachedCatalogue, onCatalogueUpdate, broadcastCatalogueUpdate, getRecentCataloguePage, clearRecentCataloguePages, rememberRecentCataloguePage } from "./atlasCache";
 
 // Query strings are deterministic: the same server-side search/filter set
 // is used for paging and CSV. Date boundaries come from the existing UI.
@@ -41,9 +41,10 @@ export function useCatalogueRequests({ platform, queryKey, initialLimit, fetcher
   const lastSync = useRef(0);
   const [requestState, setRequestState] = useState({ key: null, pending: false, error: null, append: false });
 
-  const request = useCallback(async ({ fresh = false, append = false, count, all = false, broadcast = false } = {}) => {
+  const request = useCallback(async ({ fresh = false, scanRefresh = false, append = false, count, all = false, broadcast = false } = {}) => {
     const cfg = current.current;
     const key = cfg.queryKey;
+    if (fresh) clearRecentCataloguePages(platform);
     const previous = dataRef.current;
     if (append && (active.current || previous.requestKey !== key || !previous.pagination?.hasMore)) return false;
     if (active.current) active.current.abort();
@@ -57,11 +58,13 @@ export function useCatalogueRequests({ platform, queryKey, initialLimit, fetcher
     if (append) params.set("offset", String(previous.games.length));
     if (all) params.set("all", "1");
     if (fresh) params.set("fresh", "1");
+    if (scanRefresh) params.set("scanRefresh", "1");
     setRequestState({ key, pending: true, error: null, append });
     cfg.setRefreshing(Boolean(previous.requestKey));
     try {
       const res = await fetchCatalogueWithRetry(cfg.fetcher, `${API_BASE}/api/${platform}/overview?${params}`, { signal: controller.signal, cache: "no-store" }, { append });
       if (!res.ok) {
+        if ([401,403].includes(res.status)) clearRecentCataloguePages(platform);
         throw new Error(catalogueErrorMessage(res.status, append, previous.requestKey === key && Array.isArray(previous.games)));
       }
       const nextPage = await res.json();
@@ -84,7 +87,10 @@ export function useCatalogueRequests({ platform, queryKey, initialLimit, fetcher
       lastSync.current = Date.now();
       if (cfg.lastSyncedAtRef) cfg.lastSyncedAtRef.current = Number(page?.loadedAt) || lastSync.current;
       // Never cache a full "Show All" download or the next 150 rows on disk.
-      if (!append && !all) void setCachedCatalogue(cacheKey, next, null);
+      if (!append && !all) {
+        rememberRecentCataloguePage(platform, key, next);
+        void setCachedCatalogue(cacheKey, next, null);
+      }
       if (broadcast || fresh) broadcastCatalogueUpdate(platform, page?.revision || null);
       setRequestState({ key, pending: false, error: null, append: false });
       return true;
@@ -124,7 +130,9 @@ export function useCatalogueRequests({ platform, queryKey, initialLimit, fetcher
       });
     }
     const unsubscribe = onCatalogueUpdate(msg => {
-      if (msg.platform !== platform || (msg.etag && msg.etag === dataRef.current.pagination?.revision)) return;
+      if (msg.platform !== platform) return;
+      clearRecentCataloguePages(platform, msg.etag);
+      if (msg.etag && msg.etag === dataRef.current.pagination?.revision) return;
       if ((dataRef.current.games?.length || 0) > current.current.initialLimit && dataRef.current.requestKey === current.current.queryKey) {
         setRequestState(prev => prev.pending ? prev : { key: current.current.queryKey, pending: false, error: "Catalogue updated. Loaded titles are preserved; refresh to see the latest.", append: false });
       } else if (!active.current) void request();
@@ -150,11 +158,18 @@ export function useCatalogueRequests({ platform, queryKey, initialLimit, fetcher
       setRequestState({ key: queryKey, pending: false, error: null, append: false });
       return undefined;
     }
-    // A new filter never shows old results as if they matched.
+    // Reuse only an exact, recently validated query for the current session.
+    // New queries always go to the server and cover the entire catalogue.
+    const cached = getRecentCataloguePage(platform, queryKey);
+    if (cached && dataRef.current.requestKey !== queryKey) {
+      dataRef.current = cached;
+      current.current.setOverview(cached);
+      current.current.setLoading(false);
+    }
     setRequestState({ key: queryKey, pending: true, error: null, append: false });
     const timer = setTimeout(() => void request(), isFirst ? 0 : 180);
     return () => clearTimeout(timer);
-  }, [queryKey, request]);
+  }, [queryKey, request, platform]);
 
   const matchesQuery = !overview.pagination || overview.requestKey === queryKey;
   const pending = (requestState.key === queryKey && requestState.pending) ||
