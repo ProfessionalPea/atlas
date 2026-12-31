@@ -1,3 +1,4 @@
+import MobileNavigation from "./components/ui/MobileNavigation.jsx";
 import DatabaseTraffic from "./components/ui/DatabaseTraffic.jsx";
 import SignalLogin, { SignalEntryVeil } from "./components/ui/SignalLogin.jsx";
 import { atlasFetch } from "./lib/atlasFetch.js";
@@ -11,6 +12,7 @@ import InlineGameInspector from "./InlineGameInspector.jsx";
 import { inspectionRowProps } from "./lib/inlineInspection.js";
 import AtlasIcon from "./components/ui/AtlasIcon.jsx";
 import "./studio.css";
+import "./mobile.css";
 import ThemeToggle from "./components/ui/ThemeToggle.jsx";
 import { readTheme, normalizeTheme, applyTheme } from "./themePreferences.js";
 import { StudioBar, CommandPalette } from "./components/ui/StudioFlow";
@@ -1134,7 +1136,7 @@ function App() {
 
   // Preload heavy lazy-split views on idle so switching to Amazon feels instant
   useEffect(() => {
-    if (!authToken || !currentUser || !isTabAllowedForUser("amazon") || navigator.connection?.saveData) return undefined;
+    if (!authToken || !currentUser || !isTabAllowedForUser("amazon") || navigator.connection?.saveData || window.matchMedia("(max-width: 767px)").matches) return undefined;
     const timer = window.setTimeout(() => {
       void import("./AmazonIntelligenceView.jsx");
     }, 600);
@@ -2862,7 +2864,7 @@ function App() {
             ({ settings: "Settings", countryScans: "Country scans", dashboard: "Dashboard" })[activeTab]} />}
 
         <div className="atlas-search flex-1 flex justify-center min-w-0">
-          <button type="button" aria-label="Open commands" onClick={() => setPalette(recent.current)} className="sm:hidden p-2"><AtlasIcon name="search" size={17} /></button>
+          <button type="button" aria-label="Search Atlas" onClick={() => setPalette(recent.current)} className="sm:hidden p-2"><AtlasIcon name="search" size={17} /></button>
           <div className="hidden sm:block relative w-full max-w-[540px]" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center h-9 rounded-lg bg-input-bg border border-border-subtle focus-within:border-accent focus-within:bg-surface-solid transition-colors px-3 gap-2.5">
               <AtlasIcon name="search" size={16} className="text-text-muted" />
@@ -4274,37 +4276,16 @@ function App() {
         </main>
       </div>
 
-      {/* MOBILE BOTTOM NAVIGATION */}
-      <nav className="fixed bottom-0 left-0 right-0 z-50 md:hidden bg-surface-solid/95 backdrop-blur-md border-t border-border-subtle px-2 pb-[env(safe-area-inset-bottom)]">
-        <div className="h-16 flex items-center justify-around overflow-x-auto">
-          {workspaceTabs
-            .filter((tab) => isTabAllowedForUser(tab.id))
-            .concat(
-              isAdmin
-                ? [
-                    { id: "dashboard", icon: "dashboard", label: "Dashboard" },
-                    { id: "countryScans", icon: "public", label: "Countries" },
-                    { id: "settings", icon: "settings", label: "Settings" }
-                  ]
-                : []
-            )
-            .map((tab) => (
-            <a key={`mobile-${tab.id}`} onPointerDown={() => warmTab(tab.id)} href={TAB_TO_PATH[tab.id]} onClick={(e) => handleTabLinkClick(e, tab.id)} className="flex flex-col items-center gap-1 min-w-[56px]">
-              <span className={cn(
-                "w-11 h-7 rounded-lg flex items-center justify-center transition-colors",
-                activeTab === tab.id ? "bg-primary-container text-on-primary-container" : "text-text-muted"
-              )}>
-                {tab.customIcon ? (
-                  <tab.customIcon className="w-[18px] h-[18px] flex-shrink-0" />
-                ) : (
-                  <AtlasIcon name={tab.icon} size={18} />
-                )}
-              </span>
-              <span className={cn("text-[11px] font-medium truncate", activeTab === tab.id ? "text-text-main" : "text-text-muted")}>{tab.label}</span>
-            </a>
-          ))}
-        </div>
-      </nav>
+      <MobileNavigation tabs={[
+        ...workspaceTabs.filter(tab => isTabAllowedForUser(tab.id)),
+        ...(isAdmin ? [
+          { id: "dashboard", icon: "dashboard", label: "Dashboard" },
+          { id: "countryScans", icon: "public", label: "Country Scans" },
+          { id: "settings", icon: "settings", label: "Settings" }
+        ] : [])
+      ]} active={activeTab} hrefs={TAB_TO_PATH} onNavigate={handleTabLinkClick}
+        onTeam={() => { if (activeTab === "settings") focusTeamPanel(); else { jumpToTeam.current = true; navigateToTab("settings"); } }}
+        onHelp={() => setIsGuideOpen(true)} isAdmin={isAdmin} />
 
       <AnimatePresence>
         {countryScanModalOpen && (

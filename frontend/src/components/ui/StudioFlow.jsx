@@ -1,3 +1,4 @@
+import useMobileLayout from "../../lib/useMobileLayout.js";
 import { useWorkspaceSearch } from "../../lib/useWorkspaceSearch.js";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import AtlasIcon from "./AtlasIcon";
@@ -5,10 +6,12 @@ import AtlasIcon from "./AtlasIcon";
 // Keep the scroll-linked artwork local to two small composited layers. Read layout
 // only when the active scene mounts or resizes; no per-scroll root style writes.
 export function StudioBar({ title, motion, section }) {
+  const mobile = useMobileLayout();
   const bar = useRef(null);
   const strip = useRef(null);
   const stripImage = useRef(null);
   useLayoutEffect(() => {
+    if (mobile) return;
     const button = bar.current;
     const header = button.closest("header");
     const root = header.closest("[data-layout]");
@@ -112,7 +115,7 @@ export function StudioBar({ title, motion, section }) {
       header.removeAttribute("data-scene-folded");
       clip.style.removeProperty("opacity");
     };
-  }, [motion, section]);
+  }, [motion, section, mobile]);
   return <>
     <span className="studio-header-scene" ref={strip} aria-hidden="true">
       <span className="studio-header-image" ref={stripImage} />
