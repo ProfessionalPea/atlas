@@ -1,11 +1,9 @@
-const { runWithoutScanRecovery, runBackgroundDatabaseWork } = require('./DatabasePool');
+const { runBackgroundDatabaseWork } = require('./DatabasePool');
 const { storeUpdateDate, updateWindow, matchesUpdateWindow } = require('./GameUpdateDate');
 const { allowedIds } = require('./AccessPolicy');
-const COLLECTIONS_CACHE_TTL_MS = 3 * 60 * 1000;
+const COLLECTIONS_CACHE_TTL_MS = 15 * 60 * 1000;
 let collectionsVersion = Date.now();
 let datasetCache = { expiresAt: 0, data: null, inflight: null };
-let collectionWarmPool = null;
-let collectionWarmTimer = null;
 
 const APP_CATEGORIES = new Set([
   'tools', 'productivity', 'personalization', 'photography', 'maps & navigation',
@@ -23,7 +21,7 @@ function invalidateCollectionsCache({ dataOnly = false } = {}) {
   collectionsVersion = Math.max(Date.now(), collectionsVersion + 1);
   if (dataOnly) datasetCache.expiresAt = 0;
   else datasetCache = { expiresAt: 0, data: null, inflight: null };
-  scheduleCollectionsWarmup();
+  // Rebuild on demand. A scan must not reload unused collections.
 }
 
 async function initializeCollectionsStorage(pool) {
@@ -692,16 +690,6 @@ async function getCollectionsDataset(pool, forceFresh = false) {
   return cache.inflight;
 }
 
-// Warm only after a quiet period; no browser prefetch or repeated timer polling.
-function scheduleCollectionsWarmup() {
-  if (!collectionWarmPool) return;
-  clearTimeout(collectionWarmTimer);
-  collectionWarmTimer = setTimeout(() => {
-    void runBackgroundDatabaseWork(() => runWithoutScanRecovery(() => getCollectionsDataset(collectionWarmPool))).catch(err => console.warn('[Collections warmup]', err.message));
-  }, 20000);
-  collectionWarmTimer.unref?.();
-}
-
 function toSummaryEntry(entry) {
   return {
     id: entry.id,
@@ -740,8 +728,6 @@ function itemMatchesAllowedCompetitors(item, allowedSet) {
 }
 
 function registerCollectionsRoutes({ app, pool }) {
-  collectionWarmPool = pool;
-  scheduleCollectionsWarmup();
   app.get('/api/collections', async (req, res) => {
     try {
       const forceFresh = req.query?.fresh === '1';

@@ -15,6 +15,9 @@ test('warm reads coalesce and dirty publisher IDs merge without losing untouched
   const result=await c.read(loader);
   assert.equal(changes,1); assert.equal(full,1);
   assert.deepEqual(result.rows.map(r=>r.title),['new','still searchable']);
+  now=150;
+  await c.read(loader);
+  assert.equal(full,1, "presentation TTL must not reload the catalogue");
   now=1200;
   await c.read(loader);
   assert.equal(full,2);
@@ -33,4 +36,12 @@ test('failed delta retained; hard invalidation does not republish outdated rows'
   await old;
   assert.deepEqual((await fresh).rows,[{id:2}]);
   assert.deepEqual(c.peek().rows,[{id:2}]);
+});
+
+test('explicit fresh request still reconciles out-of-process changes', async () => {
+  const c = createResidentCatalogue();
+  let n=0;
+  const loader=async ()=>({rows:[{id:++n}]});
+  await c.read(loader);
+  assert.equal((await c.read(loader,{fresh:true})).rows[0].id,2);
 });

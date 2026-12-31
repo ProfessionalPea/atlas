@@ -15,7 +15,13 @@ function createResidentCatalogue({ ttlMs = 180000, reconcileMs = 900000, now = D
     epoch++; value = null; dirty = new Set(); full = false; expires = 0; lastFull = 0;
   }
   async function read(loader, { fresh = false, retryDirty = true } = {}) {
-    if (!fresh && value && expires > now() && !full && !dirty.size) return value;
+    // App writes mark dirty or invalidate synchronously. Do not download 6k
+    // unchanged rows just because the presentation TTL expired. Reconcile
+    // periodically for out-of-process edits and let explicit refresh bypass it.
+    if (!fresh && value && !full && !dirty.size && now() - lastFull < reconcileMs) {
+      expires = now() + ttlMs;
+      return value;
+    }
     if (active) {
       const running = active;
       if (running.epoch === epoch) {

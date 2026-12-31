@@ -1,3 +1,4 @@
+import DatabaseTraffic from "./components/ui/DatabaseTraffic.jsx";
 import SignalLogin, { SignalEntryVeil } from "./components/ui/SignalLogin.jsx";
 import { atlasFetch } from "./lib/atlasFetch.js";
 import { useWorkspaceSearch } from "./lib/useWorkspaceSearch.js";
@@ -140,6 +141,8 @@ function parseInstalls(installStr) {
 const responseEtagCache = new Map();
 
 // Every API request supplies the session auth token
+const loadDatabaseTraffic = signal => fetchJson(API_BASE + "/api/settings/database-traffic", { signal });
+
 async function fetchJson(url, options = {}) {
   const token = localStorage.getItem(AUTH_TOKEN_KEY);
   const method = String(options.method || "GET").toUpperCase();
@@ -673,6 +676,8 @@ function App() {
   const [activeTab, setActiveTab] = useState(() => {
     try {
       const u = JSON.parse(localStorage.getItem(AUTH_USER_KEY));
+  const activeTabRef = useRef(activeTab);
+  useEffect(() => { activeTabRef.current = activeTab; }, [activeTab]);
       const fromUrl = typeof window !== "undefined" ? resolveTabFromPath(window.location.pathname) : null;
       if (fromUrl) return fromUrl;
       return u?.role === "admin" ? "dashboard" : "playStore";
@@ -827,7 +832,10 @@ function App() {
   const [countryScanViewTab, setCountryScanViewTab] = useState("availability");
   const [countryPerformanceSort, setCountryPerformanceSort] = useState("atlas_desc");
   const [selectedGameCountryScan, setSelectedGameCountryScan] = useState(null);
-  const [countryScanLibrary, setCountryScanLibrary] = useState(() => initialDashCache?.countryScanLibrary || []);
+  const [countryScanLibrary, setCountryScanLibrary] = useState([]);
+  const [countryLibraryLoading, setCountryLibraryLoading] = useState(true);
+  const [countryLibraryError, setCountryLibraryError] = useState("");
+  const countryLibraryGeneration = useRef(0);
   const [countryLibrarySearch, setCountryLibrarySearch] = useState("");
   const deferredCountryLibrarySearch = useDeferredValue(countryLibrarySearch);
   const [scanProgress, setScanProgress] = useState({
@@ -1203,9 +1211,6 @@ function App() {
         ? [
             fetchJson(`${API_BASE}/api/settings`).then(data => {
               if (data && !data.error) nextSettings = data;
-            }),
-            fetchJson(`${API_BASE}/api/country-scans`).then(data => {
-              freshData.countryScanLibrary = Array.isArray(data) ? data : [];
             })
           ]
         : []),
@@ -1228,7 +1233,6 @@ function App() {
         if (freshData.savedCompetitors) setSavedCompetitors(freshData.savedCompetitors);
         if (nextEmails) setEmailLists(nextEmails);
         if (nextSettings) setSettings(prev => ({ ...prev, ...nextSettings }));
-        if (freshData.countryScanLibrary) setCountryScanLibrary(freshData.countryScanLibrary);
         if (freshData.suspendedGames) setSuspendedGames(freshData.suspendedGames);
         void setCachedCatalogue("atlas_dashboard_meta", freshData);
       }
@@ -1249,7 +1253,6 @@ function App() {
       if (cached.data.targetLists) setTargetLists(cached.data.targetLists);
       if (cached.data.savedCompetitors) setSavedCompetitors(cached.data.savedCompetitors);
       if (cached.data.emailLists) setEmailLists(cached.data.emailLists);
-      if (cached.data.countryScanLibrary) setCountryScanLibrary(cached.data.countryScanLibrary);
       if (cached.data.suspendedGames) setSuspendedGames(cached.data.suspendedGames);
     });
     return () => { cancelled = true; };
@@ -1264,7 +1267,7 @@ function App() {
       initialLoadTokenRef.current = authToken;
       void loadAllData();
     };
-    const foreground = ["dashboard", "settings", "automated", "countryScans"].includes(activeTab);
+    const foreground = ["dashboard", "settings", "automated"].includes(activeTab);
     if (foreground) load();
   }, [authToken, currentUser, activeTab, loadAllData]);
 
@@ -2267,14 +2270,30 @@ function App() {
   }, []);
 
   const refreshCountryScanLibrary = useCallback(async () => {
-    if (!isAdmin) return;
+    if (!isAdmin || !authToken) return;
+    const generation = ++countryLibraryGeneration.current;
+    const current = () => generation === countryLibraryGeneration.current && authToken === localStorage.getItem(AUTH_TOKEN_KEY) && !logoutPending.current;
+    setCountryLibraryLoading(true);
+    setCountryLibraryError("");
     try {
       const data = await fetchJson(API_BASE + "/api/country-scans");
-      setCountryScanLibrary(Array.isArray(data) ? data : []);
+      if (current()) setCountryScanLibrary(Array.isArray(data) ? data : []);
     } catch (error) {
-      console.error("Country scan library refresh failed:", error);
+      if (current()) setCountryLibraryError("Could not load saved scans. Please retry.");
+    } finally {
+      if (current()) setCountryLibraryLoading(false);
     }
-  }, []);
+  }, [isAdmin, authToken]);
+
+  useEffect(() => {
+    countryLibraryGeneration.current++;
+    setCountryScanLibrary([]);
+    setCountryLibraryLoading(true);
+  }, [authToken, isAdmin]);
+  useEffect(() => {
+    if (activeTab !== "countryScans" || !isAdmin) return;
+    void refreshCountryScanLibrary();
+  }, [activeTab, isAdmin, refreshCountryScanLibrary]);
 
   const openCountryScanDetails = useCallback((payload, packageName) => {
     if (payload) {
@@ -2301,8 +2320,8 @@ function App() {
 
     const libraryEntry = countryScanLibrary.find(item => item.packageName === packageName);
     const cached = countryScanDetailCacheRef.current.get(packageName);
-    const cacheMatchesLatest = cached &&
-      (!libraryEntry?.scanId || Number(cached.scan?.id) === Number(libraryEntry.scanId));
+    const cacheMatchesLatest = cached && libraryEntry?.scanId &&
+      Number(cached.scan?.id) === Number(libraryEntry.scanId);
 
     setCountryPackage(packageName);
     setCountryScanError("");
@@ -2529,8 +2548,9 @@ function App() {
           setIsCountryScanMinimized(false);
           setCountryScanModalOpen(true);
           localStorage.removeItem(COUNTRY_SCAN_JOB_KEY);
-          void refreshCountryScanLibrary();
-          void loadAllData();
+          // Refresh the saved library only when it is visible.
+          if (activeTabRef.current === "countryScans") void refreshCountryScanLibrary();
+          if (["dashboard", "settings", "automated"].includes(activeTabRef.current)) void loadAllData();
           const liveCount = Number(payload?.scan?.counts?.live) || 0;
           AtlasFeedback.toast(`Country scan finished for ${status.packageName} (${liveCount} live).`, { tone: "success" });
 
@@ -3809,7 +3829,15 @@ function App() {
                 </div>
               </div>
 
-              {filteredCountryScanLibrary.length === 0 ? (
+              <div className="flex items-center justify-between gap-2 text-xs text-text-muted" aria-live="polite">
+                <span>{countryLibraryError || (countryLibraryLoading ? "Loading saved scans…" : "")}</span>
+                <button type="button" onClick={refreshCountryScanLibrary} disabled={countryLibraryLoading} className="h-9 px-3 rounded-lg border border-border-subtle hover:bg-input-bg disabled:opacity-50">
+                  {countryLibraryError ? "Retry" : "Refresh history"}
+                </button>
+              </div>
+              {countryLibraryLoading && countryScanLibrary.length === 0 ? (
+                <WorkspaceSkeleton title="Saved country scans" />
+              ) : countryLibraryError && countryScanLibrary.length === 0 ? null : filteredCountryScanLibrary.length === 0 ? (
                 <div className="bg-surface-solid border border-border-subtle rounded-xl min-h-[260px] flex flex-col items-center justify-center text-center p-8">
                   <div className="w-10 h-10 rounded-lg bg-input-bg border border-border-subtle text-text-muted flex items-center justify-center">
                     <AtlasIcon name="public_off" size={18} />
@@ -4174,6 +4202,8 @@ function App() {
                   </button>
                 </div>
               </form>
+
+              <DatabaseTraffic load={loadDatabaseTraffic} />
 
               <section id="team-access" aria-label="Team & Access" tabIndex={-1} className="scroll-mt-20">
                 <Suspense fallback={<div className="py-8 text-center text-xs text-text-muted">Loading Users...</div>}>

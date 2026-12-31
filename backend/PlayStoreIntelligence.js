@@ -2688,6 +2688,7 @@ function registerPlayCacheInvalidator(fn) {
 // Country scans only change listing status and country telemetry, not account
 // memberships. Retain scoped snapshots and allow one coalesced refresh.
 function refreshCountryCatalogue({ final = false, packages = null } = {}) {
+  require('./CountryScanOverview').invalidateCountryOverview();
   if (!Array.isArray(packages) || packages.length) {
     const raw = playOverviewRows.peek();
     const wanted = new Set(packages || []);
@@ -2719,6 +2720,7 @@ function refreshPlayPublisherCatalogue(publisherIds, { final = false } = {}) {
   }
 }
 function invalidatePlayOverviewCache(options = {}) {
+  require('./CountryScanOverview').invalidateCountryOverview();
   playSnapshots.invalidate();
   require('./WorkspaceSearch').invalidateWorkspaceSearch();
   playOverviewCache.invalidate();
