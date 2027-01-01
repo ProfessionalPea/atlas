@@ -23,7 +23,7 @@ test("responsive artwork illumination starts on load (including cached artwork),
   assert.match(css, /signal-art-enter 2200ms/);
   assert.match(css, /signal-form-enter 1050ms 260ms/);
   assert.match(login, /<form onSubmit=\{onSubmit\}/);
-  assert.match(login, /required autoFocus\s+disabled=\{busy\}/);
+  assert.match(login, /required autoFocus=\{!mobile\}\s+disabled=\{busy\}/);
   assert.doesNotMatch(css, /signal-reflection|will-change:\s*filter|backdrop-filter/);
 });
 

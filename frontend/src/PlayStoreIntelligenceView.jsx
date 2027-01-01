@@ -1,3 +1,5 @@
+import useMobileLayout from "./lib/useMobileLayout.js";
+import MobileCatalogue from "./components/ui/MobileCatalogue.jsx";
 import { sortSuspendedAccounts } from "./lib/suspendedAccounts.js";
 import { CatalogueColGroup, CatalogueHeader } from "./components/ui/CatalogueColumns.jsx";
 import { catalogueQueryKey, useCatalogueRequests } from "./lib/useCatalogueRequests.js";
@@ -152,6 +154,7 @@ function PlayStoreIntelligenceView({
   onActivityChange,
   isAdmin = false
 }) {
+  const mobile = useMobileLayout();
   const columns = useColumnPreferences("play", isAdmin);
   const fetcher = useCallback((url, options = {}) => {
     const token = localStorage.getItem("atlas_auth_token");
@@ -490,7 +493,7 @@ function PlayStoreIntelligenceView({
     batch: isAdmin && showCountryBatchModal, batchDays: countryBatchUpdateDays
   });
   const { loadOverview, loadMore, downloadCsv, matchesQuery, pending: cataloguePending, error: catalogueError, appending } = useCatalogueRequests({
-    platform: "play", queryKey, initialLimit: 100, fetcher, overview, setOverview, setLoading, setRefreshing: setIsRefreshingOverview,
+    platform: "play", queryKey, initialLimit: mobile ? 40 : 100, fetcher, overview, setOverview, setLoading, setRefreshing: setIsRefreshingOverview,
     lastSyncedAtRef,
     onRows: games => setActiveGameDrawer(prev => {
       if (!prev?.package_name) return prev;
@@ -2403,16 +2406,16 @@ function PlayStoreIntelligenceView({
     return Math.min(99, Math.round(((completed + subFraction) / total) * 100));
   }, [countryQueueStatus]);
 
-  const renderInspection = (game, count, fullStats = false) => isInspected(activeGameDrawer, game) && (
-    <InlineInspectionRow columns={count}>
-      <InlineGameInspector game={game} publisherName={getDisplayName(game.publisher_name)}
+  const inspectionContent = (game, fullStats = false) => <InlineGameInspector game={game} publisherName={getDisplayName(game.publisher_name)}
         onClose={() => { setActiveGameDrawer(null); setHistoryKey(null); }}
         onRefreshTelemetry={handleRefreshSingleGame} isRefreshing={refreshingPkg === game.package_name || refreshingSelected}
         onOpenCountryScan={onOpenCountryScan} onScanCountry={onScanCountry}
+        onQueueCountry={isAdmin ? packageName => handleStartCountryQueue({scope:"single",packageName,skipDays:0}) : undefined}
         isAdmin={isAdmin} countryScanning={countryQueueStatus.running || countryScanning}
         showStats={fullStats || columns.hidden.includes("Installs") || columns.hidden.includes("Rating & reviews") || columns.hidden.includes("Original release")}
-        showHistory={historyKey === inspectionKey(game)} showHistoryControl={fullStats || columns.hidden.includes("Installs")} />
-    </InlineInspectionRow>
+        showHistory={historyKey === inspectionKey(game)} showHistoryControl={fullStats || columns.hidden.includes("Installs")} />;
+  const renderInspection = (game, count, fullStats = false) => isInspected(activeGameDrawer, game) && (
+    <InlineInspectionRow columns={count}>{inspectionContent(game, fullStats)}</InlineInspectionRow>
   );
   return (
     <div className="flex flex-col w-full gap-5 atlas-page-enter">
@@ -3623,7 +3626,7 @@ function PlayStoreIntelligenceView({
             </div>
           ) : (
             <div className="catalog-scroll overflow-x-auto border border-border-subtle rounded-xl max-h-[540px] overflow-y-auto">
-              <table className="w-full text-left text-xs">
+              <table className="mobile-card-table mobile-suspended-table w-full text-left text-xs">
                 <thead className="bg-input-bg text-text-muted uppercase tracking-wider text-[11px] sticky top-0 z-10 border-b border-border-subtle">
                   <tr>
                     <th className="py-3 px-4 font-semibold">Game</th>
@@ -3672,7 +3675,7 @@ function PlayStoreIntelligenceView({
           {overview.pagination && matchesQuery && overview.pagination.hasMore && (
             <div className="flex justify-between items-center text-xs text-text-muted">
               <span>Showing {overview.games.length.toLocaleString()} of {overview.pagination.total.toLocaleString()} titles</span>
-              <button type="button" disabled={cataloguePending} onClick={() => loadMore(150)} className="h-8 px-3 rounded-lg bg-input-bg border border-border-subtle text-text-main">Show +150 More</button>
+              <button type="button" disabled={cataloguePending} onClick={() => loadMore(mobile ? 40 : 150)} className="h-8 px-3 rounded-lg bg-input-bg border border-border-subtle text-text-main">{mobile ? "Load 40 more" : "Show +150 More"}</button>
             </div>
           )}
         </div>
@@ -3734,7 +3737,7 @@ function PlayStoreIntelligenceView({
             </div>
           ) : (
             <div className="catalog-scroll overflow-x-auto border border-border-subtle rounded-xl max-h-[540px] overflow-y-auto">
-              <table className="w-full text-left text-xs">
+              <table className="mobile-card-table mobile-republished-table w-full text-left text-xs">
                 <thead className="bg-input-bg text-text-muted uppercase tracking-wider text-[11px] sticky top-0 z-10 border-b border-border-subtle">
                   <tr>
                     <th className="py-3 px-4 font-semibold">Game</th>
@@ -3786,7 +3789,7 @@ function PlayStoreIntelligenceView({
           {overview.pagination && matchesQuery && overview.pagination.hasMore && (
             <div className="flex justify-between items-center text-xs text-text-muted">
               <span>Showing {overview.games.length.toLocaleString()} of {overview.pagination.total.toLocaleString()} titles</span>
-              <button type="button" disabled={cataloguePending} onClick={() => loadMore(150)} className="h-8 px-3 rounded-lg bg-input-bg border border-border-subtle text-text-main">Show +150 More</button>
+              <button type="button" disabled={cataloguePending} onClick={() => loadMore(mobile ? 40 : 150)} className="h-8 px-3 rounded-lg bg-input-bg border border-border-subtle text-text-main">{mobile ? "Load 40 more" : "Show +150 More"}</button>
             </div>
           )}
         </div>
@@ -3851,7 +3854,7 @@ function PlayStoreIntelligenceView({
             />
 
             </SecondaryFilters>
-            <ColumnMenu columns={PLAY_COLUMNS} {...columns} />
+            {!mobile && <ColumnMenu columns={PLAY_COLUMNS} {...columns} />}
             <AtlasSelect
               value={sortBy}
               onChange={(val) => setSortBy(val)}
@@ -3861,7 +3864,7 @@ function PlayStoreIntelligenceView({
               searchable={false}
             />
 
-            <div className="relative">
+            <div className="relative mobile-catalog-search">
               <AtlasIcon
                 name="search"
                 size={15}
@@ -3931,7 +3934,17 @@ function PlayStoreIntelligenceView({
           <TableSkeleton rows={8} cols={isAdmin ? 10 : 9} />
         ) : (
           <>
-            <div className="catalog-scroll overflow-x-auto border border-border-subtle rounded-xl max-h-[540px] overflow-y-auto">
+            {mobile ? <MobileCatalogue games={displayedGames} active={activeGameDrawer} onInspect={toggleGameInspection}
+                store="play" publisherName={getDisplayName} statusFor={getAppReleaseStatus}
+                competitorFor={game => game.competitor_name || getCompetitorNamesForGame(game)[0]}
+                selected={selectedPkgSet} onSelect={isAdmin ? togglePkgSelect : undefined} selectionDisabled={refreshingSelected}
+                onSelectAll={() => setSelectedPkgSet(prev => {
+                  const next = new Set(prev);
+                  const all = displayedGames.every(game => next.has(game.package_name));
+                  displayedGames.forEach(game => all ? next.delete(game.package_name) : next.add(game.package_name));
+                  return next;
+                })}
+                inspector={game => inspectionContent(game, true)} /> : <div className="catalog-scroll overflow-x-auto border border-border-subtle rounded-xl max-h-[540px] overflow-y-auto">
               <table className={`research-table catalogue-resizable research-play w-full text-left text-xs ${isAdmin ? "" : "research-readonly"}`} data-hidden-columns={columns.attribute} data-custom-widths={Object.keys(columns.sizing.widths).length? "true":undefined} style={columns.sizing.style}>
                 <CatalogueColGroup specs={columns.sizing.specs} />
                 <thead className="bg-input-bg text-text-muted uppercase tracking-wider text-[11px] sticky top-0 z-10 border-b border-border-subtle">
@@ -4306,7 +4319,7 @@ function PlayStoreIntelligenceView({
                   })}
                 </tbody>
               </table>
-            </div>
+            </div>}
             {moreRows && (
               <div className="flex items-center justify-between gap-2 pt-1 text-xs text-text-muted">
                 <span className="tabular-nums">
@@ -4316,10 +4329,10 @@ function PlayStoreIntelligenceView({
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => showMore(150)} disabled={cataloguePending}
+                    onClick={() => showMore(mobile ? 40 : 150)} disabled={cataloguePending}
                     className="h-8 px-3 rounded-lg bg-input-bg hover:bg-surface-solid border border-border-subtle text-text-main font-medium transition"
                   >
-                    Show +150 More
+                    {mobile ? "Load 40 more" : "Show +150 More"}
                   </button>
                   <button
                     type="button"
