@@ -10,6 +10,7 @@ const {
 } = require("./Security");
 const { getDatabasePool, isConnectivityError, runScanWithDatabaseRecovery, runWithoutScanRecovery } = require("./DatabasePool");
 const { persistCountryScan } = require("./CountryScanPersistence");
+const { sql: countryOverviewSql, emptyCounts, countryCounts, readCountryOverview } = require("./CountryScanOverview");
 // Keep the existing production configuration guard; sessions are now opaque,
  // revocable random credentials rather than self-contained signed tokens.
 getSessionSecret();
@@ -35,7 +36,6 @@ const fs = require("fs");
 const { invalidateDirectoryCache, initializeExtensions } = require("./AtlasExtensions");
 const { invalidatePlayOverviewCache, syncLegacyAccountsAndCompetitors } = require("./PlayStoreIntelligence");
 const { isVerifiedListing, restoreVerifiedPlayPackages, countryListingStatus } = require("./PlayAvailability");
-const { warmDefaultMarketSummary } = require("./MarketSummary");
 const { warmKeywordCorpusIndex } = require("./IntelligenceFeatures");
 const {
   normalizeAdsId,
@@ -1134,6 +1134,7 @@ app.get("/api/country-scans/active", (_req, res) => {
 
 app.get("/api/country-scans", async (_req, res) => {
   try {
+    const items = await readCountryOverview(async () => {
     const { rows: latestRows } = await pool.query(`
       WITH latest AS (
         SELECT DISTINCT ON (package_name)
@@ -1176,53 +1177,12 @@ app.get("/api/country-scans", async (_req, res) => {
       ORDER BY latest.completed_at DESC NULLS LAST, latest.id DESC
     `);
 
-    if (latestRows.length === 0) {
-      res.set("Cache-Control", "no-store");
-      return res.json([]);
-    }
-
+    if (latestRows.length === 0) return [];
     const scanIds = latestRows.map(row => Number(row.id));
-    const { rows: resultRows } = await pool.query(
-      `SELECT scan_id, release_state, is_paid
-       FROM package_country_scan_results
-       WHERE scan_id = ANY($1::bigint[])
-         AND country_code::text = ANY($2::text[])`,
-      [scanIds, COUNTRY_CODES]
-    );
-
-    const countsByScan = new Map();
-
-    for (const row of resultRows) {
-      const scanId = Number(row.scan_id);
-      if (!countsByScan.has(scanId)) {
-        countsByScan.set(scanId, {
-          live: 0,
-          pre_register: 0,
-          early_access: 0,
-          unavailable: 0,
-          unknown: 0,
-          paidCountries: 0
-        });
-      }
-
-      const counts = countsByScan.get(scanId);
-      if (Object.prototype.hasOwnProperty.call(counts, row.release_state)) {
-        counts[row.release_state] += 1;
-      } else {
-        counts.unknown += 1;
-      }
-      if (row.is_paid === true) counts.paidCountries += 1;
-    }
-
-    const items = latestRows.map(row => {
-      const counts = countsByScan.get(Number(row.id)) || {
-        live: 0,
-        pre_register: 0,
-        early_access: 0,
-        unavailable: 0,
-        unknown: 0,
-        paidCountries: 0
-      };
+    const { rows: resultRows } = await pool.query(countryOverviewSql, [scanIds, COUNTRY_CODES]);
+    const countsByScan = countryCounts(resultRows);
+    return latestRows.map(row => {
+      const counts = countsByScan.get(Number(row.id)) || emptyCounts();
 
       return {
         scanId: Number(row.id),
@@ -1250,6 +1210,7 @@ app.get("/api/country-scans", async (_req, res) => {
       };
     });
 
+    }); // shared admin-only summary; invalidated by catalogue/country mutations
     res.set("Cache-Control", "no-store");
     return res.json(items);
   } catch (error) {
@@ -1870,6 +1831,12 @@ app.get("/api/stats", async (req, res) => {
     const games = (await pool.query("SELECT COUNT(*) FROM games")).rows[0].count;
     res.json({ competitors: Number(competitors), accounts: Number(accounts), games: Number(games) });
   } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.get("/api/settings/database-traffic", (req, res) => {
+  if (req.user?.role !== "admin") return res.status(403).json({ error: "Forbidden" });
+  res.set("Cache-Control", "private, no-store");
+  return res.json(pool.trafficSnapshot());
 });
 
 app.get("/api/settings", async (_req, res) => {
@@ -3238,7 +3205,6 @@ authInitialization
       console.log("Atlas backend running on http://localhost:" + PORT);
       pool.startMonitor();
       setTimeout(() => {
-        void warmDefaultMarketSummary(pool);
         void warmKeywordCorpusIndex(pool);
       }, 1500);
     });

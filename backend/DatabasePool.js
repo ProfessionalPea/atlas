@@ -1,4 +1,5 @@
 const { Pool } = require('pg');
+const { createDatabaseTraffic } = require('./DatabaseTraffic');
 const { AsyncLocalStorage } = require('node:async_hooks');
 const { createDatabaseConfig, isProduction } = require('./Security');
 
@@ -57,6 +58,7 @@ function createResilientPool(configs, {
   let active = null, selecting = null, nextAttempt = 0, closed = false, probing = null, monitor = null;
   let health = { database: 'checking', mode: null, lastVerifiedAt: null, latencyMs: null };
   const draining = new Set();
+  const traffic = createDatabaseTraffic({ now });
   // Reserve capacity for interactive requests even when a scan fans out.
   const backgroundLimit = Math.max(1, Math.min(...configs.map(c => c.options.max || 5)) - 2);
   let backgroundCount = 0;
@@ -210,6 +212,7 @@ function createResilientPool(configs, {
     const client = await connect();
     try {
       const result = await client.query(...args);
+      traffic.record(result);
       update('online', { lastVerifiedAt: new Date(now()).toISOString() });
       client.release();
       return result;
@@ -241,6 +244,7 @@ function createResilientPool(configs, {
   return {
     connect, query, probe,
     snapshot,
+    trafficSnapshot: traffic.snapshot,
     startMonitor() {
       if (monitor || closed) return;
       // The monitor is a single process-wide read, independent of browser polling.

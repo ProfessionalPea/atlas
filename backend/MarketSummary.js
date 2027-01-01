@@ -1,4 +1,4 @@
-const { runWithoutScanRecovery, runBackgroundDatabaseWork } = require('./DatabasePool');
+const { runBackgroundDatabaseWork } = require('./DatabasePool');
 const { storeUpdateDate } = require('./GameUpdateDate');
 const { allowedIds: allowedCompetitors } = require('./AccessPolicy');
 const { catalogueScopeKey } = require('./VersionedReadCache');
@@ -6,15 +6,12 @@ const { resolveEffectivePricing } = require('./PriceClassification');
 const { detectPackageTitleMismatch } = require('./ReskinDetector');
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
-const RAW_SNAPSHOT_TTL_MS = 5 * 60 * 1000;
+const RAW_SNAPSHOT_TTL_MS = 15 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 60;
 let summaryVersion = Date.now();
 const summaryCache = new Map();
 const inflightQueries = new Map();
 let rawBaseCache = { expiresAt: 0, data: null, inflight: null };
-let summaryWarmPool = null;
-let summaryWarmTimer = null;
-let summaryWarmRunning = false;
 const rawWindowCache = new Map();
 const rawWindowInflight = new Map();
 
@@ -137,7 +134,7 @@ function invalidateMarketSummaryCache({ dataOnly = false } = {}) {
     rawWindowCache.clear();
     rawWindowInflight.clear();
   }
-  scheduleMarketSummaryWarmup();
+  // Recompute only when a user requests Market Trends.
 }
 
 async function initializeMarketSummaryIndexes(pool) {
@@ -1707,11 +1704,6 @@ async function fetchRawBaseSnapshot(pool, forceFresh = false) {
   if (!forceFresh && rawBaseCache.data && rawBaseCache.expiresAt > Date.now()) {
     return rawBaseCache.data;
   }
-  if (!forceFresh && rawBaseCache.data) {
-    // Stale-while-revalidate: serve immediately and refresh in background
-    if (!rawBaseCache.inflight) void runBackgroundDatabaseWork(() => fetchRawBaseSnapshot(pool, true)).catch(() => {});
-    return rawBaseCache.data;
-  }
   if (rawBaseCache.inflight) {
     return rawBaseCache.inflight;
   }
@@ -1809,10 +1801,6 @@ async function fetchRawBaseSnapshot(pool, forceFresh = false) {
 async function fetchRawWindowSnapshot(pool, windowDays, forceFresh = false) {
   const cached = rawWindowCache.get(windowDays);
   if (!forceFresh && cached && cached.expiresAt > Date.now()) {
-    return cached.data;
-  }
-  if (!forceFresh && cached) {
-    if (!rawWindowInflight.has(windowDays)) void runBackgroundDatabaseWork(() => fetchRawWindowSnapshot(pool, windowDays, true)).catch(() => {});
     return cached.data;
   }
   if (rawWindowInflight.has(windowDays)) {
@@ -1949,12 +1937,12 @@ async function computeMarketSummary(pool, options = {}) {
 
   const cacheKey = `${new Date().toISOString().slice(0,10)}|${windowKey}|${appType}|${dateBasis}|${competitorId}|${scopeKey}`;
   const cached = summaryCache.get(cacheKey);
-  if (!forceFresh && cached && cached.expiresAt > Date.now()) {
+  if (!forceFresh && !options.refreshComputed && cached && cached.expiresAt > Date.now()) {
     return cached.payload;
   }
-  if (!forceFresh && cached) {
+  if (!forceFresh && !options.refreshComputed && cached) {
     // Stale-while-revalidate: serve warm summary immediately and refresh in background
-    if (!inflightQueries.has(cacheKey)) void runBackgroundDatabaseWork(() => computeMarketSummary(pool, { window: windowKey, appType, dateBasis, competitorId, allowedCompetitorIds: allowedIds, fresh: true })).catch(() => {});
+    if (!inflightQueries.has(cacheKey)) void runBackgroundDatabaseWork(() => computeMarketSummary(pool, { window: windowKey, appType, dateBasis, competitorId, allowedCompetitorIds: allowedIds, refreshComputed: true })).catch(() => {});
     return cached.payload;
   }
 
@@ -1982,30 +1970,6 @@ async function computeMarketSummary(pool, options = {}) {
 
   inflightQueries.set(cacheKey, work);
   return work;
-}
-
-async function warmDefaultMarketSummary(pool) {
-  summaryWarmPool = pool;
-  if (summaryWarmRunning) return;
-  summaryWarmRunning = true;
-  const version = summaryVersion;
-  try {
-    for (const window of ['30d', '7d', '14d']) {
-      if (version !== summaryVersion) break;
-      await computeMarketSummary(pool, { window, appType: 'all', dateBasis: 'last_updated_date', competitorId: 'all' });
-    }
-  } catch (err) {
-    console.warn('[Market Summary] Warmup skipped:', err.message);
-  } finally {
-    summaryWarmRunning = false;
-    if (version !== summaryVersion) scheduleMarketSummaryWarmup();
-  }
-}
-function scheduleMarketSummaryWarmup() {
-  if (!summaryWarmPool) return;
-  clearTimeout(summaryWarmTimer);
-  summaryWarmTimer = setTimeout(() => void runBackgroundDatabaseWork(() => runWithoutScanRecovery(() => warmDefaultMarketSummary(summaryWarmPool))), 15000);
-  summaryWarmTimer.unref?.();
 }
 
 function registerMarketSummaryRoutes({ app, pool }) {
@@ -2057,7 +2021,6 @@ module.exports = {
   analyzeDataset,
   computeMarketSummary,
   initializeMarketSummaryIndexes,
-  warmDefaultMarketSummary,
   registerMarketSummaryRoutes,
   invalidateMarketSummaryCache
 };

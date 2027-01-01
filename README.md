@@ -148,3 +148,6 @@ No public demo or sanitized dashboard screenshots are included yet. Before shari
 
 ## License
 No project license is currently declared in this repository.
+
+### Database bandwidth
+Country scan history now aggregates per scan in SQL and loads only in the country-scan library; individual country details remain available on demand. Catalogue reads reuse the resident snapshot until known writes invalidate it or the 15-minute reconciliation is due. Explicit fresh requests and membership mutations still reconcile. Market Trends and Collections warm only when requested, rather than rebuilding after background scans. Settings → Database traffic shows a sampled estimate for pool query results over the last 24 hours (or since restart); it excludes direct transaction queries and other projects/instances. Supabase Usage is the source of truth for monthly billed egress. Review actual daily egress after deployment; target below 2.5 GB/month and investigate above 3.5 GB. No production migration or paid service is needed.
