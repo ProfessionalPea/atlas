@@ -47,7 +47,10 @@ function getIndex(payload, platform) {
     const id = platform === 'play' ? row.package_name : row.asin;
     const search = [row.title,id,row.publisher_name,display,...comps].map(v=>v||'').join(' ').toLowerCase();
     const statusSearch = [row.title,id,row.publisher_name,comp].map(v=>v||'').join(' ').toLowerCase();
-    return {row, game, display, comp, id, search, statusSearch};
+    // A scoped snapshot is immutable. Normalize date keys once per revision,
+    // not for every search or each comparator invocation during sorting.
+    const dates = Object.create(null);
+    return {row, game, display, comp, id, search, statusSearch, dates};
   });
   const counts = map => [...map].map(([name,count])=>({name,count})).sort((a,b)=>b.count-a.count || a.name.localeCompare(b.name));
   const index = { revision: boot + '-' + (++revisionCounter).toString(36), items, publishers, categories,
@@ -68,6 +71,15 @@ function visiblePublisherNames(payload, platform, list) {
     return ids.includes(Number(list));
   }).map(p=>p.publisher_name));
 }
+function indexedDate(entry, key) {
+  if (key in entry.dates) return entry.dates[key];
+  const row = entry.row;
+  const value = key === 'discovered' ? row.first_seen_at :
+    key === 'released' ? row.original_release_date || row.release_date :
+    key === 'originalSort' ? row.original_release_date :
+    key === 'updatedSort' ? row.last_updated_date : storeUpdateDate(row);
+  return entry.dates[key] = dateMs(value);
+}
 function compareRows(platform, sort, a, b) {
   const x=a.row,y=b.row;
   const desc = key => num(y[key])-num(x[key]);
@@ -82,27 +94,42 @@ function compareRows(platform, sort, a, b) {
   if (sort==='delta') return desc('installs_delta_1d');
   if (sort==='first_seen') return String(y.first_seen_at||'').localeCompare(String(x.first_seen_at||''));
   if (sort==='original_release' || sort==='original_release_asc') {
-    const m=dateMs(x.original_release_date)||0,n=dateMs(y.original_release_date)||0;
+    const m=indexedDate(a,"originalSort")||0,n=indexedDate(b,"originalSort")||0;
     return !m&&!n?0:!m?1:!n?-1:sort==='original_release_asc'?m-n:n-m;
   }
-  if (sort==='last_updated') return (dateMs(y.last_updated_date)||0)-(dateMs(x.last_updated_date)||0);
+  if (sort==='last_updated') return (indexedDate(b,"updatedSort")||0)-(indexedDate(a,"updatedSort")||0);
   return num(y.real_installs??y.min_installs)-num(x.real_installs??x.min_installs);
 }
+function dateFilter(platform, query) {
+  const field = query.dateBasis === 'first_seen_at' ? 'discovered' :
+    query.dateBasis === 'release_date' ? 'released' :
+    platform === 'amazon' && !query.dateBasis ? 'discovered' : 'updated';
+  return {
+    field,
+    start: query.startMs !== undefined && query.startMs !== '' ? Number(query.startMs) : null,
+    end: query.endMs !== undefined && query.endMs !== '' ? Number(query.endMs) : null,
+    active: query.dateActive === '1',
+    unknown: query.unknown === '1'
+  };
+}
+function dateMatches(ms, filter) {
+  const known = Number.isFinite(ms);
+  return {known, inRange: !filter.active || (!known ? filter.unknown :
+    (!Number.isFinite(filter.start) || ms >= filter.start) &&
+    (!Number.isFinite(filter.end) || ms <= filter.end))};
+}
 function evaluateDate(row, platform, query) {
-  const raw = query.dateBasis==='first_seen_at' ? row.first_seen_at :
-    query.dateBasis==='release_date' ? row.original_release_date||row.release_date :
-    platform==='amazon' && !query.dateBasis ? row.first_seen_at : storeUpdateDate(row);
-  const ms=dateMs(raw), known=Number.isFinite(ms);
-  const start=query.startMs!==undefined&&query.startMs!==''?Number(query.startMs):null;
-  const end=query.endMs!==undefined&&query.endMs!==''?Number(query.endMs):null;
-  const active=query.dateActive==='1';
-  return {known,inRange:!active || (!known ? query.unknown==='1' : (!Number.isFinite(start)||ms>=start)&&(!Number.isFinite(end)||ms<=end))};
+  const filter = dateFilter(platform, query);
+  const raw = filter.field === 'discovered' ? row.first_seen_at :
+    filter.field === 'released' ? row.original_release_date || row.release_date : storeUpdateDate(row);
+  return dateMatches(dateMs(raw), filter);
 }
 function makeQuery(payload, platform, query = {}) {
   const index=getIndex(payload,platform);
   const list=asString(query.list,'all'), publisher=asString(query.publisher,'all');
   const appType=asString(query.appType,'all'), pricing=asString(query.pricing,'all'), status=asString(query.status,'all');
   const q=asString(query.q).trim().toLowerCase();
+  const dates = dateFilter(platform, query);
   const visible=visiblePublisherNames(payload,platform,list);
   const stats={allTimeUnique:0,totalListings:0,matchingUnique:0,freeMatching:0,paidMatching:0,tbaMatching:0,freeShare:0,totalInstalls:0,totalDailyDelta:0,countryScannedCount:0,knownDateCount:0,unknownDateCount:0};
   const publisherStats=new Map();
@@ -130,7 +157,7 @@ function makeQuery(payload, platform, query = {}) {
     }
     if (view==='suspended_accounts') continue;
     if ((appType==='game'&&!game)||(appType==='app'&&game)||!visible.has(row.publisher_name)) continue;
-    const d=evaluateDate(row,platform,query);
+    const d=dateMatches(indexedDate(entry,dates.field),dates);
     const pStat=publisherStats.get(row.publisher_name);
     if (pStat) {
       pStat.allTimeMatching++; if(!d.known)pStat.unknownDate++;

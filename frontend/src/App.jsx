@@ -1,3 +1,4 @@
+import MobileNavigation from "./components/ui/MobileNavigation.jsx";
 import DatabaseTraffic from "./components/ui/DatabaseTraffic.jsx";
 import SignalLogin, { SignalEntryVeil } from "./components/ui/SignalLogin.jsx";
 import { atlasFetch } from "./lib/atlasFetch.js";
@@ -6,11 +7,12 @@ import { Fragment, lazy, memo, Suspense, useCallback, useDeferredValue, useEffec
 import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
 import { flushSync } from "react-dom";
 import { cn } from "./lib/utils";
-import PlayStoreIntelligenceView from "./PlayStoreIntelligenceView.jsx";
+import { signIn } from "./lib/signIn.js";
 import InlineGameInspector from "./InlineGameInspector.jsx";
 import { inspectionRowProps } from "./lib/inlineInspection.js";
 import AtlasIcon from "./components/ui/AtlasIcon.jsx";
 import "./studio.css";
+import "./mobile.css";
 import ThemeToggle from "./components/ui/ThemeToggle.jsx";
 import { readTheme, normalizeTheme, applyTheme } from "./themePreferences.js";
 import { StudioBar, CommandPalette } from "./components/ui/StudioFlow";
@@ -26,7 +28,10 @@ import {
 } from "./lib/atlasRouting.js";
 import { AtlasFeedback } from "./AtlasFeedback.jsx";
 
-const AmazonIntelligenceView = lazy(() => import("./AmazonIntelligenceView.jsx"));
+const loadPlay = () => import("./PlayStoreIntelligenceView.jsx");
+const loadAmazon = () => import("./AmazonIntelligenceView.jsx");
+const PlayStoreIntelligenceView = lazy(loadPlay);
+const AmazonIntelligenceView = lazy(loadAmazon);
 const loadSummary = () => import("./MarketSummaryView.jsx");
 const loadCollections = () => import("./CollectionsView.jsx");
 const MarketSummaryView = lazy(loadSummary);
@@ -35,7 +40,7 @@ const CollectionsView = lazy(loadCollections);
 // Warm only the requested code chunk. Data fetching stays with the mounted view.
 function warmTab(id) {
   if (navigator.connection?.saveData) return;
-  const load = id === "summary" ? loadSummary : id === "collections" ? loadCollections : null;
+  const load = id === "summary" ? loadSummary : id === "collections" ? loadCollections : id === "playStore" ? loadPlay : id === "amazon" ? loadAmazon : null;
   if (load) void load().catch(() => {}); // Navigation will retry through React.lazy.
 }
 
@@ -65,7 +70,7 @@ function AmazonAppstoreIcon({ className = "w-5 h-5" }) {
 }
 
 // NGROK URL / API base live in apiConfig.js (shared by all modules)
-import { API_BASE, SAME_ORIGIN_API } from "./apiConfig.js";
+import { API_BASE } from "./apiConfig.js";
 
 function focusTeamPanel() {
   const panel = document.getElementById("team-access");
@@ -634,18 +639,17 @@ const LiveDirectory = memo(function LiveDirectory({
   );
 });
 
-function App() {
-  console.log("[Atlas Intelligence] Active build:", ATLAS_BUILD_REV);
-  const [authToken, setAuthToken] = useState(null);
-  const [currentUser, setCurrentUser] = useState(null);
-  const [checkingSession,setCheckingSession]=useState(()=>Boolean(localStorage.getItem(AUTH_TOKEN_KEY)));
+function App({ initialSession = null }) {
+  const [authToken, setAuthToken] = useState(() => initialSession?.token || null);
+  const [currentUser, setCurrentUser] = useState(() => initialSession?.user || null);
+  const [checkingSession,setCheckingSession]=useState(()=>!initialSession && Boolean(localStorage.getItem(AUTH_TOKEN_KEY)));
   const [sessionCheckError,setSessionCheckError]=useState(false);
   const [sessionCheckAttempt,setSessionCheckAttempt]=useState(0);
   const [usernameInput, setUsernameInput] = useState("");
   const [passwordInput, setPasswordInput] = useState("");
   const [loginError, setLoginError] = useState("");
   const [isLoggingIn, setIsLoggingIn] = useState(false);
-  const [signalEntry, setSignalEntry] = useState(false);
+  const [signalEntry, setSignalEntry] = useState(Boolean(initialSession));
   useEffect(() => {
     if (!signalEntry) return undefined;
     // Fallback for reduced motion or an interrupted CSS animation.
@@ -676,15 +680,17 @@ function App() {
   const [activeTab, setActiveTab] = useState(() => {
     try {
       const u = JSON.parse(localStorage.getItem(AUTH_USER_KEY));
-  const activeTabRef = useRef(activeTab);
-  useEffect(() => { activeTabRef.current = activeTab; }, [activeTab]);
       const fromUrl = typeof window !== "undefined" ? resolveTabFromPath(window.location.pathname) : null;
-      if (fromUrl) return fromUrl;
+      if (fromUrl && (!initialSession || isTabAllowedForUser(fromUrl, initialSession.user))) return fromUrl;
+      if (initialSession) return getFirstAllowedTab(initialSession.user);
       return u?.role === "admin" ? "dashboard" : "playStore";
     } catch {
       return "playStore";
     }
   });
+
+  const activeTabRef = useRef(activeTab);
+  useEffect(() => { activeTabRef.current = activeTab; }, [activeTab]);
 
   useEffect(() => {
     if (!currentUser) return;
@@ -1006,6 +1012,8 @@ function App() {
   useEffect(()=>{
     const token=localStorage.getItem(AUTH_TOKEN_KEY);
     if(!token){setCheckingSession(false);return;}
+    // The in-memory login response has already been verified by the server.
+    if (initialSession?.token === token && sessionCheckAttempt === 0) return;
     let cancelled=false;
     const controller=new AbortController();
     const active=()=>!cancelled&&!logoutPending.current&&token===localStorage.getItem(AUTH_TOKEN_KEY);
@@ -1019,11 +1027,12 @@ function App() {
         if(!data.user)throw new Error("Invalid session response");
         setCacheScope(data.cacheScope||crypto.randomUUID());setPreferenceOwner(data.user);
         localStorage.setItem(AUTH_USER_KEY,JSON.stringify(data.user));
+        setActiveTab(prev => isTabAllowedForUser(prev, data.user) ? prev : getFirstAllowedTab(data.user));
         setCurrentUser(data.user);setAuthToken(token);
       }).catch(()=>{if(active())setSessionCheckError(true);})
       .finally(()=>{clearTimeout(timeout);if(active())setCheckingSession(false);});
     return()=>{cancelled=true;clearTimeout(timeout);controller.abort();};
-  },[sessionCheckAttempt]);
+  },[sessionCheckAttempt, initialSession]);
 
   // Keep the saved credential until validation succeeds or the server explicitly
   // revokes it. A database outage is not a reason to force sign-in.
@@ -1131,15 +1140,6 @@ function App() {
       root.classList.remove("atlas-theme-transition");
     }, 220);
   }, []);
-
-  // Preload heavy lazy-split views on idle so switching to Amazon feels instant
-  useEffect(() => {
-    if (!authToken || !currentUser || !isTabAllowedForUser("amazon") || navigator.connection?.saveData) return undefined;
-    const timer = window.setTimeout(() => {
-      void import("./AmazonIntelligenceView.jsx");
-    }, 600);
-    return () => window.clearTimeout(timer);
-  }, [authToken, currentUser, isTabAllowedForUser]);
 
   useEffect(() => {
     applyTheme(document.documentElement, theme);
@@ -1496,17 +1496,8 @@ function App() {
     setIsLoggingIn(true);
     try {
       setLoginError("");
-      const res = await fetchJson(`${API_BASE}/api/auth/login`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...(SAME_ORIGIN_API ? {"x-atlas-session-mode":"cookie"} : {}) },
-        body: JSON.stringify({ username:user,password:pass })
-      });
-
-      if(!res.token||!res.user)throw new Error("Invalid session response.");
+      const res = await signIn(user, pass);
       responseEtagCache.clear();
-      setCacheScope(res.cacheScope||crypto.randomUUID());setPreferenceOwner(res.user);
-      localStorage.setItem(AUTH_TOKEN_KEY, res.token);
-      localStorage.setItem(AUTH_USER_KEY, JSON.stringify(res.user));
       setSignalEntry(true);
       setAuthToken(res.token);
       setCurrentUser(res.user);
@@ -2862,7 +2853,7 @@ function App() {
             ({ settings: "Settings", countryScans: "Country scans", dashboard: "Dashboard" })[activeTab]} />}
 
         <div className="atlas-search flex-1 flex justify-center min-w-0">
-          <button type="button" aria-label="Open commands" onClick={() => setPalette(recent.current)} className="sm:hidden p-2"><AtlasIcon name="search" size={17} /></button>
+          <button type="button" aria-label="Search Atlas" onClick={() => setPalette(recent.current)} className="sm:hidden p-2"><AtlasIcon name="search" size={17} /></button>
           <div className="hidden sm:block relative w-full max-w-[540px]" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center h-9 rounded-lg bg-input-bg border border-border-subtle focus-within:border-accent focus-within:bg-surface-solid transition-colors px-3 gap-2.5">
               <AtlasIcon name="search" size={16} className="text-text-muted" />
@@ -4247,6 +4238,7 @@ function App() {
 
           {/* PLAY STORE INTELLIGENCE TAB */}
           {activeTab === "playStore" && (
+            <Suspense fallback={<WorkspaceSkeleton title="Play Store Intelligence" />}>
             <PlayStoreIntelligenceView
               studio={studio}
               onOpenCountryScan={handleViewSavedCountryScan}
@@ -4258,6 +4250,7 @@ function App() {
               onActivityChange={updatePlatformActivity}
               isAdmin={isAdmin}
             />
+            </Suspense>
           )}
 
           {/* AMAZON APPSTORE INTELLIGENCE TAB */}
@@ -4274,37 +4267,16 @@ function App() {
         </main>
       </div>
 
-      {/* MOBILE BOTTOM NAVIGATION */}
-      <nav className="fixed bottom-0 left-0 right-0 z-50 md:hidden bg-surface-solid/95 backdrop-blur-md border-t border-border-subtle px-2 pb-[env(safe-area-inset-bottom)]">
-        <div className="h-16 flex items-center justify-around overflow-x-auto">
-          {workspaceTabs
-            .filter((tab) => isTabAllowedForUser(tab.id))
-            .concat(
-              isAdmin
-                ? [
-                    { id: "dashboard", icon: "dashboard", label: "Dashboard" },
-                    { id: "countryScans", icon: "public", label: "Countries" },
-                    { id: "settings", icon: "settings", label: "Settings" }
-                  ]
-                : []
-            )
-            .map((tab) => (
-            <a key={`mobile-${tab.id}`} onPointerDown={() => warmTab(tab.id)} href={TAB_TO_PATH[tab.id]} onClick={(e) => handleTabLinkClick(e, tab.id)} className="flex flex-col items-center gap-1 min-w-[56px]">
-              <span className={cn(
-                "w-11 h-7 rounded-lg flex items-center justify-center transition-colors",
-                activeTab === tab.id ? "bg-primary-container text-on-primary-container" : "text-text-muted"
-              )}>
-                {tab.customIcon ? (
-                  <tab.customIcon className="w-[18px] h-[18px] flex-shrink-0" />
-                ) : (
-                  <AtlasIcon name={tab.icon} size={18} />
-                )}
-              </span>
-              <span className={cn("text-[11px] font-medium truncate", activeTab === tab.id ? "text-text-main" : "text-text-muted")}>{tab.label}</span>
-            </a>
-          ))}
-        </div>
-      </nav>
+      <MobileNavigation tabs={[
+        ...workspaceTabs.filter(tab => isTabAllowedForUser(tab.id)),
+        ...(isAdmin ? [
+          { id: "dashboard", icon: "dashboard", label: "Dashboard" },
+          { id: "countryScans", icon: "public", label: "Country Scans" },
+          { id: "settings", icon: "settings", label: "Settings" }
+        ] : [])
+      ]} active={activeTab} hrefs={TAB_TO_PATH} onNavigate={handleTabLinkClick}
+        onTeam={() => { if (activeTab === "settings") focusTeamPanel(); else { jumpToTeam.current = true; navigateToTab("settings"); } }}
+        onHelp={() => setIsGuideOpen(true)} isAdmin={isAdmin} />
 
       <AnimatePresence>
         {countryScanModalOpen && (

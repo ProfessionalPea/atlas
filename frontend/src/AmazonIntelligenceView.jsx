@@ -1,3 +1,5 @@
+import useMobileLayout from "./lib/useMobileLayout.js";
+import MobileCatalogue from "./components/ui/MobileCatalogue.jsx";
 import { CatalogueColGroup, CatalogueHeader } from "./components/ui/CatalogueColumns.jsx";
 import { catalogueQueryKey, useCatalogueRequests } from "./lib/useCatalogueRequests.js";
 import SlidingTabs from "./components/ui/SlidingTabs.jsx";
@@ -142,6 +144,7 @@ function getPublisherSyncState(pub) {
 }
 
 function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivityChange }) {
+  const mobile = useMobileLayout();
   const studio = React.useContext(StudioContext);
   const columns = useColumnPreferences("amazon");
   const fetcher = useCallback((url, options = {}) => {
@@ -394,7 +397,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
     dateBasis, dateWindow, includeUnknownDates,
   });
   const { loadOverview, loadMore, downloadCsv, matchesQuery, pending: cataloguePending, error: catalogueError, appending } = useCatalogueRequests({
-    platform: "amazon", queryKey, initialLimit: 150, fetcher, overview, setOverview, setLoading, setRefreshing: setIsRefreshingOverview,
+    platform: "amazon", queryKey, initialLimit: mobile ? 40 : 150, fetcher, overview, setOverview, setLoading, setRefreshing: setIsRefreshingOverview,
   });
   const lastCompletedPublishersRef = useRef(0);
   const lastMidScanRefreshAtRef = useRef(0);
@@ -2383,9 +2386,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
                 </Badge>
               )}
             </h2>
-            <p className="text-xs text-text-muted mt-0.5">
-              Click any game row to inspect its details and compare free vs. paid sibling titles from that publisher.
-            </p>
+
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -2414,7 +2415,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
             />
 
             </SecondaryFilters>
-            <ColumnMenu columns={AMAZON_COLUMNS} {...columns} />
+            {!mobile && <ColumnMenu columns={AMAZON_COLUMNS} {...columns} />}
             <AtlasSelect
               value={sortBy}
               onChange={(val) => setSortBy(val)}
@@ -2424,7 +2425,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
               searchable={false}
             />
 
-            <div className="relative">
+            <div className="relative mobile-catalog-search">
               <AtlasIcon
                 name="search"
                 size={15}
@@ -2453,7 +2454,11 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
           <TableSkeleton rows={8} cols={7} />
         ) : (
           <>
-            <div className="catalog-scroll overflow-x-auto border border-border-subtle rounded-xl max-h-[540px] overflow-y-auto">
+            {mobile ? <MobileCatalogue games={displayedGames} active={activeGameDrawer} store="amazon" publisherName={getDisplayName}
+                onInspect={game => { setJumpInspection(false); setActiveGameDrawer(prev => toggleInspection(prev, game)); }}
+                inspector={game => <InlineGameInspector game={game} publisherName={getDisplayName(game.publisher_name)}
+                  onClose={() => { setActiveGameDrawer(null); setJumpInspection(false); }} showStats reveal={jumpInspection} />} />
+                : <div className="catalog-scroll overflow-x-auto border border-border-subtle rounded-xl max-h-[540px] overflow-y-auto">
               <table className="research-table catalogue-resizable research-amazon w-full text-left text-xs" data-hidden-columns={columns.attribute} data-custom-widths={Object.keys(columns.sizing.widths).length? "true":undefined} style={columns.sizing.style}>
                 <CatalogueColGroup specs={columns.sizing.specs} />
                 <thead className="bg-input-bg text-text-muted uppercase tracking-wider text-[11px] sticky top-0 z-10 border-b border-border-subtle">
@@ -2594,7 +2599,7 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
                   ))}
                 </tbody>
               </table>
-            </div>
+            </div>}
             {moreRows && (
               <div className="pt-1 flex flex-wrap items-center justify-between gap-2 text-xs text-text-muted">
                 <span className="tabular-nums">
@@ -2603,10 +2608,10 @@ function AmazonIntelligenceView({ isAdmin = false, jump, consumeJump, onActivity
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => showMore(200)} disabled={cataloguePending}
+                    onClick={() => showMore(mobile ? 40 : 200)} disabled={cataloguePending}
                     className="h-8 px-3 rounded-lg bg-input-bg border border-border-subtle text-text-main font-medium hover:bg-surface-solid transition"
                   >
-                    Show +200 More
+                    {mobile ? "Load 40 more" : "Show +200 More"}
                   </button>
                   <button
                     type="button"

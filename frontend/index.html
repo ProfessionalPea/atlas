@@ -34,6 +34,17 @@
     <script>
       let theme = "light-warm";
       try { if (localStorage.getItem("atlas_theme") === "dark") theme = "dark"; } catch (_) {}
+      try {
+        if (!localStorage.getItem("atlas_auth_token")) {
+          const artwork = document.createElement("link");
+          artwork.rel = "preload";
+          artwork.as = "image";
+          artwork.href = matchMedia("(max-width: 700px)").matches
+            ? "/studio/signal-controller-small.webp" : "/studio/signal-controller.webp";
+          artwork.fetchPriority = "high";
+          document.head.appendChild(artwork);
+        }
+      } catch (_) {}
       const root = document.documentElement;
       root.dataset.theme = theme;
       root.classList.toggle("dark", theme === "dark");

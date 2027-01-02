@@ -140,3 +140,8 @@
   .signal-submit, .signal-form input { transition: none; }
   .signal-spinner { animation: none; border: 2px solid #171927; }
 }
+
+@media (max-width: 767px) {
+  .signal-form input { font-size:16px; }
+  .signal-password-toggle { width:44px; height:44px; top:1px; }
+}

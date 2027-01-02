@@ -1,4 +1,5 @@
 import { useCallback, useState } from "react";
+import useMobileLayout from "../../lib/useMobileLayout.js";
 import AtlasIcon from "./AtlasIcon.jsx";
 import "./signal-login.css";
 
@@ -37,6 +38,7 @@ export function SignalEntryVeil({ onComplete }) {
 }
 
 export default function SignalLogin({ username, password, onUsername, onPassword, onSubmit, busy, error }) {
+  const mobile = useMobileLayout();
   const [showPassword, setShowPassword] = useState(false);
   return (
     <main className="signal-login" data-authenticating={busy ? "true" : "false"}>
@@ -51,7 +53,7 @@ export default function SignalLogin({ username, password, onUsername, onPassword
         <form onSubmit={onSubmit} className="signal-form" aria-busy={busy}>
           <div>
             <label htmlFor="atlas-login-username">Username</label>
-            <input id="atlas-login-username" name="username" type="text" autoComplete="username" required autoFocus
+            <input id="atlas-login-username" name="username" type="text" autoComplete="username" required autoFocus={!mobile}
               disabled={busy} value={username} onChange={e => onUsername(e.target.value)} />
           </div>
           <div>

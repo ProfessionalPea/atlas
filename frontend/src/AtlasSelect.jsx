@@ -1,3 +1,5 @@
+import MobileSheet from "./components/ui/MobileSheet.jsx";
+import useMobileLayout from "./lib/useMobileLayout.js";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import AtlasIcon from "./components/ui/AtlasIcon.jsx";
@@ -18,6 +20,7 @@ export default function AtlasSelect({
   align = "left"
 }) {
   const reduceMotion = useReducedMotion();
+  const mobile = useMobileLayout();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [highlightedIndex, setHighlightedIndex] = useState(-1);
@@ -188,7 +191,7 @@ export default function AtlasSelect({
     if (!open) return undefined;
 
     const onPointerDown = (event) => {
-      if (!rootRef.current?.contains(event.target)) setOpen(false);
+      if (!mobile && !rootRef.current?.contains(event.target)) setOpen(false);
     };
     const onKeyDown = (event) => {
       if (event.key === "Escape") {
@@ -199,71 +202,27 @@ export default function AtlasSelect({
     };
 
     document.addEventListener("pointerdown", onPointerDown, true);
-    document.addEventListener("keydown", onKeyDown);
+    if (!mobile) document.addEventListener("keydown", onKeyDown);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown, true);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [open]);
+  }, [open, mobile]);
 
-  return (
-    <div ref={rootRef} className={`relative inline-block text-left ${className}`}>
-      {/* Trigger Button */}
-      <button
-        ref={triggerRef}
-        type="button"
-        aria-label={ariaLabel}
-        aria-haspopup="listbox"
-        aria-expanded={open}
-        aria-controls={open ? listId : undefined}
-        onClick={() => setOpen((prev) => !prev)}
-        onKeyDown={handleMenuKeyDown}
-        className={`h-9 px-3 rounded-lg bg-surface-solid border border-border-subtle hover:border-border-strong text-text-main text-xs font-medium transition-colors flex items-center justify-between gap-2 cursor-pointer select-none ${buttonClassName} ${
-          open ? "border-accent ring-1 ring-accent/20" : ""
-        }`}
-      >
-        <div className="flex items-center gap-1.5 truncate">
-          {icon && (
-            <AtlasIcon name={icon} size={15} className="text-text-muted shrink-0" />
-          )}
-          {selected?.icon && (
-            <AtlasIcon name={selected.icon} size={15} className="text-accent shrink-0" />
-          )}
-          <span className="truncate">{selected ? selected.label : placeholder}</span>
-        </div>
-
-        <div className="flex items-center gap-1.5 shrink-0 ml-1">
-          {selected?.badge && (
-            <span className="px-1.5 py-0.5 rounded-md text-xs font-mono bg-input-bg text-text-muted tabular-nums">
-              {selected.badge}
-            </span>
-          )}
-          <AtlasIcon
-            name="expand_more"
-            size={15}
-            className={`text-text-muted transition-transform duration-150 ${
-              open ? "rotate-180" : ""
-            }`}
-          />
-        </div>
-      </button>
-
-      {/* Dropdown Menu */}
-      <AnimatePresence>
-        {open && (
-          <motion.div
+  const menu = open ? (
+    <motion.div
             ref={listRef}
             id={listId}
             role="listbox"
             aria-label={ariaLabel}
-            initial={reduceMotion ? false : { opacity: 0, y: placement.above ? 5 : -5, scale: 0.98 }}
+            initial={mobile || reduceMotion ? false : { opacity: 0, y: placement.above ? 5 : -5, scale: 0.98 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: placement.above ? 5 : -5, scale: 0.98 }}
             transition={{ duration: reduceMotion ? 0 : 0.13, ease: [0.16, 1, 0.3, 1] }}
-            className={`absolute ${
+            className={mobile ? "mobile-select-options" : `absolute ${
               resolvedAlign === "right" ? "right-0" : "left-0"
             } ${placement.above ? "bottom-full mb-1.5" : "top-full mt-1.5"} z-[100] min-w-[min(220px,calc(100vw-24px))] max-w-[min(340px,calc(100vw-24px))] overflow-y-auto bg-surface-solid border border-border-subtle rounded-xl shadow-lg p-1.5 flex flex-col gap-1 ${menuClassName}`}
-            style={{ transformOrigin: (placement.above ? "bottom " : "top ") + resolvedAlign, maxHeight: placement.maxHeight, minWidth: "min(220px, calc(100vw - 24px))" }}
+            style={mobile ? undefined : { transformOrigin: (placement.above ? "bottom " : "top ") + resolvedAlign, maxHeight: placement.maxHeight, minWidth: "min(220px, calc(100vw - 24px))" }}
             onClick={(e) => e.stopPropagation()}
           >
           {/* Quick Search */}
@@ -371,8 +330,52 @@ export default function AtlasSelect({
             ))
           )}
           </motion.div>
-        )}
-      </AnimatePresence>
+  ) : null;
+
+  return (
+    <div ref={rootRef} className={`relative inline-block text-left ${className}`}>
+      {/* Trigger Button */}
+      <button
+        ref={triggerRef}
+        type="button"
+        aria-label={ariaLabel}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-controls={open ? listId : undefined}
+        onClick={() => setOpen((prev) => !prev)}
+        onKeyDown={handleMenuKeyDown}
+        className={`h-9 px-3 rounded-lg bg-surface-solid border border-border-subtle hover:border-border-strong text-text-main text-xs font-medium transition-colors flex items-center justify-between gap-2 cursor-pointer select-none ${buttonClassName} ${
+          open ? "border-accent ring-1 ring-accent/20" : ""
+        }`}
+      >
+        <div className="flex items-center gap-1.5 truncate">
+          {icon && (
+            <AtlasIcon name={icon} size={15} className="text-text-muted shrink-0" />
+          )}
+          {selected?.icon && (
+            <AtlasIcon name={selected.icon} size={15} className="text-accent shrink-0" />
+          )}
+          <span className="truncate">{selected ? selected.label : placeholder}</span>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0 ml-1">
+          {selected?.badge && (
+            <span className="px-1.5 py-0.5 rounded-md text-xs font-mono bg-input-bg text-text-muted tabular-nums">
+              {selected.badge}
+            </span>
+          )}
+          <AtlasIcon
+            name="expand_more"
+            size={15}
+            className={`text-text-muted transition-transform duration-150 ${
+              open ? "rotate-180" : ""
+            }`}
+          />
+        </div>
+      </button>
+
+      {/* Dropdown Menu */}
+      {mobile ? open && <MobileSheet title={ariaLabel} className="mobile-select-sheet" onClose={() => setOpen(false)}>{menu}</MobileSheet> : <AnimatePresence>{menu}</AnimatePresence>}
     </div>
   );
 }
