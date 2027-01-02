@@ -131,16 +131,21 @@ async function run(browser, user, profile, iteration) {
     await amazonRows.first().waitFor();
     assert.equal(reads.find(r=>r.platform==='amazon').rows,profile==='mobile'?40:150);
     const amazonResponse=page.waitForResponse(response=>{
-      const url=new URL(response.url());return url.pathname==='/api/amazon/overview'&&url.searchParams.get('q')==='ATLAS4'&&response.ok();
+      const url=new URL(response.url());return url.pathname==='/api/amazon/overview'&&url.searchParams.get('q')==='ATLAS0'&&response.ok();
     });
     const amazonStart=performance.now();
-    await amazonSearch.fill('ATLAS4');
+    await amazonSearch.fill('ATLAS0');
     await amazonResponse;
-    await page.getByText('Game 4',{exact:true}).first().waitFor();
+    await page.getByText('Game 0',{exact:true}).first().waitFor();
     const amazonSearchMs=performance.now()-amazonStart;
     assert.equal(errors.length,0,errors.join('\n'));
     return {role:user.role,profile,iteration,loginMs,firstPaintMs,reloadMs,searchMs:times,
       firstPageRows:first.rows,firstPageBytes:first.bytes,amazonSearchMs,requests:reads.length};
+  } catch (error) {
+    console.error('Fixture failure:',user.role,profile,iteration, 'page errors:',errors,
+      'recent catalogue reads:',JSON.stringify(reads.slice(-8)),
+      'visible body:',(await page.locator('body').innerText().catch(()=> '')).slice(0,1200));
+    throw error;
   } finally { await context.close(); }
 }
 
