@@ -1176,7 +1176,7 @@ export default function CollectionsView({ isAdmin = false, onOpenCountryScan = n
         ) : (
           <div className="bg-surface-solid border border-border-subtle rounded-xl overflow-hidden">
             <div className="overflow-x-auto custom-scrollbar inline-inspection-scroll">
-              <table className="w-full text-left border-collapse">
+              <table className="mobile-card-table mobile-collection-detail w-full text-left border-collapse">
                 <thead className="border-b border-border-subtle bg-input-bg/35">
                   <tr>
                     <th className="px-4 py-2.5 text-[11px] font-medium uppercase tracking-wider text-text-muted">
@@ -1497,7 +1497,7 @@ export default function CollectionsView({ isAdmin = false, onOpenCountryScan = n
       ) : (
         <div className="bg-surface-solid border border-border-subtle rounded-xl overflow-hidden">
           <div className="overflow-x-auto custom-scrollbar">
-            <table className="w-full text-left border-collapse">
+            <table className="mobile-card-table mobile-collection-overview w-full text-left border-collapse">
               <thead className="border-b border-border-subtle bg-input-bg/35">
                 <tr>
                   {renderSortHeader("name", "Name", "left")}

@@ -99,3 +99,21 @@ test('CSV preserves original release and discovery, with separately named latest
   assert.match(lines[1],/"2026-12-22"$/);
   assert.doesNotMatch(catalogueCsv(payload,'amazon',{}).split('\r\n')[0],/Last Updated Date/);
 });
+
+test('cached date keys preserve independent date bases and sort order across repeated queries',()=>{
+  const payload=fixture();
+  const template=payload.games[0];
+  payload.games=[
+    {...template,package_name:'com.date.one',last_updated_date:'2026-12-20',original_release_date:'2020-05-01',first_seen_at:'2026-12-10'},
+    {...template,package_name:'com.date.two',last_updated_date:'2026-12-01',original_release_date:'2024-01-01',first_seen_at:'2026-12-22'},
+    {...template,package_name:'com.date.unknown',last_updated_date:'2026-02-30',original_release_date:null,release_date:null,first_seen_at:null}
+  ];
+  const range={dateActive:'1',startMs:String(Date.parse('2026-12-15'))};
+  const updated=pageCatalogue(payload,'play',{...range,sort:'last_updated'});
+  assert.deepEqual(updated.games.map(row=>row.package_name),['com.date.one']);
+  const revision=updated.pagination.revision;
+  assert.deepEqual(pageCatalogue(payload,'play',{...range,dateBasis:'first_seen_at',revision}).games.map(row=>row.package_name),['com.date.two']);
+  assert.deepEqual(pageCatalogue(payload,'play',{...range,unknown:'1',revision}).games.map(row=>row.package_name),['com.date.one','com.date.unknown']);
+  assert.deepEqual(pageCatalogue(payload,'play',{dateBasis:'release_date',sort:'original_release',revision}).games.map(row=>row.package_name),['com.date.two','com.date.one','com.date.unknown']);
+  assert.deepEqual(pageCatalogue(payload,'play',{...range,revision}).games.map(row=>row.package_name),['com.date.one']);
+});

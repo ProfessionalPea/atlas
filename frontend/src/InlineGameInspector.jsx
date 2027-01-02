@@ -1,3 +1,5 @@
+import MobileSheet from "./components/ui/MobileSheet.jsx";
+import useMobileLayout from "./lib/useMobileLayout.js";
 import { useState, useEffect, useContext, useRef } from "react";
 import { atlasFetch } from "./lib/atlasFetch.js";
 import { API_BASE } from "./apiConfig.js";
@@ -20,14 +22,18 @@ function Fact({ label, children }) {
 }
 
 export default function InlineGameInspector(props) {
+  const mobile = useMobileLayout();
   if (!props.game) return null;
-  return <GameInspector key={inspectionKey(props.game)} {...props} />;
+  const inspector = <GameInspector key={inspectionKey(props.game)} {...props}
+    showMobileDetails={mobile} showStats={mobile || props.showStats} showHistoryControl={mobile || props.showHistoryControl} />;
+  if (mobile) return <MobileSheet title="Game details" className="mobile-inspection-sheet" onClose={props.onClose}>{inspector}</MobileSheet>;
+  return inspector;
 }
 
 function GameInspector({
   game: sourceGame, onClose, onRefreshTelemetry, isRefreshing = false,
-  onOpenCountryScan, onScanCountry, countryScanning = false, isAdmin = false,
-  publisherName, showStats = false, showHistory = false, showHistoryControl = false,
+  onOpenCountryScan, onScanCountry, onQueueCountry, countryScanning = false, isAdmin = false,
+  publisherName, showStats = false, showMobileDetails = false, showHistory = false, showHistoryControl = false,
   reveal = false, onCollectionChanged
 }) {
   const [refreshed, setRefreshed] = useState(null);
@@ -340,6 +346,7 @@ function GameInspector({
                 <Fact label="Real installs">{game.real_installs != null ? Number(game.real_installs).toLocaleString() : game.installs || (game.min_installs != null ? Number(game.min_installs).toLocaleString() : "—")}</Fact>
                 <Fact label="Rating & reviews">{game.rating || "—"} · {Number(game.review_count ?? game.ratings_count ?? 0).toLocaleString()} reviews</Fact>
                 <Fact label="Original release">{date(game.original_release_date || game.release_date)}</Fact>
+                {showMobileDetails && <Fact label="Last updated">{date(game.last_updated_date)}</Fact>}
               </>}
             </>}
           </dl>
@@ -365,6 +372,7 @@ function GameInspector({
         <div className="inline-game-management-actions">
           {onRefreshTelemetry && <button type="button" className="inline-game-secondary" disabled={isRefreshing} onClick={refresh}><AtlasIcon name="refresh" size={15} className={isRefreshing ? "animate-spin" : ""}/>{isRefreshing ? "Refreshing…" : "Refresh telemetry"}</button>}
           {onScanCountry && <button type="button" className="inline-game-secondary" disabled={countryScanning} onClick={() => onScanCountry(identifier)}><AtlasIcon name="public" size={15}/>{countryScanning ? "Scanning…" : "Scan 176 countries"}</button>}
+          {showMobileDetails && onQueueCountry && <button type="button" className="inline-game-secondary" disabled={countryScanning} onClick={() => onQueueCountry(identifier)}><AtlasIcon name="public" size={15}/> Queue country scan</button>}
           {collectionAction}
           {canEditPricing && <button type="button" className="inline-game-secondary" aria-expanded={showMonetizationEditor} onClick={() => setShowMonetizationEditor(v => !v)}><AtlasIcon name="tune" size={15}/> Edit pricing</button>}
         </div>

@@ -1,3 +1,5 @@
+import useMobileLayout from "../../lib/useMobileLayout.js";
+import MobileSheet from "./MobileSheet.jsx";
 import SlidingTabs from "./SlidingTabs.jsx";
 import { createPortal } from "react-dom";
 import { useContext, useEffect, useRef, useState } from "react";
@@ -8,6 +10,7 @@ export function MenuGroup({ label, children, className = "" }) {
   const ref = useRef(null);
   useEffect(() => {
     const close = e => {
+      if (e.defaultPrevented || e.target?.closest?.(".mobile-sheet-layer")) return;
       if ((e.type === "keydown" && e.key === "Escape") ||
           (e.type === "pointerdown" && !ref.current?.contains(e.target))) {
         if (ref.current) ref.current.open = false;
@@ -28,6 +31,15 @@ export function MenuGroup({ label, children, className = "" }) {
 
 export function SecondaryFilters({ children }) {
   const studio = useContext(StudioContext);
+  const mobile = useMobileLayout();
+  const [open, setOpen] = useState(false);
+  if (mobile) return <>
+    <button type="button" className="mobile-filter-trigger" aria-expanded={open} onClick={() => setOpen(true)}><AtlasIcon name="tune" size={17}/> Filters</button>
+    {open && <MobileSheet title="Filters" className="mobile-filter-sheet" onClose={() => setOpen(false)}>
+      <div className="mobile-filter-fields">{children}</div>
+      <button type="button" className="mobile-filter-done" onClick={() => setOpen(false)}>Done</button>
+    </MobileSheet>}
+  </>;
   return studio ? <MenuGroup label="Filters">{children}</MenuGroup> : children;
 }
 
@@ -52,7 +64,8 @@ export function FilterChips({ filters }) {
 
 export function ColumnMenu({ columns, hidden, change, resetWidths }) {
   const studio = useContext(StudioContext);
-  if (!studio) return null;
+  const mobile = useMobileLayout();
+  if (!studio || mobile) return null;
   return <MenuGroup label="Columns">
     <div className="flex flex-col gap-2 min-w-[175px]">
       {columns.map(label => <label key={label} className="flex gap-2 items-center text-xs whitespace-nowrap">

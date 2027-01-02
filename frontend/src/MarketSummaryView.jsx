@@ -1403,7 +1403,7 @@ export default function MarketSummaryView({
               ) : (
                 <div className="bg-surface-solid border border-border-subtle rounded-xl overflow-hidden">
                   <div className="overflow-x-auto custom-scrollbar inline-inspection-scroll">
-                    <table className="trend-table w-full text-left border-collapse min-w-[760px]">
+                    <table className="trend-table mobile-card-table mobile-trend-table w-full text-left border-collapse min-w-[760px]">
                       <thead>
                         <tr className="border-b border-border-subtle bg-input-bg/35 text-xs font-medium text-text-muted">
                           <th className="py-2.5 px-4">Title Phrase</th>
@@ -1720,7 +1720,7 @@ export default function MarketSummaryView({
               ) : (
                 <div className="bg-surface-solid border border-border-subtle rounded-xl overflow-hidden">
                   <div className="overflow-x-auto custom-scrollbar inline-inspection-scroll">
-                    <table className="w-full text-left border-collapse min-w-[860px]">
+                    <table className="w-full text-left border-collapse mobile-card-table mobile-genre-table min-w-[860px]">
                       <thead>
                         <tr className="border-b border-border-subtle bg-input-bg/35 text-xs font-medium text-text-muted">
                           <th className="py-2.5 px-4">Genre</th>
@@ -1963,7 +1963,7 @@ export default function MarketSummaryView({
               ) : (
                 <div className="bg-surface-solid border border-border-subtle rounded-xl overflow-hidden">
                   <div className="overflow-x-auto custom-scrollbar inline-inspection-scroll">
-                    <table className="w-full text-left border-collapse min-w-[820px]">
+                    <table className="w-full text-left border-collapse mobile-card-table mobile-competitor-table min-w-[820px]">
                       <thead>
                         <tr className="border-b border-border-subtle bg-input-bg/35 text-xs font-medium text-text-muted">
                           <th className="py-2.5 px-4">Competitor</th>
@@ -2084,7 +2084,7 @@ export default function MarketSummaryView({
               ) : (
                 <div className="bg-surface-solid border border-border-subtle rounded-xl overflow-hidden">
                   <div className="overflow-x-auto custom-scrollbar inline-inspection-scroll">
-                    <table className="w-full text-left border-collapse min-w-[780px]">
+                    <table className="w-full text-left border-collapse mobile-card-table mobile-newcomer-table min-w-[780px]">
                       <thead>
                         <tr className="border-b border-border-subtle bg-input-bg/35 text-xs font-medium text-text-muted">
                           <th className="py-2.5 px-4">Title</th>
@@ -2208,7 +2208,7 @@ export default function MarketSummaryView({
               ) : (
                 <div className="bg-surface-solid border border-border-subtle rounded-xl overflow-hidden">
                   <div className="overflow-x-auto custom-scrollbar inline-inspection-scroll">
-                    <table className="w-full text-left border-collapse text-xs">
+                    <table className="w-full text-left border-collapse mobile-card-table mobile-reskin-table text-xs">
                       <thead className="border-b border-border-subtle bg-input-bg/35 text-text-muted uppercase tracking-wider text-[11px]">
                         <tr>
                           <th className="py-3 px-4 font-semibold">Game</th>

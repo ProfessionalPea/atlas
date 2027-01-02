@@ -27,3 +27,24 @@ jobs:
       - run: npm ci
       - run: node --test tests/*.test.mjs
       - run: npm run build
+
+  authenticated-benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            backend/package-lock.json
+      - run: npm ci --prefix frontend
+      - run: npm ci --prefix backend
+      - run: npm run build --prefix frontend -- --manifest
+      - run: node frontend/tests/entry-budget.cjs
+      - run: npx --no-install playwright install --with-deps chromium
+        working-directory: backend
+      - run: node backend/benchmarks/catalogue.cjs
+      - run: node frontend/tests/authenticated-benchmark.cjs
